@@ -1400,7 +1400,7 @@ def test_case_list_service_maps_suite_id_to_upstream_suite_query():
     assert client.params == {"project": 13}
 
 
-def test_case_update_rejects_step_id_set_changes_before_put():
+def test_case_update_step_id_set_allows_append_rejects_removal_and_duplicates():
     class StepClient:
         config = type("Config", (), {"project_id": 13})()
 
@@ -1428,18 +1428,32 @@ def test_case_update_rejects_step_id_set_changes_before_put():
     client = StepClient()
     service = service_module.TestyService(client)
 
-    with pytest.raises(service_module.TestyError, match="preserve the complete set"):
+    with pytest.raises(service_module.TestyError, match="preserve every existing step id"):
         service.case_update(5, {"steps": [{"id": 3, "name": "new"}]}, expected_version=3)
-    with pytest.raises(service_module.TestyError, match="preserve the complete set"):
+    with pytest.raises(service_module.TestyError, match="preserve every existing step id"):
         service.case_update(5, {"steps": [{"id": 1, "name": "one"}]}, expected_version=3)
     with pytest.raises(service_module.TestyError, match="Case steps must be a list"):
         service.case_update(5, {"steps": [{"id": 1}, {"id": 1}]}, expected_version=3)
-    with pytest.raises(service_module.TestyError, match="Case steps must be a list"):
-        service.case_update(5, {"steps": [{"name": "no id"}]}, expected_version=3)
-    with pytest.raises(service_module.TestyError, match="Case steps must be a list"):
-        service.case_update(5, {"steps": [{"id": {"x": 1}}]}, expected_version=3)
+    with pytest.raises(service_module.TestyError, match="Unsupported step fields"):
+        service.case_update(
+            5,
+            {"steps": [{"id": 1}, {"id": 2}, {"id": None, "name": "n", "scenario": "s", "sort_order": 3, "bogus": 1}]},
+            expected_version=3,
+        )
+    with pytest.raises(service_module.TestyError, match="non-empty name and scenario"):
+        service.case_update(
+            5,
+            {"steps": [{"id": 1}, {"id": 2}, {"id": None, "name": "", "scenario": "s", "sort_order": 3}]},
+            expected_version=3,
+        )
+    with pytest.raises(service_module.TestyError, match="integer sort_order"):
+        service.case_update(
+            5,
+            {"steps": [{"id": 1}, {"id": 2}, {"id": None, "name": "n", "scenario": "s"}]},
+            expected_version=3,
+        )
 
-    assert [call[2] for call in client.calls] == ["case_get", "case_get", "case_get", "case_get", "case_get"]
+    assert [call[2] for call in client.calls] == ["case_get"] * 6
 
 
 def test_case_update_rejects_malformed_current_steps_with_upstream_error():
@@ -1622,10 +1636,164 @@ def test_capabilities_declares_case_update_steps_constraint():
             "dry_run": "read_only_preview",
             "step_patches": "addressed_existing_steps",
             "step_attachments": ["preserve", "clear", "replace"],
-            "steps": "preserve_complete_existing_id_set",
+            "steps": "preserve_existing_id_set_allow_append",
             "batch": "sequential_no_rollback",
         }
     }
+
+
+def test_case_update_appends_step_without_id_and_verifies_by_content():
+    class StepClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.put_body = None
+            self.gets = 0
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "case_update":
+                self.put_body = json
+                return {"id": 5}
+            self.gets += 1
+            if self.gets == 1:
+                return {
+                    "id": 5,
+                    "name": "case",
+                    "project": 13,
+                    "version": 3,
+                    "steps": [
+                        {
+                            "id": 1,
+                            "name": "one",
+                            "scenario": "s1",
+                            "expected": "e1",
+                            "sort_order": 1,
+                            "attachments": [],
+                        },
+                        {
+                            "id": 2,
+                            "name": "two",
+                            "scenario": "s2",
+                            "expected": "e2",
+                            "sort_order": 2,
+                            "attachments": [],
+                        },
+                    ],
+                }
+            return {
+                "id": 5,
+                "name": "case",
+                "project": 13,
+                "version": 3,
+                "steps": [
+                    {"id": 1, "name": "one", "scenario": "s1", "expected": "e1", "sort_order": 1, "attachments": []},
+                    {"id": 2, "name": "two", "scenario": "s2", "expected": "e2", "sort_order": 2, "attachments": []},
+                    {
+                        "id": 7,
+                        "name": "three",
+                        "scenario": "s3",
+                        "expected": "e3",
+                        "sort_order": 3,
+                        "attachments": [11],
+                    },
+                ],
+            }
+
+        def close(self):
+            pass
+
+    client = StepClient()
+    service = service_module.TestyService(client)
+
+    result = service.case_update(
+        5,
+        {
+            "steps": [
+                {"id": 1},
+                {"id": 2},
+                {"id": None, "name": "three", "scenario": "s3", "expected": "e3", "sort_order": 3, "attachments": [11]},
+            ]
+        },
+        expected_version=3,
+    )
+
+    assert result["verification_status"] == "verified"
+    assert [step.get("id") for step in client.put_body["steps"]] == [1, 2, None]
+    assert client.put_body["steps"][2] == {
+        "name": "three",
+        "scenario": "s3",
+        "expected": "e3",
+        "sort_order": 3,
+        "attachments": [11],
+    }
+
+
+def test_case_update_verification_mixes_id_and_content_matching():
+    steps_before = [
+        {"id": 1, "name": "one", "scenario": "s1", "expected": "e1", "sort_order": 1, "attachments": []},
+        {"id": 2, "name": "two", "scenario": "s2", "expected": "e2", "sort_order": 2, "attachments": []},
+    ]
+    steps_after = [
+        {"id": 1, "name": "one renamed", "scenario": "s1", "expected": "e1", "sort_order": 1, "attachments": []},
+        {"id": 2, "name": "two", "scenario": "s2", "expected": "e2", "sort_order": 2, "attachments": []},
+        {"id": 9, "name": "new three", "scenario": "s3", "expected": "e3", "sort_order": 2, "attachments": []},
+    ]
+
+    class StepClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.gets = 0
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "case_update":
+                return {"id": 5}
+            self.gets += 1
+            if self.gets == 1:
+                return {"id": 5, "name": "case", "project": 13, "version": 3, "steps": steps_before}
+            return {"id": 5, "name": "case", "project": 13, "version": 3, "steps": steps_after}
+
+        def close(self):
+            pass
+
+    client = StepClient()
+    service = service_module.TestyService(client)
+
+    result = service.case_update(
+        5,
+        {
+            "steps": [
+                {"id": 1, "name": "one renamed"},
+                {"id": 2},
+                {"id": None, "name": "new three", "scenario": "s3", "expected": "e3", "sort_order": 2},
+            ]
+        },
+        expected_version=3,
+    )
+
+    assert result["verification_status"] == "verified"
+
+
+def test_same_field_steps_mixed_matching_rejects_drift():
+    """Сравнение шагов: обновлённые — по id, добавленные — по содержанию"""
+
+    compare = service_module.TestyService._same_field
+
+    updated = {"id": 1, "name": "one renamed", "scenario": "s1", "expected": "e1", "sort_order": 1}
+    added = {"id": 9, "name": "three", "scenario": "s3", "expected": "e3", "sort_order": 2}
+    expected = [
+        {"id": 1, "name": "one renamed", "scenario": "s1", "expected": "e1", "sort_order": 1},
+        {"id": None, "name": "three", "scenario": "s3", "expected": "e3", "sort_order": 2},
+    ]
+    assert compare("steps", expected, [updated, added]) is True
+    # лишний шаг в ответе Testy — расхождение
+    assert compare("steps", expected, [updated, added, dict(added, id=10)]) is False
+    # добавленный шаг с другим содержанием — расхождение
+    assert compare("steps", expected, [updated, dict(added, expected="другое")]) is False
+    # обновлённый шаг пропал из ответа — расхождение
+    assert compare("steps", expected, [added, added]) is False
+    # пустой ожидаемый id у добавленного шага не сравнивается
+    assert compare("steps", expected, [updated, dict(added, id=12345)]) is True
 
 
 def test_case_update_requires_version_and_dry_run_returns_compact_diff():

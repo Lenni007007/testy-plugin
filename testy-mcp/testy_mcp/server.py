@@ -206,7 +206,8 @@ def tool_definitions() -> list[types.Tool]:
         _tool(
             "testy_case_update",
             "Apply an allowed patch with read-modify-write preservation; expected_version is required. "
-            "Use step_patches for one-step edits and dry_run to inspect the compact diff without PUT.",
+            "Use step_patches for one-step edits, dry_run to inspect the compact diff without PUT; "
+            "steps entries without id append new steps (existing ids must stay).",
             _schema(
                 {
                     "case_id": ID,

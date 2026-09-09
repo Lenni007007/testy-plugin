@@ -272,6 +272,37 @@ class TestyService:
                     )
                     for expected_step, step_id in zip(expected_steps, expected_ids, strict=True)
                 )
+            if any(step_id is not None for step_id in expected_ids):
+                update_ids = {step_id for step_id in expected_ids if step_id is not None}
+                actual_by_id = {step.get("id"): step for step in actual_steps}
+                if any(step_id not in actual_by_id for step_id in update_ids):
+                    return False
+                for expected_step, step_id in zip(expected_steps, expected_ids, strict=True):
+                    if step_id is not None and not all(
+                        TestyService._same_field(key, value, actual_by_id[step_id].get(key))
+                        for key, value in expected_step.items()
+                    ):
+                        return False
+                candidates = [step for step in actual_steps if step.get("id") not in update_ids]
+                for expected_step, step_id in zip(expected_steps, expected_ids, strict=True):
+                    if step_id is not None:
+                        continue
+                    match = next(
+                        (
+                            candidate
+                            for candidate in candidates
+                            if all(
+                                (key == "id" and value is None)
+                                or TestyService._same_field(key, value, candidate.get(key))
+                                for key, value in expected_step.items()
+                            )
+                        ),
+                        None,
+                    )
+                    if match is None:
+                        return False
+                    candidates.remove(match)
+                return not candidates
             return all(
                 all(
                     (key == "id" and value is None) or TestyService._same_field(key, value, actual_step.get(key))
@@ -496,7 +527,7 @@ class TestyService:
                     "dry_run": "read_only_preview",
                     "step_patches": "addressed_existing_steps",
                     "step_attachments": ["preserve", "clear", "replace"],
-                    "steps": "preserve_complete_existing_id_set",
+                    "steps": "preserve_existing_id_set_allow_append",
                     "batch": "sequential_no_rollback",
                 }
             },
@@ -649,7 +680,7 @@ class TestyService:
 
     @classmethod
     def _merge_case_steps(cls, current_steps: list[dict[str, Any]], requested_steps: Any) -> list[dict[str, Any]]:
-        """Сливает полный список шагов, сохраняя идентификаторы и вложения"""
+        """Сливает список шагов: существующие идентификаторы обязательны, записи без id добавляют шаги"""
 
         if not isinstance(requested_steps, list) or not all(isinstance(step, dict) for step in requested_steps):
             raise TestyError(
@@ -658,24 +689,27 @@ class TestyService:
                 operation="case_update",
             )
         current_by_id = cls._step_map(current_steps)
-        requested_ids = [step.get("id") for step in requested_steps]
-        if any(not isinstance(step_id, (int, str)) or isinstance(step_id, bool) for step_id in requested_ids) or len(
-            requested_ids
-        ) != len(set(requested_ids)):
+        additions = [step for step in requested_steps if step.get("id") is None]
+        updates = [step for step in requested_steps if step.get("id") is not None]
+        updated_ids = [step.get("id") for step in updates]
+        if any(not isinstance(step_id, (int, str)) or isinstance(step_id, bool) for step_id in updated_ids) or len(
+            updated_ids
+        ) != len(set(updated_ids)):
             raise TestyError(
                 "validation_error",
                 "Case steps must be a list of objects with existing ids",
                 operation="case_update",
             )
-        if set(requested_ids) != set(current_by_id):
+        missing = set(current_by_id) - set(updated_ids)
+        if missing:
             raise TestyError(
                 "validation_error",
-                "Case step updates must preserve the complete set of existing step ids; "
-                "adding or removing steps is not supported",
+                "Case step updates must preserve every existing step id; "
+                f"removing steps is not supported, missing ids: {sorted(missing)}",
                 operation="case_update",
             )
         merged: list[dict[str, Any]] = []
-        for requested_step in requested_steps:
+        for requested_step in updates:
             unknown = set(requested_step) - ({"id"} | STEP_MUTABLE_FIELDS)
             if unknown:
                 raise TestyError(
@@ -689,6 +723,37 @@ class TestyService:
                     "attachments": cls._attachment_ids(requested_step["attachments"]),
                 }
             merged.append({**current_by_id[requested_step["id"]], **requested_step})
+        for requested_step in additions:
+            unknown = set(requested_step) - ({"id"} | STEP_MUTABLE_FIELDS | {"attachments"})
+            if unknown:
+                raise TestyError(
+                    "validation_error",
+                    f"Unsupported step fields: {', '.join(sorted(unknown))}",
+                    operation="case_update",
+                )
+            if (
+                not str(requested_step.get("name") or "").strip()
+                or not str(requested_step.get("scenario") or "").strip()
+            ):
+                raise TestyError(
+                    "validation_error",
+                    "Added steps must provide non-empty name and scenario",
+                    operation="case_update",
+                )
+            if not isinstance(requested_step.get("sort_order"), int) or isinstance(
+                requested_step.get("sort_order"), bool
+            ):
+                raise TestyError(
+                    "validation_error",
+                    "Added steps must provide an integer sort_order",
+                    operation="case_update",
+                )
+            if "attachments" in requested_step:
+                requested_step = {
+                    **requested_step,
+                    "attachments": cls._attachment_ids(requested_step["attachments"]),
+                }
+            merged.append(requested_step)
         return merged
 
     @classmethod
