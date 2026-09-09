@@ -1,0 +1,17 @@
+# Plugin `testy` Guidelines
+
+## Scope
+- Governs everything under `plugins/testy/`: skills, the `testy-mcp` pip package, and the plugin manifests.
+- Shared marketplace/harness rules live in the parent `plugins/AGENTS.md`; this file only adds testy-specific rules.
+
+## Layout
+- `plugin.json` — plugin manifest (name `testy`, version). Bump `version` on any user-visible change.
+- `.mcp.json` — MCP server declaration. It bootstraps via `uvx --from ${OMP_PLUGIN_ROOT}/testy-mcp testy-mcp-server`; keep the `${OMP_PLUGIN_ROOT}` placeholder intact. Inside a plugin, the harness requires the dotfile name `.mcp.json` (a visible `mcp.json` is not read).
+- `skills/` — autonomous skills only. Repo-dependent automation skills (create-test, test-edit, create-mock, create-soft-assert, run-test-headed) stay in `.codex/skills` and must not be copied here.
+- `testy-mcp/` — the single canonical Testy MCP pip package and the source of truth for all Testy MCP code; the repository installs it as an editable dependency (`-e ./plugins/testy/testy-mcp` in `requirements.txt`).
+- `README.md` — user-facing install/usage doc (Russian). Update it whenever manifests, skill set, or install flow change.
+
+## Rules
+- Skill directories named `testy-*` must have a matching `name:` in their `SKILL.md` frontmatter; generic-knowledge skills stay unprefixed.
+- Skills shipped here must stay autonomous: no references to repository-internal paths (`.codex/`, `tests/`, `page_objects/`, `framework_mocks/`) as required inputs. Point readers at the plugin `README.md` or inline the needed context instead.
+- After changing the `testy-mcp` server code, bump the package version in `testy-mcp/pyproject.toml` and the plugin version in `plugin.json`.

@@ -1,0 +1,387 @@
+"""Выполняет безопасные HTTP-запросы к Testy и скрывает данные авторизации"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from os import getenv
+from pathlib import Path
+from typing import Any
+from urllib.parse import urljoin
+
+import requests
+from dotenv import load_dotenv
+from requests import Session
+
+from testy_mcp._endpoints import TestyApiEndpoints as EPs
+
+
+PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+EMPTY_BODY_OPERATIONS = {"case_archive", "case_restore"}
+SENSITIVE_KEY_MARKERS = ("password", "token", "authorization", "cookie", "csrf", "secret")
+ERROR_DETAIL_LIMIT = 2_000
+
+
+def load_project_env() -> bool:
+    """Загружает файл окружения: TESTY_ENV_FILE, .env из cwd или .env рядом с пакетом"""
+
+    env_file = getenv("TESTY_ENV_FILE")
+    if env_file:
+        return load_dotenv(env_file)
+    if load_dotenv(Path.cwd() / ".env"):
+        return True
+    return load_dotenv(PACKAGE_ROOT / ".env")
+
+
+class TestyError(RuntimeError):
+    """Представляет стабильную ошибку без учётных данных, cookie и заголовков"""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        operation: str | None = None,
+        resource: str | None = None,
+        retryable: bool = False,
+        status_code: int | None = None,
+        data: Any = None,
+    ) -> None:
+        """Создаёт ошибку с машиночитаемым кодом и безопасными атрибутами"""
+
+        super().__init__(message)
+        self._message = message
+        self.code = code
+        self.operation = operation
+        self.resource = resource
+        self.retryable = retryable
+        self.status_code = status_code
+        self.data = data
+
+    def __str__(self) -> str:
+        """Возвращает прозрачное сообщение с кодом, операцией и деталью апстрэма"""
+
+        head = f"[{self.code}/{self.operation}]" if self.operation is not None else f"[{self.code}]"
+        text = f"{head} {self._message}"
+        if isinstance(self.data, dict):
+            detail = self.data.get("upstream_detail")
+            if isinstance(detail, str) and detail:
+                text = f"{text}: {detail[:300]}"
+        return text
+
+    def as_dict(self) -> dict[str, Any]:
+        """Возвращает безопасное машинно-читаемое представление ошибки"""
+
+        body: dict[str, Any] = {
+            "code": self.code,
+            "operation": self.operation,
+            "resource": self.resource,
+            "message": str(self),
+            "retryable": self.retryable,
+        }
+        if self.status_code is not None:
+            body["status_code"] = self.status_code
+        if self.data is not None:
+            body["data"] = self.data
+        return body
+
+
+@dataclass(frozen=True)
+class TestyConfig:
+    """Хранит настройки подключения к Testy"""
+
+    base_url: str | None
+    project_id: int | None
+    token: str | None
+    auth_scheme: str
+    username: str | None
+    password: str | None
+    verify_ssl: bool
+    timeout: float
+    page_size: int
+
+    @classmethod
+    def from_env(cls) -> TestyConfig:
+        """Собирает настройки из переменных окружения с безопасными ограничениями"""
+
+        load_project_env()
+
+        def as_bool(value: str | None, default: bool) -> bool:
+            """Преобразует строку окружения в булево значение с безопасным дефолтом"""
+
+            if value is None:
+                return default
+            return value.strip().lower() not in {"0", "false", "no", "off"}
+
+        def as_int(value: str | None, default: int, *, maximum: int) -> int:
+            """Преобразует строку окружения в целое число в допустимом диапазоне"""
+
+            try:
+                parsed = int(value) if value else default
+            except ValueError:
+                parsed = default
+            return max(1, min(parsed, maximum))
+
+        project = getenv("TESTY_PROJECT_ID")
+        try:
+            timeout = float(getenv("TESTY_API_TIMEOUT", "30"))
+        except ValueError:
+            timeout = 30.0
+        return cls(
+            base_url=getenv("TESTY_URL"),
+            project_id=int(project) if project and project.isdigit() else None,
+            token=getenv("TESTY_API_TOKEN"),
+            auth_scheme=getenv("TESTY_AUTH_SCHEME", "Bearer"),
+            username=getenv("TESTY_USERNAME"),
+            password=getenv("TESTY_PASSWORD"),
+            verify_ssl=as_bool(getenv("TESTY_VERIFY_SSL"), True),
+            timeout=max(timeout, 0.1),
+            page_size=as_int(getenv("TESTY_PAGE_SIZE"), 100, maximum=200),
+        )
+
+
+class TestyClient:
+    """Управляет HTTP-сессией, авторизацией и обработкой ответов Testy"""
+
+    def __init__(self, config: TestyConfig | None = None, session: Session | None = None) -> None:
+        """Создаёт HTTP-клиент с конфигурацией из окружения и собственной сессией"""
+
+        self.config = config or TestyConfig.from_env()
+        self.session = session or requests.Session()
+        self._authenticated = False
+
+    @property
+    def base_url(self) -> str:
+        """Возвращает нормализованный базовый адрес Testy"""
+
+        if not self.config.base_url:
+            raise TestyError("configuration_error", "TESTY_URL is not configured")
+        return self.config.base_url.rstrip("/")
+
+    @property
+    def headers(self) -> dict[str, str]:
+        """Возвращает заголовки для выбранного способа авторизации"""
+
+        if self.config.token:
+            return {"Authorization": f"{self.config.auth_scheme} {self.config.token}"}
+        csrf = self.session.cookies.get("csrftoken")
+        return {"X-CSRFToken": csrf} if csrf else {}
+
+    def close(self) -> None:
+        """Закрывает HTTP-сессию"""
+
+        self.session.close()
+
+    def authenticate(self) -> None:
+        """Заранее выполняет выбранный способ авторизации"""
+
+        self._authenticate()
+
+    def _authenticate(self) -> None:
+        """Авторизует сессию один раз перед первым запросом"""
+
+        if self._authenticated:
+            return
+        if self.config.token:
+            self._authenticated = True
+            return
+        if not self.config.username or not self.config.password:
+            raise TestyError(
+                "configuration_error",
+                "Configure TESTY_API_TOKEN or TESTY_USERNAME and TESTY_PASSWORD",
+            )
+        self._raw_request(
+            "POST",
+            EPs.auth_login,
+            json={"username": self.config.username, "password": self.config.password, "remember_me": False},
+            include_auth=False,
+            operation="login",
+        )
+        self._authenticated = True
+
+    def _url(self, path_or_url: str) -> str:
+        """Преобразует относительный путь в полный адрес Testy"""
+
+        if path_or_url.startswith(("http://", "https://")):
+            return path_or_url
+        return urljoin(f"{self.base_url}/", path_or_url.lstrip("/"))
+
+    def _raw_request(
+        self,
+        method: str,
+        path_or_url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json: Any = None,
+        data: Mapping[str, Any] | None = None,
+        files: Mapping[str, Any] | None = None,
+        include_auth: bool = True,
+        operation: str | None = None,
+    ) -> Any:
+        """Выполняет HTTP-запрос и нормализует транспортные ошибки"""
+
+        headers = self.headers if include_auth else {}
+        try:
+            response = self.session.request(
+                method,
+                self._url(path_or_url),
+                params=params,
+                json=json,
+                data=data,
+                files=files,
+                headers=headers or None,
+                timeout=self.config.timeout,
+                verify=self.config.verify_ssl,
+            )
+        except requests.Timeout as exc:
+            raise TestyError("upstream_error", "Testy request timed out", operation=operation, retryable=True) from exc
+        except requests.RequestException as exc:
+            raise TestyError("upstream_error", "Testy request failed", operation=operation, retryable=True) from exc
+        if not response.ok:
+            status = response.status_code
+            if status in {400, 422}:
+                code, message, retryable = "validation_error", "Testy rejected the request", False
+            elif status == 401:
+                code, message, retryable = "authentication_error", "Testy authentication failed", False
+            elif status == 403:
+                code, message, retryable = "permission_denied", "Testy denied permission", False
+            elif status == 404:
+                code, message, retryable = "not_found", "Testy resource was not found", False
+            elif status == 405:
+                code, message, retryable = "method_not_allowed", "Testy method is not allowed", False
+            elif status == 409:
+                code, message, retryable = "conflict", "Testy rejected a concurrent change", False
+            elif status == 429:
+                code, message, retryable = "rate_limited", "Testy rate limit reached", True
+            else:
+                code, message, retryable = "upstream_error", "Testy returned an unexpected error", status >= 500
+            raise TestyError(
+                code,
+                message,
+                operation=operation,
+                retryable=retryable,
+                status_code=status,
+                data=self._error_detail(response),
+            )
+        if response.status_code == 204:
+            return None
+        try:
+            return response.json()
+        except ValueError as exc:
+            if operation in EMPTY_BODY_OPERATIONS and not getattr(response, "content", b""):
+                return None
+            raise TestyError(
+                "upstream_error",
+                "Testy returned a successful non-JSON response",
+                operation=operation,
+                status_code=response.status_code,
+            ) from exc
+
+    @staticmethod
+    def _redact_sensitive(value: Any) -> Any:
+        """Рекурсивно скрывает значения ключей с признаками секретности"""
+
+        if isinstance(value, dict):
+            return {
+                key: (
+                    "[redacted]"
+                    if any(marker in str(key).lower() for marker in SENSITIVE_KEY_MARKERS)
+                    else TestyClient._redact_sensitive(item)
+                )
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [TestyClient._redact_sensitive(item) for item in value]
+        return value
+
+    @classmethod
+    def _error_detail(cls, response: Any) -> dict[str, Any] | None:
+        """Возвращает ограниченный и очищенный текст JSON-ошибки Testy или None"""
+
+        try:
+            payload = response.json()
+        except (AttributeError, ValueError):
+            return None
+        detail = json.dumps(cls._redact_sensitive(payload), ensure_ascii=False)
+        return {
+            "upstream_detail": detail[:ERROR_DETAIL_LIMIT],
+            "upstream_detail_truncated": len(detail) > ERROR_DETAIL_LIMIT,
+        }
+
+    def _authenticated_request(
+        self,
+        method: str,
+        path_or_url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json: Any = None,
+        data: Mapping[str, Any] | None = None,
+        files: Mapping[str, Any] | None = None,
+        operation: str | None = None,
+    ) -> Any:
+        """Выполняет один авторизованный запрос с одним восстановлением сессии после 401"""
+
+        self._authenticate()
+        try:
+            return self._raw_request(
+                method, path_or_url, params=params, json=json, data=data, files=files, operation=operation
+            )
+        except TestyError as exc:
+            if exc.code != "authentication_error" or self.config.token:
+                raise
+            self.session.cookies.clear()
+            self._authenticated = False
+            self._authenticate()
+            return self._raw_request(
+                method, path_or_url, params=params, json=json, data=data, files=files, operation=operation
+            )
+
+    def request(
+        self,
+        method: str,
+        path_or_url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json: Any = None,
+        operation: str | None = None,
+    ) -> Any:
+        """Выполняет один авторизованный запрос и возвращает разобранный ответ"""
+
+        return self._authenticated_request(method, path_or_url, params=params, json=json, operation=operation)
+
+    def request_files(
+        self,
+        method: str,
+        path_or_url: str,
+        *,
+        data: Mapping[str, Any] | None = None,
+        files: Mapping[str, Any] | None = None,
+        operation: str | None = None,
+    ) -> Any:
+        """Выполняет один авторизованный multipart-запрос (например, загрузку файла)"""
+
+        return self._authenticated_request(method, path_or_url, data=data, files=files, operation=operation)
+
+    def paginate(
+        self,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        page: int = 1,
+        page_size: int | None = None,
+        operation: str | None = None,
+    ) -> dict[str, Any]:
+        """Загружает одну ограниченную страницу списка в формате DRF"""
+
+        query = dict(params or {})
+        query.update({"page": max(1, page), "page_size": min(page_size or self.config.page_size, 200)})
+        payload = self.request("GET", path, params=query, operation=operation)
+        if isinstance(payload, list):
+            return {"results": payload, "next_page": None}
+        if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+            raise TestyError("upstream_error", "Testy returned an invalid list response", operation=operation)
+        links = payload.get("links")
+        next_link = links.get("next") if isinstance(links, dict) else None
+        next_link = next_link or payload.get("next")
+        return {"results": payload["results"], "next_page": next_link}

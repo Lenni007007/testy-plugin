@@ -1,0 +1,2159 @@
+"""Предоставляет безопасные предметные операции Testy для MCP и совместимых клиентов"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
+from typing import Any
+
+from testy_mcp._endpoints import TestyApiEndpoints as EPs
+from testy_mcp._transport import TestyClient, TestyError
+
+
+CASE_MUTABLE_FIELDS = {
+    "name",
+    "suite",
+    "setup",
+    "scenario",
+    "expected",
+    "teardown",
+    "estimate",
+    "description",
+    "is_steps",
+    "is_archive",
+    "attributes",
+    "attachments",
+    "labels",
+    "steps",
+    "auto_name",
+}
+
+STEP_MUTABLE_FIELDS = {"name", "scenario", "expected", "sort_order", "attachments"}
+
+RESULT_MUTABLE_FIELDS = {"comment", "steps_results", "status"}
+SUITE_MUTABLE_FIELDS = {"name", "description", "parent", "attributes"}
+LABEL_MUTABLE_FIELDS = {"name", "color"}
+STATUS_MUTABLE_FIELDS = {"name", "color"}
+PARAMETER_MUTABLE_FIELDS = {"data", "group_name"}
+TEST_MUTABLE_FIELDS = {"assignee"}
+
+COMMENT_MODELS = {"testcase", "test", "testresult", "testplan"}
+MAX_PAGINATION_PAGES = 1_000
+
+
+def _reference_ids(items: Iterable[Any] | None) -> list[Any]:
+    """Возвращает идентификаторы ссылочных сущностей без пустых значений"""
+
+    return [
+        item["id"] if isinstance(item, dict) else item
+        for item in items or []
+        if (item.get("id") is not None if isinstance(item, dict) else item is not None)
+    ]
+
+
+def case_payload(case: dict[str, Any]) -> dict[str, Any]:
+    """Собирает полный запрос с сохранением идентификаторов шагов и вложений"""
+
+    return {
+        "name": case["name"],
+        "project": case["project"],
+        "suite": case["suite"]["id"] if isinstance(case.get("suite"), dict) else case.get("suite"),
+        "setup": case.get("setup", ""),
+        "scenario": case.get("scenario", ""),
+        "expected": case.get("expected", ""),
+        "teardown": case.get("teardown", ""),
+        "estimate": case.get("estimate"),
+        "description": case.get("description", ""),
+        "is_steps": case.get("is_steps", False),
+        "is_archive": case.get("is_archive", False),
+        "attributes": case.get("attributes") or {},
+        "attachments": _reference_ids(case.get("attachments")),
+        "labels": [
+            {"id": item["id"], "name": item.get("name"), "color": item.get("color")}
+            for item in case.get("labels") or []
+            if isinstance(item, dict) and item.get("id") is not None
+        ],
+        "steps": [
+            {
+                **({"id": step.get("id")} if step.get("id") is not None else {}),
+                "name": step.get("name"),
+                "scenario": step.get("scenario", ""),
+                "expected": step.get("expected", ""),
+                "sort_order": step.get("sort_order"),
+                "attachments": _reference_ids(step.get("attachments")),
+            }
+            for step in case.get("steps") or []
+        ],
+    }
+
+
+def _version(value: dict[str, Any]) -> Any:
+    """Извлекает доступный признак версии сущности"""
+
+    return value.get("version", value.get("current_version", value.get("updated_at", value.get("modified"))))
+
+
+def _field_value(value: dict[str, Any], field: str) -> Any:
+    """Возвращает значение поля с учётом виртуальных контрактов сервиса"""
+
+    if field == "auto_name":
+        return value.get("auto_name") or (value.get("attributes") or {}).get("auto_name")
+    return value.get(field)
+
+
+def _hierarchy_test_ids(nodes: list[dict[str, Any]]) -> list[int]:
+    """Возвращает идентификаторы записей плана в порядке его иерархии"""
+
+    test_ids: list[int] = []
+    for node in nodes:
+        test_ids.extend(int(test["id"]) for test in node.get("tests", []) if test.get("id") is not None)
+        test_ids.extend(_hierarchy_test_ids(node.get("children", [])))
+    return test_ids
+
+
+class TestyService:
+    """Предоставляет стабильные операции Testy и явно отклоняет неподдерживаемые действия"""
+
+    def __init__(self, client: TestyClient | None = None) -> None:
+        """Создаёт сервис поверх переданного или собственного HTTP-клиента"""
+
+        self.client = client or TestyClient()
+
+    def close(self) -> None:
+        """Освобождает сетевые ресурсы сервиса"""
+
+        self.client.close()
+
+    def _project(self, project_id: int | None) -> int:
+        """Разрешает явный или настроенный идентификатор проекта"""
+
+        resolved = project_id or self.client.config.project_id
+        if not resolved:
+            raise TestyError("configuration_error", "TESTY_PROJECT_ID is not configured")
+        return resolved
+
+    @staticmethod
+    def _changed(before: dict[str, Any], after: dict[str, Any], fields: Iterable[str]) -> list[str]:
+        """Возвращает поля с фактически изменившимися значениями"""
+
+        return sorted(field for field in fields if _field_value(before, field) != _field_value(after, field))
+
+    @staticmethod
+    def _compact_value(field: str, value: Any) -> Any:
+        """Возвращает компактное представление значения в diff обновления"""
+
+        if field in {"suite", "project"} and isinstance(value, dict):
+            return value.get("id")
+        if field in {"labels", "attachments"}:
+            return _reference_ids(value)
+        return value
+
+    @classmethod
+    def _step_diff(cls, before: Any, after: Any) -> dict[str, Any]:
+        """Собирает изменения шагов без повторения полных объектов кейса"""
+
+        before_steps = [step for step in before or [] if isinstance(step, dict)]
+        after_steps = [step for step in after or [] if isinstance(step, dict)]
+        before_by_id = {step.get("id"): step for step in before_steps if step.get("id") is not None}
+        after_by_id = {step.get("id"): step for step in after_steps if step.get("id") is not None}
+        items: dict[str, Any] = {}
+        for step_id in dict.fromkeys([*before_by_id, *after_by_id]):
+            previous = before_by_id.get(step_id, {})
+            current = after_by_id.get(step_id, {})
+            changed_fields = [
+                field
+                for field in ("name", "scenario", "expected", "sort_order", "attachments")
+                if previous.get(field) != current.get(field)
+            ]
+            if not changed_fields:
+                continue
+            item: dict[str, Any] = {"changed_fields": changed_fields}
+            for field in changed_fields:
+                item[field] = {
+                    "before": cls._compact_value(field, previous.get(field)),
+                    "after": cls._compact_value(field, current.get(field)),
+                }
+            if "attachments" not in changed_fields:
+                item["attachments_preserved"] = True
+            items[str(step_id)] = item
+        order_before = [step.get("id") for step in before_steps]
+        order_after = [step.get("id") for step in after_steps]
+        result: dict[str, Any] = {"items": items}
+        if order_before != order_after:
+            result["order"] = {"before": order_before, "after": order_after}
+        return result
+
+    @classmethod
+    def _case_diff(cls, before: dict[str, Any], after: dict[str, Any], fields: Iterable[str]) -> dict[str, Any]:
+        """Собирает компактный diff только по изменённым полям"""
+
+        diff: dict[str, Any] = {}
+        for field in sorted(fields):
+            previous = _field_value(before, field)
+            current = _field_value(after, field)
+            if cls._same_field(field, previous, current):
+                continue
+            if field == "steps":
+                diff[field] = cls._step_diff(previous, current)
+            else:
+                diff[field] = {
+                    "before": cls._compact_value(field, previous),
+                    "after": cls._compact_value(field, current),
+                }
+        return diff
+
+    @staticmethod
+    def _compact_update_result(result: dict[str, Any]) -> dict[str, Any]:
+        """Оставляет в пакетном результате только проверяемые изменения"""
+
+        return {
+            "id": result["id"],
+            "version": result.get("version"),
+            "changed_fields": result["changed_fields"],
+            "diff": result["diff"],
+            "verification_status": result["verification_status"],
+        }
+
+    @staticmethod
+    def _same_field(field: str, expected: Any, actual: Any) -> bool:
+        """Сравнивает поле с учётом представления связанных сущностей"""
+
+        if field == "auto_name" and isinstance(actual, dict):
+            return expected == _field_value(actual, field)
+        if field in {"suite", "parent", "project", "test", "plan", "status"}:
+            expected_id = expected.get("id") if isinstance(expected, dict) else expected
+            actual_id = actual.get("id") if isinstance(actual, dict) else actual
+            return str(expected_id) == str(actual_id)
+        if field in {"labels", "attachments", "parameters", "test_cases"}:
+            expected_ids = {item.get("id") if isinstance(item, dict) else item for item in expected or []}
+            actual_ids = {item.get("id") if isinstance(item, dict) else item for item in actual or []}
+            return expected_ids == actual_ids
+
+        if field == "data":
+
+            def decode(value: Any) -> Any:
+                if isinstance(value, str):
+                    try:
+                        return json.loads(value)
+                    except json.JSONDecodeError:
+                        return value
+                return value
+
+            return decode(expected) == decode(actual)
+        if field in {"started_at", "due_date", "finished_at"} and isinstance(expected, str) and isinstance(actual, str):
+            try:
+                expected_datetime = datetime.fromisoformat(expected.replace("Z", "+00:00"))
+                actual_datetime = datetime.fromisoformat(actual.replace("Z", "+00:00"))
+                if expected_datetime.tzinfo is None:
+                    expected_datetime = expected_datetime.replace(tzinfo=UTC)
+                if actual_datetime.tzinfo is None:
+                    actual_datetime = actual_datetime.replace(tzinfo=UTC)
+                return expected_datetime == actual_datetime
+            except ValueError:
+                pass
+        if field == "steps":
+            expected_steps = expected or []
+            actual_steps = actual or []
+            if len(expected_steps) != len(actual_steps):
+                return False
+            expected_ids = [step.get("id") for step in expected_steps]
+            if all(step_id is not None for step_id in expected_ids):
+                actual_by_id = {step.get("id"): step for step in actual_steps}
+                if len(actual_by_id) != len(actual_steps) or any(
+                    step_id not in actual_by_id for step_id in expected_ids
+                ):
+                    return False
+                return all(
+                    all(
+                        (key == "id" and value is None)
+                        or TestyService._same_field(key, value, actual_by_id[step_id].get(key))
+                        for key, value in expected_step.items()
+                    )
+                    for expected_step, step_id in zip(expected_steps, expected_ids, strict=True)
+                )
+            return all(
+                all(
+                    (key == "id" and value is None) or TestyService._same_field(key, value, actual_step.get(key))
+                    for key, value in expected_step.items()
+                )
+                for expected_step, actual_step in zip(expected_steps, actual_steps, strict=True)
+            )
+        return expected == actual
+
+    @staticmethod
+    def _same_result_field(field: str, expected: Any, actual: Any) -> bool:
+        """Сравнивает поле результата и пары шаговых статусов"""
+
+        if field == "steps_results":
+            expected_pairs = {(int(item["step"]), int(item["status"])) for item in expected or []}
+            actual_pairs = {(int(item["step"]), int(item["status"])) for item in actual or []}
+            return expected_pairs == actual_pairs
+        return TestyService._same_field(field, expected, actual)
+
+    @classmethod
+    def _matches_fields(
+        cls, expected: dict[str, Any], actual: dict[str, Any], fields: Iterable[str] | None = None
+    ) -> bool:
+        """Проверяет запрошенные поля в каноническом ответе Testy"""
+
+        selected = fields if fields is not None else expected.keys()
+        return all(
+            cls._same_field(
+                field,
+                _field_value(expected, field),
+                actual if field == "auto_name" else actual.get(field),
+            )
+            for field in selected
+        )
+
+    @staticmethod
+    def _assert_version(
+        current: dict[str, Any],
+        expected_version: Any,
+        resource: str,
+        *,
+        required: bool = False,
+        operation: str = "update",
+    ) -> None:
+        """Останавливает запись при несовпадении ожидаемой версии"""
+
+        if expected_version is None:
+            if required:
+                raise TestyError(
+                    "validation_error",
+                    "expected_version is required for case_update",
+                    operation=operation,
+                    resource=resource,
+                )
+            return
+        current_version = _version(current)
+        if current_version is None:
+            raise TestyError(
+                "upstream_error",
+                "Testy returned a case without a version",
+                operation=operation,
+                resource=resource,
+            )
+        if str(current_version) != str(expected_version):
+            raise TestyError(
+                "conflict",
+                f"Case version mismatch: expected {expected_version}, current {current_version}",
+                operation=operation,
+                resource=resource,
+                data={"expected_version": expected_version, "current_version": current_version},
+            )
+
+    @staticmethod
+    def _all_results(load_page: Callable[[int], dict[str, Any]]) -> list[dict[str, Any]]:
+        """Объединяет все страницы списка без потери элементов"""
+
+        results: list[dict[str, Any]] = []
+        seen_next_pages: set[str] = set()
+        page = 1
+        for _ in range(MAX_PAGINATION_PAGES):
+            payload = load_page(page)
+            results.extend(payload["results"])
+            next_page = payload["next_page"]
+            if not next_page:
+                return results
+            marker = str(next_page)
+            if marker in seen_next_pages:
+                raise TestyError("upstream_error", "Testy pagination did not advance", operation="pagination")
+            seen_next_pages.add(marker)
+            page += 1
+        raise TestyError("upstream_error", "Testy pagination exceeded the safety limit", operation="pagination")
+
+    def _subtree_plan_ids(self, plan_id: int) -> list[int]:
+        """Возвращает идентификаторы всех планов поддерева, включая сам план"""
+
+        hierarchy = self.plan_tree(plan_id)
+        data = hierarchy.get("data", []) if isinstance(hierarchy, dict) else hierarchy or []
+        plan_ids: list[int] = [plan_id]
+
+        def collect(nodes: list[dict[str, Any]]) -> None:
+            for node in nodes or []:
+                if not isinstance(node, dict) or node.get("id") is None:
+                    continue
+                plan_ids.append(int(node["id"]))
+                collect(node.get("children") or [])
+
+        collect(data)
+        return list(dict.fromkeys(plan_ids))
+
+    @staticmethod
+    def _collect_results(load_page: Callable[[int], dict[str, Any]], *, limit: int | None) -> list[dict[str, Any]]:
+        if limit is None:
+            return TestyService._all_results(load_page)
+        records: list[dict[str, Any]] = []
+        page = 1
+        for _ in range(MAX_PAGINATION_PAGES):
+            payload = load_page(page)
+            records.extend(payload["results"])
+            if not payload["next_page"] or len(records) >= limit:
+                break
+            page += 1
+        return records
+
+    def _plan_test_records(self, plan_id: int, project_id: int, *, limit: int | None = None) -> list[dict[str, Any]]:
+        """Возвращает записи кейсов всего поддерева без служебных записей дочерних планов"""
+
+        plan_ids = self._subtree_plan_ids(plan_id)
+        records: list[dict[str, Any]] = []
+        for pid in plan_ids:
+            records.extend(
+                self._collect_results(
+                    lambda page, pid=pid: self.client.paginate(
+                        EPs.testplans_union,
+                        params={"project": project_id, "parent": pid},
+                        page=page,
+                        page_size=200,
+                        operation="plan_tests_list",
+                    ),
+                    limit=limit,
+                )
+            )
+            if limit is not None and len(records) >= limit:
+                break
+        unique: list[dict[str, Any]] = []
+        seen_ids: set[int] = set()
+        for record in records:
+            if record.get("case") is None:
+                continue
+            record_id = int(record["id"])
+            if record_id in seen_ids:
+                continue
+            seen_ids.add(record_id)
+            unique.append(record)
+        return unique
+
+    def _plan_direct_records(self, plan_id: int, project_id: int) -> list[dict[str, Any]]:
+        """Возвращает записи кейсов только самого плана без поддерева"""
+
+        records = self._all_results(
+            lambda page: self.client.paginate(
+                EPs.testplans_union,
+                params={"project": project_id, "parent": plan_id},
+                page=page,
+                page_size=200,
+                operation="plan_tests_list",
+            )
+        )
+        return [record for record in records if record.get("case") is not None]
+
+    def _plan_direct_case_ids(self, plan_id: int, project_id: int) -> set[int]:
+        """Возвращает идентификаторы кейсов прямой членской записи плана"""
+
+        return {int(record["case"]) for record in self._plan_direct_records(plan_id, project_id)}
+
+    def capabilities(self) -> dict[str, Any]:
+        """Возвращает подтверждённые и явно неподдерживаемые возможности сервиса"""
+
+        return {
+            "case": [
+                "list",
+                "get",
+                "history",
+                "create",
+                "update",
+                "delete",
+                "archive",
+                "restore",
+                "copy",
+                "version_restore",
+                "tests",
+                "labels",
+            ],
+            "plan": [
+                "list",
+                "get",
+                "tree",
+                "tests_list",
+                "statuses",
+                "progress",
+                "statistics",
+                "create",
+                "delete",
+                "copy",
+                "cases_add",
+                "cases_remove",
+                "cases_replace",
+            ],
+            "plan_test": ["get", "resolve_case", "update", "results_union"],
+            "result": ["list", "create", "update", "delete"],
+            "status": ["list", "create", "update", "delete"],
+            "suite": ["get", "create", "update", "delete"],
+            "label": ["list", "create", "update", "delete"],
+            "comment": ["list", "create", "update", "delete"],
+            "parameter": ["create", "update", "delete"],
+            "attachment": ["upload", "list", "delete"],
+            "project": ["list"],
+            "coverage": ["automation"],
+            "unsupported": ["user_manage"],
+            "constraints": {
+                "case_update": {
+                    "expected_version": "required",
+                    "dry_run": "read_only_preview",
+                    "step_patches": "addressed_existing_steps",
+                    "step_attachments": ["preserve", "clear", "replace"],
+                    "steps": "preserve_complete_existing_id_set",
+                    "batch": "sequential_no_rollback",
+                }
+            },
+        }
+
+    def case_list(
+        self,
+        *,
+        project_id: int | None = None,
+        suite_id: int | None = None,
+        search: str | None = None,
+        labels: str | None = None,
+        page: int = 1,
+        page_size: int | None = None,
+    ) -> dict[str, Any]:
+        """Возвращает страницу кейсов выбранного проекта с фильтрами сьюта, поиска и меток"""
+
+        params: dict[str, Any] = {"project": self._project(project_id)}
+        if suite_id is not None:
+            params["suite"] = suite_id
+        if search is not None:
+            params["search"] = search
+        if labels is not None:
+            tokens = [token.strip() for token in labels.split(",") if token.strip()]
+            names = [token for token in tokens if not token.isdigit()]
+            resolved: list[str] = []
+            if names:
+                all_labels = self._all_results(
+                    lambda page: self.label_list(project_id=self._project(project_id), page=page, page_size=200)
+                )
+                indexed = {item.get("name"): item for item in all_labels}
+                missing = [name for name in names if name not in indexed]
+                if missing:
+                    raise TestyError("not_found", f"Labels not found: {', '.join(missing)}", operation="case_list")
+                resolved = [str(indexed[token]["id"]) if not token.isdigit() else token for token in tokens]
+                params["labels"] = ",".join(resolved)
+            else:
+                params["labels"] = labels
+        result = self.client.paginate(
+            EPs.test_cases, params=params, page=page, page_size=page_size, operation="case_list"
+        )
+        if search is not None and page == 1 and ("ё" in search or "Ё" in search) and not result.get("results"):
+            retried_search = search.replace("ё", "е").replace("Ё", "Е")
+            retried = self.client.paginate(
+                EPs.test_cases,
+                params={**params, "search": retried_search},
+                page=1,
+                page_size=page_size,
+                operation="case_list",
+            )
+            if retried.get("results"):
+                retried["search_effective"] = retried_search
+                return retried
+        return result
+
+    def automation_coverage(
+        self, functional_coverage: float, *, project_id: int | None = None
+    ) -> dict[str, float | int]:
+        """Рассчитывает покрытие автоматизацией для выбранного проекта"""
+
+        cases = self._all_results(lambda page: self.case_list(project_id=project_id, page=page, page_size=200))
+        if not cases:
+            raise TestyError("not_found", "No test cases found for the project", operation="automation_coverage")
+        automated_cases = sum(bool(_field_value(case, "auto_name")) for case in cases)
+        automation_pct = round(automated_cases / len(cases) * 100, 1)
+        return {
+            "total_cases": len(cases),
+            "automated_cases": automated_cases,
+            "automation_pct": automation_pct,
+            "functional_automation_pct": round(functional_coverage * automation_pct / 100, 1),
+        }
+
+    def case_get(self, case_id: int, *, version: int | None = None) -> dict[str, Any]:
+        """Возвращает актуальную или выбранную отображаемую версию кейса"""
+
+        request_kwargs: dict[str, Any] = {"operation": "case_get"}
+        if version is not None:
+            request_kwargs["params"] = {"ver": version}
+        return self.client.request("GET", EPs.test_case_detail.format(case_id=case_id), **request_kwargs)
+
+    def case_history(self, case_id: int, *, page: int = 1, page_size: int | None = None) -> dict[str, Any]:
+        """Возвращает страницу истории версий кейса"""
+
+        return self.client.paginate(
+            EPs.test_case_history.format(case_id=case_id), page=page, page_size=page_size, operation="case_history"
+        )
+
+    def case_create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Создаёт кейс в указанном или настроенном проекте и проверяет запись"""
+
+        body = {**payload, "project": self._project(payload.get("project"))}
+        created = self.client.request("POST", EPs.test_cases, json=body, operation="case_create")
+        case_id = created.get("id") if isinstance(created, dict) else None
+        if case_id is None:
+            raise TestyError("upstream_error", "Testy returned an invalid case", operation="case_create")
+        after = self.case_get(int(case_id))
+        verified = self._matches_fields(body, after)
+        return {
+            "id": int(case_id),
+            "after": after,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": created,
+        }
+
+    @staticmethod
+    def _attachment_ids(value: Any) -> list[int]:
+        """Проверяет и нормализует список идентификаторов вложений"""
+
+        if not isinstance(value, list) or any(
+            not isinstance(item, int) or isinstance(item, bool) or item < 1 for item in value
+        ):
+            raise TestyError(
+                "validation_error",
+                "Step attachments must be a list of positive ids",
+                operation="case_update",
+            )
+        return list(value)
+
+    @classmethod
+    def _step_attachment_patch(cls, value: Any) -> list[int] | None:
+        """Преобразует режим вложений шага в список идентификаторов"""
+
+        if value == "preserve":
+            return None
+        if value == "clear":
+            return []
+        if isinstance(value, dict) and value.get("mode") == "replace" and set(value) == {"mode", "ids"}:
+            return cls._attachment_ids(value["ids"])
+        raise TestyError(
+            "validation_error",
+            "Step attachments must use preserve, clear, or replace mode",
+            operation="case_update",
+        )
+
+    @staticmethod
+    def _step_map(steps: Any) -> dict[Any, dict[str, Any]]:
+        """Проверяет текущие шаги и индексирует их по идентификаторам"""
+
+        if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
+            raise TestyError("upstream_error", "Testy returned case steps without ids", operation="case_update")
+        result: dict[Any, dict[str, Any]] = {}
+        for step in steps:
+            step_id = step.get("id")
+            if not isinstance(step_id, (int, str)) or isinstance(step_id, bool) or step_id in result:
+                raise TestyError(
+                    "upstream_error", "Testy returned case steps without unique ids", operation="case_update"
+                )
+            result[step_id] = step
+        return result
+
+    @classmethod
+    def _merge_case_steps(cls, current_steps: list[dict[str, Any]], requested_steps: Any) -> list[dict[str, Any]]:
+        """Сливает полный список шагов, сохраняя идентификаторы и вложения"""
+
+        if not isinstance(requested_steps, list) or not all(isinstance(step, dict) for step in requested_steps):
+            raise TestyError(
+                "validation_error",
+                "Case steps must be a list of objects with existing ids",
+                operation="case_update",
+            )
+        current_by_id = cls._step_map(current_steps)
+        requested_ids = [step.get("id") for step in requested_steps]
+        if any(not isinstance(step_id, (int, str)) or isinstance(step_id, bool) for step_id in requested_ids) or len(
+            requested_ids
+        ) != len(set(requested_ids)):
+            raise TestyError(
+                "validation_error",
+                "Case steps must be a list of objects with existing ids",
+                operation="case_update",
+            )
+        if set(requested_ids) != set(current_by_id):
+            raise TestyError(
+                "validation_error",
+                "Case step updates must preserve the complete set of existing step ids; "
+                "adding or removing steps is not supported",
+                operation="case_update",
+            )
+        merged: list[dict[str, Any]] = []
+        for requested_step in requested_steps:
+            unknown = set(requested_step) - ({"id"} | STEP_MUTABLE_FIELDS)
+            if unknown:
+                raise TestyError(
+                    "validation_error",
+                    f"Unsupported step fields: {', '.join(sorted(unknown))}",
+                    operation="case_update",
+                )
+            if "attachments" in requested_step:
+                requested_step = {
+                    **requested_step,
+                    "attachments": cls._attachment_ids(requested_step["attachments"]),
+                }
+            merged.append({**current_by_id[requested_step["id"]], **requested_step})
+        return merged
+
+    @classmethod
+    def _apply_step_patches(cls, current_steps: list[dict[str, Any]], step_patches: Any) -> list[dict[str, Any]]:
+        """Применяет адресные изменения шагов без удаления остальных шагов"""
+
+        if not isinstance(step_patches, list) or not step_patches:
+            raise TestyError("validation_error", "step_patches must be a non-empty list", operation="case_update")
+        current_by_id = cls._step_map(current_steps)
+        patched_ids: set[Any] = set()
+        updates: dict[Any, dict[str, Any]] = {}
+        for item in step_patches:
+            if not isinstance(item, dict) or set(item) - {"step_id", "patch", "attachments"}:
+                raise TestyError("validation_error", "Invalid step patch", operation="case_update")
+            step_id = item.get("step_id")
+            if step_id not in current_by_id or step_id in patched_ids:
+                raise TestyError(
+                    "validation_error",
+                    "step_patches must reference each existing step once",
+                    operation="case_update",
+                )
+            patch = item.get("patch")
+            if not isinstance(patch, dict) or set(patch) - STEP_MUTABLE_FIELDS:
+                raise TestyError("validation_error", "Invalid step patch fields", operation="case_update")
+            if "attachments" in patch:
+                patch = {**patch, "attachments": cls._attachment_ids(patch["attachments"])}
+            if "attachments" in item:
+                attachment_ids = cls._step_attachment_patch(item["attachments"])
+                if attachment_ids is not None:
+                    patch = {**patch, "attachments": attachment_ids}
+            updates[step_id] = {**current_by_id[step_id], **patch}
+            patched_ids.add(step_id)
+        return [updates.get(step.get("id"), step) for step in current_steps]
+
+    def _prepare_case_update(
+        self, case_id: int, patch: dict[str, Any], *, expected_version: Any
+    ) -> tuple[dict[str, Any], dict[str, Any], set[str]]:
+        """Готовит полный payload кейса после проверки версии и шагов"""
+
+        if not isinstance(patch, dict):
+            raise TestyError("validation_error", "Case patch must be an object", operation="case_update")
+        unknown = set(patch) - (CASE_MUTABLE_FIELDS | {"step_patches"})
+        if unknown:
+            raise TestyError(
+                "validation_error", f"Unsupported case fields: {', '.join(sorted(unknown))}", operation="case_update"
+            )
+        if "steps" in patch and "step_patches" in patch:
+            raise TestyError("validation_error", "Use either steps or step_patches, not both", operation="case_update")
+        before = self.case_get(case_id)
+        self._assert_version(before, expected_version, f"case:{case_id}", required=True, operation="case_update")
+        requested_fields = set(patch)
+        normalized = dict(patch)
+        if "steps" in normalized:
+            normalized["steps"] = self._merge_case_steps(before.get("steps") or [], normalized["steps"])
+        if "step_patches" in normalized:
+            normalized["steps"] = self._apply_step_patches(before.get("steps") or [], normalized.pop("step_patches"))
+            requested_fields.discard("step_patches")
+            requested_fields.add("steps")
+        if "auto_name" in normalized:
+            attributes = {**(before.get("attributes") or {}), **(normalized.get("attributes") or {})}
+            attributes["auto_name"] = normalized["auto_name"]
+            normalized["attributes"] = attributes
+        return before, {**before, **normalized}, requested_fields
+
+    def case_update(
+        self, case_id: int, patch: dict[str, Any], *, expected_version: Any, dry_run: bool = False
+    ) -> dict[str, Any]:
+        """Обновляет кейс с обязательной проверкой версии или возвращает предварительный diff"""
+
+        before, merged, requested_fields = self._prepare_case_update(case_id, patch, expected_version=expected_version)
+        if dry_run:
+            return {
+                "id": case_id,
+                "version": _version(before),
+                "expected_version": expected_version,
+                "changed_fields": self._changed(before, merged, requested_fields),
+                "diff": self._case_diff(before, merged, requested_fields),
+                "verification_status": "dry_run",
+            }
+        updated = self.client.request(
+            "PUT", EPs.test_case_detail.format(case_id=case_id), json=case_payload(merged), operation="case_update"
+        )
+        after = self.case_get(case_id)
+        verified = all(
+            self._same_field(
+                field,
+                _field_value(merged, field),
+                after if field == "auto_name" else after.get(field),
+            )
+            for field in requested_fields
+        )
+        return {
+            "id": case_id,
+            "version": _version(after),
+            "expected_version": expected_version,
+            "before": before,
+            "after": after,
+            "changed_fields": self._changed(before, after, requested_fields),
+            "diff": self._case_diff(before, after, requested_fields),
+            "verification_status": "verified" if verified else "mismatch",
+            "response": updated,
+        }
+
+    def case_update_batch(self, updates: list[dict[str, Any]], *, dry_run: bool = False) -> dict[str, Any]:
+        """Последовательно обновляет кейсы и возвращает компактный результат каждого шага"""
+
+        if not isinstance(updates, list) or not updates:
+            raise TestyError("validation_error", "updates must be a non-empty list", operation="case_update_batch")
+        case_ids = [item.get("case_id") if isinstance(item, dict) else None for item in updates]
+        if any(not isinstance(case_id, int) or isinstance(case_id, bool) or case_id < 1 for case_id in case_ids):
+            raise TestyError(
+                "validation_error",
+                "Each update must contain a positive case_id",
+                operation="case_update_batch",
+            )
+        if len(case_ids) != len(set(case_ids)):
+            raise TestyError(
+                "validation_error",
+                "updates must not contain duplicate case_id values",
+                operation="case_update_batch",
+            )
+        results: list[dict[str, Any]] = []
+        completed_case_ids: list[int] = []
+        for item, case_id in zip(updates, case_ids, strict=True):
+            try:
+                result = self.case_update(
+                    case_id,
+                    item["patch"],
+                    expected_version=item["expected_version"],
+                    dry_run=dry_run,
+                )
+                if result["verification_status"] != ("dry_run" if dry_run else "verified"):
+                    raise TestyError(
+                        "verification_failed",
+                        f"Testy did not confirm case update for case {case_id}",
+                        operation="case_update",
+                        resource=f"case:{case_id}",
+                        retryable=True,
+                        data={"result": result},
+                    )
+            except (KeyError, TestyError) as exc:
+                error = (
+                    exc
+                    if isinstance(exc, TestyError)
+                    else TestyError(
+                        "validation_error",
+                        f"Each update must contain patch and expected_version: {exc}",
+                        operation="case_update_batch",
+                    )
+                )
+                results.append({"id": case_id, "verification_status": "failed", "error": error.as_dict()})
+                raise TestyError(
+                    error.code,
+                    f"Case update batch stopped at case {case_id}: {error}",
+                    operation="case_update_batch",
+                    resource=f"case:{case_id}",
+                    retryable=error.retryable,
+                    status_code=error.status_code,
+                    data={
+                        "results": results,
+                        "completed_case_ids": completed_case_ids,
+                        "failed_case_ids": [case_id],
+                    },
+                ) from exc
+            results.append(self._compact_update_result(result))
+            completed_case_ids.append(case_id)
+        return {
+            "results": results,
+            "completed_case_ids": completed_case_ids,
+            "failed_case_ids": [],
+            "verification_status": "dry_run" if dry_run else "verified",
+        }
+
+    def case_archive(self, case_id: int, *, expected_version: Any, confirmation: str) -> dict[str, Any]:
+        """Архивирует кейс через штатный endpoint после проверки версии и подтверждения"""
+
+        self._confirm(case_id, confirmation)
+        before = self.case_get(case_id)
+        self._assert_version(before, expected_version, f"case:{case_id}")
+        response = self.client.request("POST", EPs.test_case_archive.format(case_id=case_id), operation="case_archive")
+        after = self.case_get(case_id)
+        return {
+            "id": case_id,
+            "before": before,
+            "after": after,
+            "changed_fields": self._changed(before, after, {"is_archive"}),
+            "verification_status": "verified" if after.get("is_archive") is True else "mismatch",
+            "response": response,
+        }
+
+    def case_delete(self, case_id: int, *, expected_version: Any, confirmation: str) -> dict[str, Any]:
+        """Удаляет кейс через штатный endpoint после проверки версии и подтверждения"""
+
+        self._confirm(case_id, confirmation)
+        before = self.case_get(case_id)
+        self._assert_version(before, expected_version, f"case:{case_id}")
+        response = self.client.request("DELETE", EPs.test_case_detail.format(case_id=case_id), operation="case_delete")
+        try:
+            self.case_get(case_id)
+        except TestyError as exc:
+            if exc.code == "not_found":
+                return {
+                    "id": case_id,
+                    "before": before,
+                    "verification_status": "verified",
+                    "response": response,
+                }
+            raise
+        return {
+            "id": case_id,
+            "before": before,
+            "verification_status": "mismatch",
+            "response": response,
+        }
+
+    def case_restore(self, case_id: int, *, expected_version: Any, confirmation: str) -> dict[str, Any]:
+        """Восстанавливает кейс после проверки версии и подтверждения"""
+
+        self._confirm(case_id, confirmation)
+        before = self.case_get(case_id)
+        self._assert_version(before, expected_version, f"case:{case_id}")
+        response = self.client.request(
+            "POST",
+            EPs.test_case_restore,
+            json={"instance_ids": [case_id]},
+            operation="case_restore",
+        )
+        after = self.case_get(case_id)
+        return {
+            "id": case_id,
+            "before": before,
+            "after": after,
+            "changed_fields": self._changed(before, after, {"is_archive"}),
+            "verification_status": "verified" if after.get("is_archive") is False else "mismatch",
+            "response": response,
+        }
+
+    @staticmethod
+    def _confirm(resource_id: int, confirmation: str) -> None:
+        """Проверяет точное подтверждение опасной операции"""
+
+        if confirmation != str(resource_id):
+            raise TestyError(
+                "validation_error", "Confirmation must exactly equal the resource ID", operation="destructive"
+            )
+
+    def label_list(
+        self, *, project_id: int | None = None, page: int = 1, page_size: int | None = None
+    ) -> dict[str, Any]:
+        """Возвращает страницу меток выбранного проекта"""
+
+        return self.client.paginate(
+            EPs.labels,
+            params={"project": self._project(project_id)},
+            page=page,
+            page_size=page_size,
+            operation="label_list",
+        )
+
+    def case_labels_add(self, case_id: int, names: list[str], *, expected_version: Any = None) -> dict[str, Any]:
+        """Добавляет метки по именам без потери существующих меток"""
+
+        case = self.case_get(case_id)
+        labels = self._all_results(lambda page: self.label_list(project_id=case["project"], page=page, page_size=200))
+        indexed = {item.get("name"): item for item in labels}
+        missing = [name for name in names if name not in indexed]
+        if missing:
+            raise TestyError("not_found", f"Labels not found: {', '.join(missing)}", operation="case_labels_add")
+        existing = {
+            item["id"]: item
+            for item in case.get("labels") or []
+            if isinstance(item, dict) and item.get("id") is not None
+        }
+        for name in names:
+            label = indexed[name]
+            existing[label["id"]] = label
+        version = expected_version if expected_version is not None else _version(case)
+        return self.case_update(
+            case_id,
+            {"labels": [existing[item_id] for item_id in sorted(existing)]},
+            expected_version=version,
+        )
+
+    def case_labels_remove(
+        self, case_id: int, names: list[str], *, expected_version: Any, confirmation: str
+    ) -> dict[str, Any]:
+        """Удаляет выбранные метки после проверки версии и подтверждения"""
+
+        self._confirm(case_id, confirmation)
+        case = self.case_get(case_id)
+        remove = set(names)
+        project_labels = self._all_results(
+            lambda page: self.label_list(project_id=case["project"], page=page, page_size=200)
+        )
+        labels_by_name = {item.get("name"): item.get("id") for item in project_labels}
+        missing = sorted(name for name in remove if name not in labels_by_name)
+        if missing:
+            raise TestyError("not_found", f"Labels not found: {', '.join(missing)}", operation="case_labels_remove")
+        target_ids = {labels_by_name[name] for name in remove if name in labels_by_name}
+        labels = [
+            item
+            for item in case.get("labels") or []
+            if (item.get("id") if isinstance(item, dict) else item) not in target_ids
+        ]
+        return self.case_update(case_id, {"labels": labels}, expected_version=expected_version)
+
+    def suite_get(self, suite_id: int) -> dict[str, Any]:
+        """Возвращает набор кейсов по идентификатору"""
+
+        return self.client.request("GET", EPs.test_suite_detail.format(suite_id=suite_id), operation="suite_get")
+
+    def plan_list(
+        self, *, project_id: int | None = None, page: int = 1, page_size: int | None = None
+    ) -> dict[str, Any]:
+        """Возвращает страницу тест-планов выбранного проекта"""
+
+        return self.client.paginate(
+            EPs.testplans,
+            params={"project": self._project(project_id)},
+            page=page,
+            page_size=page_size,
+            operation="plan_list",
+        )
+
+    def plan_get(self, plan_id: int) -> dict[str, Any]:
+        """Возвращает актуальный тест-план"""
+
+        return self.client.request("GET", EPs.testplan_detail.format(plan_id=plan_id), operation="plan_get")
+
+    def plan_delete(self, plan_id: int, *, expected_case_ids: list[int], confirmation: str) -> dict[str, Any]:
+        """Удаляет тест-план после проверки состава и явного подтверждения"""
+
+        self._confirm(plan_id, confirmation)
+        plan = self.plan_get(plan_id)
+        current_records = self._plan_test_records(plan_id, int(plan["project"]))
+        current = {int(record["case"]) for record in current_records if record.get("case") is not None}
+        self._assert_expected_cases(current, expected_case_ids, plan_id)
+        response = self.client.request("DELETE", EPs.testplan_detail.format(plan_id=plan_id), operation="plan_delete")
+        try:
+            self.plan_get(plan_id)
+        except TestyError as exc:
+            if exc.code == "not_found":
+                return {
+                    "id": plan_id,
+                    "before_case_ids": sorted(current),
+                    "verification_status": "verified",
+                    "response": response,
+                }
+            raise
+        return {
+            "id": plan_id,
+            "before_case_ids": sorted(current),
+            "verification_status": "mismatch",
+            "response": response,
+        }
+
+    def plan_tree(self, plan_id: int) -> dict[str, Any]:
+        """Возвращает иерархию тест-плана"""
+
+        return self.client.request("GET", EPs.plan_hierarchy.format(plan_id=plan_id), operation="plan_tree")
+
+    def plan_tests_list(
+        self,
+        plan_id: int,
+        *,
+        project_id: int | None = None,
+        page: int = 1,
+        page_size: int | None = None,
+        direct: bool = False,
+    ) -> dict[str, Any]:
+        """Возвращает страницу записей всего поддерева или только одного плана"""
+
+        resolved_project_id = project_id
+        if resolved_project_id is None:
+            resolved_project_id = int(self.plan_get(plan_id)["project"])
+        if direct:
+            records = self._plan_direct_records(plan_id, resolved_project_id)
+        else:
+            records = self._plan_test_records(plan_id, resolved_project_id)
+        size = min(page_size or self.client.config.page_size, 200)
+        start = (max(1, page) - 1) * size
+        return {
+            "results": records[start : start + size],
+            "next_page": str(page + 1) if start + size < len(records) else None,
+        }
+
+    def plan_test_get(self, plan_test_id: int) -> dict[str, Any]:
+        """Возвращает запись кейса внутри тест-плана"""
+
+        return self.client.request("GET", EPs.tests_detail.format(plan_test_id=plan_test_id), operation="plan_test_get")
+
+    def resolve_case_to_plan_test(self, case_id: int, *, plan_id: int, project_id: int | None = None) -> int:
+        """Находит идентификатор записи тест-плана по идентификатору кейса"""
+
+        resolved_project_id = project_id
+        if resolved_project_id is None:
+            resolved_project_id = int(self.plan_get(plan_id)["project"])
+        records = self._plan_test_records(plan_id, resolved_project_id)
+        for record in records:
+            if record.get("case") == case_id:
+                return int(record["id"])
+        raise TestyError(
+            "not_found",
+            "Case is not present in the test plan",
+            operation="resolve_case_to_plan_test",
+            resource=f"case:{case_id}",
+        )
+
+    def resolve_case_to_any_plan_test(self, case_id: int) -> int:
+        """Находит первую запись кейса среди всех тест-планов его проекта"""
+
+        case = self.case_get(case_id)
+        project_id = int(case["project"])
+        plans = self._all_results(lambda page: self.plan_list(project_id=project_id, page=page, page_size=200))
+        for plan in plans:
+            current_plan_id = int(plan["id"])
+            records = self._plan_test_records(current_plan_id, project_id)
+            for record in records:
+                if record.get("case") == case_id:
+                    return int(record["id"])
+        raise TestyError(
+            "not_found",
+            "Case is not present in any test plan",
+            operation="resolve_case_to_any_plan_test",
+            resource=f"case:{case_id}",
+        )
+
+    def plan_create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Создаёт тест-план в указанном или настроенном проекте и проверяет запись"""
+
+        body = {**payload, "project": self._project(payload.get("project"))}
+        created = self.client.request("POST", EPs.testplans_create, json=body, operation="plan_create")
+        if isinstance(created, list) and len(created) == 1 and isinstance(created[0], dict):
+            created = created[0]
+        if not isinstance(created, dict):
+            raise TestyError("upstream_error", "Testy returned an invalid plan", operation="plan_create")
+        plan_id = created.get("id")
+        if plan_id is None:
+            raise TestyError("upstream_error", "Testy returned an invalid plan", operation="plan_create")
+        after = self.plan_get(int(plan_id))
+        verify_fields = set(body) - {"test_cases"}
+        verified = self._matches_fields(body, after, verify_fields)
+        if "test_cases" in body:
+            records = self._plan_test_records(int(plan_id), int(body["project"]))
+            actual_case_ids = {int(record["case"]) for record in records if record.get("case") is not None}
+            expected_case_ids = {int(case_id) for case_id in body["test_cases"]}
+            verified &= actual_case_ids == expected_case_ids
+        return {
+            "id": int(plan_id),
+            "after": after,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": created,
+        }
+
+    def _plan_cases_change(
+        self,
+        plan_id: int,
+        case_ids: list[int],
+        *,
+        mode: str,
+        expected_case_ids: list[int] | None = None,
+        confirmation: str | None = None,
+    ) -> dict[str, Any]:
+        """Изменяет состав плана в выбранном безопасном режиме"""
+
+        plan = self.plan_get(plan_id)
+        project_id = int(plan["project"])
+        current = self._plan_direct_case_ids(plan_id, project_id)
+        requested = {int(item) for item in case_ids}
+        if mode == "add":
+            if expected_case_ids is not None:
+                self._assert_expected_cases(current, expected_case_ids, plan_id)
+            target = current | requested
+        elif mode == "remove":
+            self._confirm(plan_id, confirmation or "")
+            self._assert_expected_cases(current, expected_case_ids, plan_id)
+            target = current - requested
+        else:
+            self._confirm(plan_id, confirmation or "")
+            self._assert_expected_cases(current, expected_case_ids, plan_id)
+            target = requested
+        self.client.request(
+            "PATCH",
+            EPs.testplan_detail.format(plan_id=plan_id),
+            json={"test_cases": sorted(target)},
+            operation=f"plan_cases_{mode}",
+        )
+        after = self._plan_direct_case_ids(plan_id, project_id)
+        return {
+            "id": plan_id,
+            "before_case_ids": sorted(current),
+            "after_case_ids": sorted(after),
+            "verification_status": "verified" if after == target else "mismatch",
+        }
+
+    @staticmethod
+    def _assert_expected_cases(current: set[int], expected_case_ids: list[int] | None, plan_id: int) -> None:
+        """Проверяет прочитанный состав плана перед разрушающим изменением"""
+
+        if expected_case_ids is None or current != {int(case_id) for case_id in expected_case_ids}:
+            raise TestyError(
+                "conflict",
+                "Plan membership changed after it was read",
+                operation="update",
+                resource=f"plan:{plan_id}",
+            )
+
+    def plan_cases_add(
+        self, plan_id: int, case_ids: list[int], *, expected_case_ids: list[int] | None = None
+    ) -> dict[str, Any]:
+        """Добавляет кейсы в план с сохранением текущего состава"""
+
+        return self._plan_cases_change(plan_id, case_ids, mode="add", expected_case_ids=expected_case_ids)
+
+    def plan_cases_remove(
+        self, plan_id: int, case_ids: list[int], *, expected_case_ids: list[int], confirmation: str
+    ) -> dict[str, Any]:
+        """Удаляет перечисленные кейсы из плана после явного подтверждения"""
+
+        return self._plan_cases_change(
+            plan_id, case_ids, mode="remove", expected_case_ids=expected_case_ids, confirmation=confirmation
+        )
+
+    def plan_cases_replace(
+        self, plan_id: int, case_ids: list[int], *, expected_case_ids: list[int], confirmation: str
+    ) -> dict[str, Any]:
+        """Полностью заменяет состав плана после явного подтверждения"""
+
+        return self._plan_cases_change(
+            plan_id, case_ids, mode="replace", expected_case_ids=expected_case_ids, confirmation=confirmation
+        )
+
+    def comment_list(
+        self,
+        object_id: int,
+        *,
+        model: str = "test",
+        page: int = 1,
+        page_size: int | None = None,
+    ) -> dict[str, Any]:
+        """Возвращает комментарии выбранного объекта"""
+
+        if model not in COMMENT_MODELS:
+            raise TestyError(
+                "validation_error",
+                f"Comment model must be one of: {', '.join(sorted(COMMENT_MODELS))}",
+                operation="comment_list",
+            )
+        return self.client.paginate(
+            EPs.comments,
+            params={"model": model, "object_id": object_id},
+            page=page,
+            page_size=page_size,
+            operation="comment_list",
+        )
+
+    def result_create(
+        self,
+        plan_test_id: int,
+        status: str,
+        *,
+        comment: str | None = None,
+        steps_results: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Добавляет результат выполнения и проверяет каноническую запись"""
+
+        status_map = {"failed": 1, "passed": 2, "skipped": 3}
+        if status not in status_map:
+            raise TestyError("validation_error", "Status must be passed, failed, or skipped", operation="result_create")
+        payload: dict[str, Any] = {"status": status_map[status], "test": plan_test_id}
+        if comment:
+            payload["comment"] = comment[:10_000]
+        if steps_results is not None:
+            normalized_steps = []
+            for item in steps_results:
+                if item.get("step") is None or item.get("status") is None:
+                    raise TestyError(
+                        "validation_error", "Each step result requires step and status", operation="result_create"
+                    )
+                normalized_steps.append({"step": int(item["step"]), "status": int(item["status"])})
+            payload["steps_results"] = normalized_steps
+        created = self.client.request("POST", EPs.results, json=payload, operation="result_create")
+        if isinstance(created, list) and len(created) == 1 and isinstance(created[0], dict):
+            created = created[0]
+        result_id = created.get("id") if isinstance(created, dict) else None
+        if result_id is None:
+            raise TestyError("upstream_error", "Testy returned an invalid result", operation="result_create")
+        after = self.result_get(int(result_id))
+        verified = all(
+            self._same_result_field(field, expected, after.get(field)) for field, expected in payload.items()
+        )
+        return {
+            "id": int(result_id),
+            "after": after,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": created,
+        }
+
+    def result_get(self, result_id: int) -> dict[str, Any]:
+        """Возвращает результат выполнения"""
+
+        return self.client.request("GET", EPs.results_detail.format(result_id=result_id), operation="result_get")
+
+    def result_update(self, result_id: int, patch: dict[str, Any], *, expected_version: Any = None) -> dict[str, Any]:
+        """Обновляет комментарий или шаговые результаты результата"""
+
+        unknown = set(patch) - RESULT_MUTABLE_FIELDS
+        if unknown:
+            raise TestyError(
+                "validation_error",
+                f"Unsupported result fields: {', '.join(sorted(unknown))}",
+                operation="result_update",
+            )
+        before = self.result_get(result_id)
+        self._assert_version(before, expected_version, f"result:{result_id}")
+        request_patch = dict(patch)
+        if "steps_results" in request_patch and request_patch["steps_results"] is not None:
+            current_by_step = {
+                int(item["step"]): int(item["id"])
+                for item in before.get("steps_results") or []
+                if item.get("step") is not None and item.get("id") is not None
+            }
+            current_ids = set(current_by_step.values())
+            normalized_steps = []
+            for item in request_patch["steps_results"] or []:
+                if item.get("step") is None or item.get("status") is None:
+                    raise TestyError(
+                        "validation_error", "Each step result requires step and status", operation="result_update"
+                    )
+                step = int(item["step"])
+                step_id = item.get("id")
+                expected_id = current_by_step.get(step)
+                if expected_id is None:
+                    raise TestyError(
+                        "validation_error",
+                        f"Step {step} is not present in the current result",
+                        operation="result_update",
+                    )
+                if step_id is not None and (int(step_id) not in current_ids or int(step_id) != expected_id):
+                    raise TestyError(
+                        "validation_error",
+                        f"Step result for step {step} does not match the current result",
+                        operation="result_update",
+                    )
+                normalized_steps.append({**item, "id": expected_id, "step": step, "status": int(item["status"])})
+            request_patch["steps_results"] = normalized_steps
+        response = self.client.request(
+            "PATCH", EPs.results_detail.format(result_id=result_id), json=request_patch, operation="result_update"
+        )
+        after = self.result_get(result_id)
+        verified = all(
+            self._same_result_field(field, expected, after.get(field)) for field, expected in request_patch.items()
+        )
+        return {
+            "id": result_id,
+            "before": before,
+            "after": after,
+            "changed_fields": self._changed(before, after, set(request_patch)),
+            "verification_status": "verified" if verified else "mismatch",
+            "response": response,
+        }
+
+    def result_delete(self, result_id: int, *, expected_version: Any, confirmation: str) -> dict[str, Any]:
+        """Удаляет результат после проверки версии и подтверждения"""
+
+        self._confirm(result_id, confirmation)
+        before = self.result_get(result_id)
+        self._assert_version(before, expected_version, f"result:{result_id}")
+        response = self.client.request(
+            "DELETE", EPs.results_detail.format(result_id=result_id), operation="result_delete"
+        )
+        try:
+            self.result_get(result_id)
+        except TestyError as exc:
+            if exc.code == "not_found":
+                return {
+                    "id": result_id,
+                    "before": before,
+                    "verification_status": "verified",
+                    "response": response,
+                }
+            raise
+        return {
+            "id": result_id,
+            "before": before,
+            "verification_status": "mismatch",
+            "response": response,
+        }
+
+    def comment_get(self, comment_id: int) -> dict[str, Any]:
+        """Возвращает комментарий"""
+
+        return self.client.request("GET", EPs.comments_detail.format(comment_id=comment_id), operation="comment_get")
+
+    def comment_create(self, model: str, object_id: int, content: str) -> dict[str, Any]:
+        """Добавляет комментарий к объекту Testy"""
+
+        if not content or not content.strip():
+            raise TestyError("validation_error", "Comment content must not be empty", operation="comment_create")
+        if model not in COMMENT_MODELS:
+            raise TestyError(
+                "validation_error",
+                f"Comment model must be one of: {', '.join(sorted(COMMENT_MODELS))}",
+                operation="comment_create",
+            )
+        created = self.client.request(
+            "POST",
+            EPs.comments,
+            json={"model": model, "object_id": object_id, "content": content[:10_000]},
+            operation="comment_create",
+        )
+        comment_id = created.get("id") if isinstance(created, dict) else None
+        if comment_id is None:
+            raise TestyError("upstream_error", "Testy returned an invalid comment", operation="comment_create")
+        after = self.comment_get(comment_id)
+        return {
+            "id": comment_id,
+            "after": after,
+            "verification_status": "verified" if str(after.get("content")) == content else "mismatch",
+            "response": created,
+        }
+
+    def comment_update(self, comment_id: int, content: str) -> dict[str, Any]:
+        """Редактирует текст комментария"""
+
+        if not content or not content.strip():
+            raise TestyError("validation_error", "Comment content must not be empty", operation="comment_update")
+        before = self.comment_get(comment_id)
+        response = self.client.request(
+            "PUT",
+            EPs.comments_detail.format(comment_id=comment_id),
+            json={"content": content[:10_000]},
+            operation="comment_update",
+        )
+        after = self.comment_get(comment_id)
+        return {
+            "id": comment_id,
+            "before": before,
+            "after": after,
+            "changed_fields": self._changed(before, after, {"content"}),
+            "verification_status": "verified" if str(after.get("content")) == content else "mismatch",
+            "response": response,
+        }
+
+    def comment_delete(self, comment_id: int, *, confirmation: str) -> dict[str, Any]:
+        """Удаляет комментарий после подтверждения"""
+
+        self._confirm(comment_id, confirmation)
+        before = self.comment_get(comment_id)
+        response = self.client.request(
+            "DELETE", EPs.comments_detail.format(comment_id=comment_id), operation="comment_delete"
+        )
+        after = self.comment_get(comment_id)
+        return {
+            "id": comment_id,
+            "before": before,
+            "after": after,
+            "changed_fields": self._changed(before, after, {"deleted_at"}),
+            "verification_status": "verified" if after.get("deleted_at") is not None else "mismatch",
+            "response": response,
+        }
+
+    def status_list(
+        self, *, project_id: int | None = None, page: int = 1, page_size: int | None = None
+    ) -> dict[str, Any]:
+        """Возвращает страницу статусов результатов проекта"""
+
+        return self.client.paginate(
+            EPs.statuses,
+            params={"project": self._project(project_id)},
+            page=page,
+            page_size=page_size,
+            operation="status_list",
+        )
+
+    def status_get(self, status_id: int) -> dict[str, Any]:
+        """Возвращает статус результата"""
+
+        return self.client.request("GET", EPs.status_detail.format(status_id=status_id), operation="status_get")
+
+    def status_create(self, name: str, color: str, *, project_id: int | None = None) -> dict[str, Any]:
+        """Создаёт собственный статус результата проекта и проверяет запись"""
+
+        body = {"name": name, "color": color, "project": self._project(project_id)}
+        created = self.client.request("POST", EPs.statuses, json=body, operation="status_create")
+        status_id = created.get("id") if isinstance(created, dict) else None
+        if status_id is None:
+            raise TestyError("upstream_error", "Testy returned an invalid status", operation="status_create")
+        after = self.status_get(status_id)
+        return {
+            "id": status_id,
+            "after": after,
+            "verification_status": "verified" if self._matches_fields(body, after) else "mismatch",
+            "response": created,
+        }
+
+    def status_update(self, status_id: int, patch: dict[str, Any], *, expected_version: Any = None) -> dict[str, Any]:
+        """Обновляет имя или цвет статуса результата"""
+
+        unknown = set(patch) - STATUS_MUTABLE_FIELDS
+        if unknown:
+            raise TestyError(
+                "validation_error",
+                f"Unsupported status fields: {', '.join(sorted(unknown))}",
+                operation="status_update",
+            )
+        before = self.status_get(status_id)
+        self._assert_version(before, expected_version, f"status:{status_id}")
+        response = self.client.request(
+            "PATCH", EPs.status_detail.format(status_id=status_id), json=patch, operation="status_update"
+        )
+        after = self.status_get(status_id)
+        verified = all(self._same_field(field, patch[field], after.get(field)) for field in patch)
+        return {
+            "id": status_id,
+            "before": before,
+            "after": after,
+            "changed_fields": self._changed(before, after, set(patch)),
+            "verification_status": "verified" if verified else "mismatch",
+            "response": response,
+        }
+
+    def status_delete(self, status_id: int, *, confirmation: str) -> dict[str, Any]:
+        """Удаляет собственный статус после подтверждения"""
+
+        self._confirm(status_id, confirmation)
+        before = self.status_get(status_id)
+        response = self.client.request(
+            "DELETE", EPs.status_detail.format(status_id=status_id), operation="status_delete"
+        )
+        try:
+            self.status_get(status_id)
+        except TestyError as exc:
+            if exc.code == "not_found":
+                return {
+                    "id": status_id,
+                    "before": before,
+                    "verification_status": "verified",
+                    "response": response,
+                }
+            raise
+        return {
+            "id": status_id,
+            "before": before,
+            "verification_status": "mismatch",
+            "response": response,
+        }
+
+    def plan_statuses(self, plan_id: int) -> list[dict[str, Any]]:
+        """Возвращает статусы результатов, проставленные в тест-плане"""
+
+        data = self.client.request("GET", EPs.testplan_statuses.format(plan_id=plan_id), operation="plan_statuses")
+        if not isinstance(data, list):
+            raise TestyError(
+                "upstream_error", "Testy returned an invalid plan statuses payload", operation="plan_statuses"
+            )
+        return data
+
+    def test_update(self, test_id: int, patch: dict[str, Any], *, expected_version: Any = None) -> dict[str, Any]:
+        """Обновляет назначение записи тест-плана"""
+
+        unknown = set(patch) - TEST_MUTABLE_FIELDS
+        if unknown:
+            raise TestyError(
+                "validation_error", f"Unsupported test fields: {', '.join(sorted(unknown))}", operation="test_update"
+            )
+        before = self.plan_test_get(test_id)
+        self._assert_version(before, expected_version, f"test:{test_id}")
+        response = self.client.request(
+            "PATCH", EPs.tests_detail.format(plan_test_id=test_id), json=patch, operation="test_update"
+        )
+        after = self.plan_test_get(test_id)
+        verified = all(
+            (after.get(field) is None and expected is None) or str(after.get(field)) == str(expected)
+            for field, expected in patch.items()
+        )
+
+        def _compact(record: dict[str, Any]) -> dict[str, Any]:
+            """Оставляет в снимке записи плана только значимые для ответа поля"""
+
+            return {
+                key: record.get(key) for key in ("id", "case", "name", "assignee", "assignee_username", "updated_at")
+            }
+
+        return {
+            "id": test_id,
+            "before": _compact(before),
+            "after": _compact(after),
+            "changed_fields": self._changed(before, after, set(patch)),
+            "verification_status": "verified" if verified else "mismatch",
+            "response": response,
+        }
+
+    def suite_list(
+        self, *, project_id: int | None = None, page: int = 1, page_size: int | None = None
+    ) -> dict[str, Any]:
+        """Возвращает страницу сьютов проекта"""
+
+        return self.client.paginate(
+            EPs.test_suites,
+            params={"project": self._project(project_id)},
+            page=page,
+            page_size=page_size,
+            operation="suite_list",
+        )
+
+    def suite_create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Создаёт сьют в указанном или настроенном проекте и проверяет запись"""
+
+        body = {**payload, "project": self._project(payload.get("project"))}
+        created = self.client.request("POST", EPs.test_suites, json=body, operation="suite_create")
+        suite_id = created.get("id") if isinstance(created, dict) else None
+        if suite_id is None:
+            raise TestyError("upstream_error", "Testy returned an invalid suite", operation="suite_create")
+        after = self.suite_get(suite_id)
+        return {
+            "id": suite_id,
+            "after": after,
+            "verification_status": "verified" if self._matches_fields(body, after) else "mismatch",
+            "response": created,
+        }
+
+    def suite_update(self, suite_id: int, patch: dict[str, Any], *, expected_version: Any = None) -> dict[str, Any]:
+        """Обновляет разрешённые поля сьюта"""
+
+        unknown = set(patch) - SUITE_MUTABLE_FIELDS
+        if unknown:
+            raise TestyError(
+                "validation_error", f"Unsupported suite fields: {', '.join(sorted(unknown))}", operation="suite_update"
+            )
+        before = self.suite_get(suite_id)
+        self._assert_version(before, expected_version, f"suite:{suite_id}")
+        response = self.client.request(
+            "PATCH", EPs.test_suite_detail.format(suite_id=suite_id), json=patch, operation="suite_update"
+        )
+        after = self.suite_get(suite_id)
+        verified = all(
+            self._same_field(
+                field, patch[field], after.get(field) if field != "parent" else (after.get("parent") or {}).get("id")
+            )
+            for field in patch
+        )
+        return {
+            "id": suite_id,
+            "before": before,
+            "after": after,
+            "changed_fields": self._changed(before, after, set(patch)),
+            "verification_status": "verified" if verified else "mismatch",
+            "response": response,
+        }
+
+    def suite_delete(self, suite_id: int, *, confirmation: str) -> dict[str, Any]:
+        """Удаляет сьют после подтверждения"""
+
+        self._confirm(suite_id, confirmation)
+        before = self.suite_get(suite_id)
+        response = self.client.request(
+            "DELETE", EPs.test_suite_detail.format(suite_id=suite_id), operation="suite_delete"
+        )
+        try:
+            self.suite_get(suite_id)
+        except TestyError as exc:
+            if exc.code == "not_found":
+                return {
+                    "id": suite_id,
+                    "before": before,
+                    "verification_status": "verified",
+                    "response": response,
+                }
+            raise
+        return {
+            "id": suite_id,
+            "before": before,
+            "verification_status": "mismatch",
+            "response": response,
+        }
+
+    def label_create(self, name: str, color: str, *, project_id: int | None = None) -> dict[str, Any]:
+        """Создаёт метку в указанном или настроенном проекте и проверяет запись"""
+
+        body = {"name": name, "color": color, "project": self._project(project_id)}
+        created = self.client.request("POST", EPs.labels, json=body, operation="label_create")
+        label_id = created.get("id") if isinstance(created, dict) else None
+        if label_id is None:
+            raise TestyError("upstream_error", "Testy returned an invalid label", operation="label_create")
+        after = self.client.request("GET", EPs.labels_detail.format(label_id=label_id), operation="label_get")
+        return {
+            "id": label_id,
+            "after": after,
+            "verification_status": "verified" if self._matches_fields(body, after) else "mismatch",
+            "response": created,
+        }
+
+    def label_update(self, label_id: int, patch: dict[str, Any], *, expected_version: Any = None) -> dict[str, Any]:
+        """Обновляет имя или цвет метки"""
+
+        unknown = set(patch) - LABEL_MUTABLE_FIELDS
+        if unknown:
+            raise TestyError(
+                "validation_error", f"Unsupported label fields: {', '.join(sorted(unknown))}", operation="label_update"
+            )
+        before = self.client.request("GET", EPs.labels_detail.format(label_id=label_id), operation="label_get")
+        self._assert_version(before, expected_version, f"label:{label_id}")
+        response = self.client.request(
+            "PATCH", EPs.labels_detail.format(label_id=label_id), json=patch, operation="label_update"
+        )
+        after = self.client.request("GET", EPs.labels_detail.format(label_id=label_id), operation="label_get")
+        verified = all(self._same_field(field, patch[field], after.get(field)) for field in patch)
+        return {
+            "id": label_id,
+            "before": before,
+            "after": after,
+            "changed_fields": self._changed(before, after, set(patch)),
+            "verification_status": "verified" if verified else "mismatch",
+            "response": response,
+        }
+
+    def label_delete(self, label_id: int, *, confirmation: str) -> dict[str, Any]:
+        """Удаляет метку после подтверждения"""
+
+        self._confirm(label_id, confirmation)
+        before = self.client.request("GET", EPs.labels_detail.format(label_id=label_id), operation="label_get")
+        response = self.client.request("DELETE", EPs.labels_detail.format(label_id=label_id), operation="label_delete")
+        try:
+            self.client.request("GET", EPs.labels_detail.format(label_id=label_id), operation="label_get")
+        except TestyError as exc:
+            if exc.code == "not_found":
+                return {
+                    "id": label_id,
+                    "before": before,
+                    "verification_status": "verified",
+                    "response": response,
+                }
+            raise
+        return {
+            "id": label_id,
+            "before": before,
+            "verification_status": "mismatch",
+            "response": response,
+        }
+
+    def parameter_create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Создаёт параметр тест-планов в проекте и проверяет запись"""
+
+        body = {**payload, "project": self._project(payload.get("project"))}
+        if isinstance(body.get("data"), dict):
+            body["data"] = json.dumps(body["data"], ensure_ascii=False)
+        created = self.client.request("POST", EPs.parameters, json=body, operation="parameter_create")
+        parameter_id = created.get("id") if isinstance(created, dict) else None
+        if parameter_id is None:
+            raise TestyError("upstream_error", "Testy returned an invalid parameter", operation="parameter_create")
+        after = self.parameter_get(parameter_id)
+        return {
+            "id": parameter_id,
+            "after": after,
+            "verification_status": "verified" if self._matches_fields(body, after) else "mismatch",
+            "response": created,
+        }
+
+    def parameter_get(self, parameter_id: int) -> dict[str, Any]:
+        """Возвращает параметр"""
+
+        return self.client.request(
+            "GET", EPs.parameter_detail.format(parameter_id=parameter_id), operation="parameter_get"
+        )
+
+    def parameter_update(
+        self, parameter_id: int, patch: dict[str, Any], *, expected_version: Any = None
+    ) -> dict[str, Any]:
+        """Обновляет данные или группу параметра"""
+
+        unknown = set(patch) - PARAMETER_MUTABLE_FIELDS
+        if unknown:
+            raise TestyError(
+                "validation_error",
+                f"Unsupported parameter fields: {', '.join(sorted(unknown))}",
+                operation="parameter_update",
+            )
+        before = self.parameter_get(parameter_id)
+        self._assert_version(before, expected_version, f"parameter:{parameter_id}")
+        body = dict(patch)
+        if isinstance(body.get("data"), dict):
+            body["data"] = json.dumps(body["data"], ensure_ascii=False)
+        response = self.client.request(
+            "PATCH", EPs.parameter_detail.format(parameter_id=parameter_id), json=body, operation="parameter_update"
+        )
+        after = self.parameter_get(parameter_id)
+        verified = all(
+            str(_field_value(after, field)) == str(patch[field] if patch[field] is not None else "") for field in patch
+        )
+        return {
+            "id": parameter_id,
+            "before": before,
+            "after": after,
+            "changed_fields": self._changed(before, after, set(patch)),
+            "verification_status": "verified" if verified else "mismatch",
+            "response": response,
+        }
+
+    def parameter_delete(self, parameter_id: int, *, confirmation: str) -> dict[str, Any]:
+        """Удаляет параметр после подтверждения"""
+
+        self._confirm(parameter_id, confirmation)
+        before = self.parameter_get(parameter_id)
+        response = self.client.request(
+            "DELETE", EPs.parameter_detail.format(parameter_id=parameter_id), operation="parameter_delete"
+        )
+        try:
+            self.parameter_get(parameter_id)
+        except TestyError as exc:
+            if exc.code == "not_found":
+                return {
+                    "id": parameter_id,
+                    "before": before,
+                    "verification_status": "verified",
+                    "response": response,
+                }
+            raise
+        return {
+            "id": parameter_id,
+            "before": before,
+            "verification_status": "mismatch",
+            "response": response,
+        }
+
+    def attachment_get(self, attachment_id: int) -> dict[str, Any]:
+        """Возвращает вложение"""
+
+        return self.client.request(
+            "GET", EPs.attachments_detail.format(attachment_id=attachment_id), operation="attachment_get"
+        )
+
+    def attachment_upload(
+        self,
+        project_id: int,
+        filename: str,
+        content_base64: str,
+        content_type: str,
+    ) -> dict[str, Any]:
+        """Загружает файл (base64) в проект и возвращает созданное вложение"""
+
+        import base64
+
+        try:
+            payload = base64.b64decode(content_base64, validate=True)
+        except (ValueError, TypeError) as exc:
+            raise TestyError(
+                "validation_error", "Attachment content must be valid base64", operation="attachment_upload"
+            ) from exc
+        if not payload:
+            raise TestyError("validation_error", "Attachment content is empty", operation="attachment_upload")
+        resolved_project_id = self._project(project_id)
+        created = self.client.request_files(
+            "POST",
+            EPs.attachments,
+            data={"project": resolved_project_id},
+            files={"file": (filename, payload, content_type)},
+            operation="attachment_upload",
+        )
+        if isinstance(created, list) and created:
+            created = created[0]
+        attachment_id = created.get("id") if isinstance(created, dict) else None
+        if attachment_id is None:
+            raise TestyError("upstream_error", "Testy returned an invalid attachment", operation="attachment_upload")
+        after = self.attachment_get(attachment_id)
+        verification_fields = {
+            "project": resolved_project_id,
+            "filename": filename,
+            "content_type": content_type,
+        }
+        return {
+            "id": attachment_id,
+            "after": after,
+            "verification_status": "verified" if self._matches_fields(verification_fields, after) else "mismatch",
+            "response": created,
+        }
+
+    def attachment_list(
+        self, *, project_id: int | None = None, page: int = 1, page_size: int | None = None
+    ) -> dict[str, Any]:
+        """Возвращает страницу вложений проекта"""
+
+        return self.client.paginate(
+            EPs.attachments,
+            params={"project": self._project(project_id)},
+            page=page,
+            page_size=page_size,
+            operation="attachment_list",
+        )
+
+    def attachment_delete(self, attachment_id: int, *, confirmation: str) -> dict[str, Any]:
+        """Удаляет вложение после подтверждения"""
+
+        self._confirm(attachment_id, confirmation)
+        before = self.attachment_get(attachment_id)
+        response = self.client.request(
+            "DELETE", EPs.attachments_detail.format(attachment_id=attachment_id), operation="attachment_delete"
+        )
+        try:
+            self.attachment_get(attachment_id)
+        except TestyError as exc:
+            if exc.code == "not_found":
+                return {
+                    "id": attachment_id,
+                    "before": before,
+                    "verification_status": "verified",
+                    "response": response,
+                }
+            raise
+        return {
+            "id": attachment_id,
+            "before": before,
+            "verification_status": "mismatch",
+            "response": response,
+        }
+
+    def case_copy(self, case_ids: list[int], *, dst_suite_id: int | None = None) -> dict[str, Any]:
+        """Копирует кейсы в тот же или указанный сьют"""
+
+        body: dict[str, Any] = {"cases": [{"id": int(case_id)} for case_id in case_ids]}
+        if dst_suite_id is not None:
+            body["dst_suite_id"] = dst_suite_id
+        copied = self.client.request(
+            "POST",
+            EPs.test_cases_copy,
+            json=body,
+            operation="case_copy",
+        )
+        items = copied if isinstance(copied, list) else (copied or {}).get("results", [])
+        new_ids = [int(item["id"]) for item in items if isinstance(item, dict) and item.get("id") is not None]
+        source_ids = {int(case_id) for case_id in case_ids}
+        if len(new_ids) != len(case_ids) or len(set(new_ids)) != len(new_ids) or source_ids & set(new_ids):
+            raise TestyError("upstream_error", "Testy returned an invalid copy result", operation="case_copy")
+        verified = all(self.case_get(new_id).get("name") for new_id in new_ids)
+        if verified and dst_suite_id is not None:
+            verified = all(self._entity_id(self.case_get(new_id).get("suite")) == dst_suite_id for new_id in new_ids)
+        return {
+            "source_case_ids": [int(case_id) for case_id in case_ids],
+            "new_case_ids": new_ids,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": copied,
+        }
+
+    @staticmethod
+    def _entity_id(value: Any) -> int | None:
+        """Извлекает идентификатор связанной сущности в любом представлении"""
+
+        if isinstance(value, dict):
+            return value.get("id")
+        return value
+
+    def case_restore_version(
+        self,
+        case_id: int,
+        version: int,
+        *,
+        expected_version: Any,
+        confirmation: str,
+    ) -> dict[str, Any]:
+        """Восстанавливает кейс из выбранной версии после проверки версии и подтверждения"""
+
+        self._confirm(case_id, confirmation)
+        before = self.case_get(case_id)
+        self._assert_version(before, expected_version, f"case:{case_id}")
+        selected = self.case_get(case_id, version=version)
+        restored = self.client.request(
+            "POST",
+            EPs.test_case_version_restore.format(case_id=case_id),
+            json={"version": int(version)},
+            operation="case_restore_version",
+        )
+        after = self.case_get(case_id)
+        fields = {field for field in CASE_MUTABLE_FIELDS if field in selected}
+        verified = self._matches_fields(selected, after, fields)
+        return {
+            "id": case_id,
+            "before": before,
+            "selected": selected,
+            "after": after,
+            "version": int(version),
+            "verification_status": "verified" if verified else "mismatch",
+            "response": restored,
+        }
+
+    def case_tests(self, case_id: int, *, page: int = 1, page_size: int | None = None) -> dict[str, Any]:
+        """Возвращает записи тест-планов, содержащие кейс"""
+
+        return self.client.paginate(
+            EPs.test_case_tests.format(case_id=case_id),
+            page=page,
+            page_size=page_size,
+            operation="case_tests",
+        )
+
+    def result_list(self, test_id: int, *, page: int = 1, page_size: int | None = None) -> dict[str, Any]:
+        """Возвращает результаты выполнения записи тест-плана"""
+
+        target = self.plan_test_get(test_id)
+        return self.client.paginate(
+            EPs.results,
+            params={"project": int(target["project"]), "test": test_id},
+            page=page,
+            page_size=page_size,
+            operation="result_list",
+        )
+
+    def test_results_union(self, test_id: int) -> dict[str, Any]:
+        """Возвращает результаты и комментарии записи тест-плана"""
+
+        return self.client.request(
+            "GET", EPs.tests_results_union.format(plan_test_id=test_id), operation="test_results_union"
+        )
+
+    def plan_progress(self, plan_id: int) -> dict[str, Any]:
+        """Возвращает прогресс выполнения тест-плана"""
+
+        return self.client.request("GET", EPs.testplan_progress.format(plan_id=plan_id), operation="plan_progress")
+
+    def plan_statistics(self, plan_id: int) -> dict[str, Any]:
+        """Возвращает статистику тест-плана"""
+
+        return self.client.request("GET", EPs.testplan_statistics.format(plan_id=plan_id), operation="plan_statistics")
+
+    def plan_copy(
+        self, plan_ids: list[int], *, dst_plan_id: int | None = None, keep_assignee: bool = False
+    ) -> dict[str, Any]:
+        """Копирует тест-планы в новый или указанный родительский план"""
+
+        body: dict[str, Any] = {
+            "plans": [{"plan": int(plan_id)} for plan_id in plan_ids],
+            "keep_assignee": keep_assignee,
+        }
+        if dst_plan_id is not None:
+            body["dst_plan"] = dst_plan_id
+        copied = self.client.request(
+            "POST",
+            EPs.testplans_copy,
+            json=body,
+            operation="plan_copy",
+        )
+        items = copied if isinstance(copied, list) else (copied or {}).get("results", [])
+        new_ids = [int(item["id"]) for item in items if isinstance(item, dict) and item.get("id") is not None]
+        source_ids = {int(plan_id) for plan_id in plan_ids}
+        if not new_ids or len(set(new_ids)) != len(new_ids) or source_ids & set(new_ids):
+            raise TestyError("upstream_error", "Testy returned an invalid plan copy result", operation="plan_copy")
+        verified = all(self.plan_get(new_id).get("name") for new_id in new_ids)
+        if verified and dst_plan_id is not None:
+            verified = all(self._entity_id(self.plan_get(new_id).get("parent")) == dst_plan_id for new_id in new_ids)
+        return {
+            "source_plan_ids": [int(plan_id) for plan_id in plan_ids],
+            "new_plan_ids": new_ids,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": copied,
+        }
+
+    def project_list(self, *, page: int = 1, page_size: int | None = None) -> dict[str, Any]:
+        """Возвращает страницу доступных проектов"""
+
+        return self.client.paginate(
+            EPs.projects,
+            page=page,
+            page_size=page_size,
+            operation="project_list",
+        )
+
+    def review_bundle(
+        self,
+        *,
+        plan_test_id: int | None = None,
+        case_id: int | None = None,
+        plan_id: int | None = None,
+        max_cases: int | None = None,
+        max_history_per_case: int | None = None,
+        max_comments_per_test: int | None = None,
+        include_attachments: bool = True,
+    ) -> dict[str, Any]:
+        """Собирает ограниченный набор данных для проверки ручных кейсов"""
+
+        if plan_test_id is None:
+            if case_id is None:
+                raise TestyError("validation_error", "Provide plan_test_id or case_id", operation="review_bundle")
+            plan_test_id = (
+                self.resolve_case_to_plan_test(case_id, plan_id=plan_id)
+                if plan_id is not None
+                else self.resolve_case_to_any_plan_test(case_id)
+            )
+        target = self.plan_test_get(plan_test_id)
+        plan_id = int(target["plan"])
+        project_id = int(target["project"])
+        hierarchy = self.plan_tree(plan_id)
+        records = self._plan_test_records(plan_id, project_id, limit=max_cases)
+        unique_records: list[dict[str, Any]] = []
+        seen_cases: set[int] = set()
+        for record in records:
+            case = record.get("case")
+            if case is None:
+                continue
+            case_id = int(case)
+            if case_id in seen_cases:
+                continue
+            seen_cases.add(case_id)
+            unique_records.append(record)
+        records = unique_records
+        cases_truncated = False
+        if max_cases is not None and len(records) > max_cases:
+            records = records[:max_cases]
+            cases_truncated = True
+        target_id = int(target["id"])
+        target_in_page = any(int(record["id"]) == target_id for record in records)
+        if not target_in_page:
+            if target.get("case") is not None and any(
+                record.get("case") is not None and int(record["case"]) == int(target["case"]) for record in records
+            ):
+                records = [
+                    target if record.get("case") is not None and int(record["case"]) == int(target["case"]) else record
+                    for record in records
+                ]
+            else:
+                retained = records if max_cases is None else records[: max_cases - 1]
+                records = [target, *retained]
+            cases_truncated = True
+        ordered_ids = _hierarchy_test_ids(hierarchy.get("data", []))
+        order = {test_id: index for index, test_id in enumerate(ordered_ids)}
+        records.sort(key=lambda record: order.get(int(record["id"]), len(order)))
+        truncated = {
+            "cases": cases_truncated,
+            "history": False,
+            "comments": False,
+        }
+        tests = []
+        selected_records = records if max_cases is None else records[:max_cases]
+        for record in selected_records:
+            if not record.get("case"):
+                continue
+            case = self.case_get(int(record["case"]))
+            if max_history_per_case is None:
+                history = self._all_results(
+                    lambda page, case_id=int(record["case"]): self.case_history(case_id, page=page, page_size=200)
+                )
+            else:
+                history_page = self.case_history(int(record["case"]), page_size=max_history_per_case)
+                history = history_page["results"]
+                truncated["history"] |= bool(history_page["next_page"])
+            if max_comments_per_test is None:
+                comments = self._all_results(
+                    lambda page, plan_test_id=int(record["id"]): self.comment_list(
+                        plan_test_id, page=page, page_size=200
+                    )
+                )
+            else:
+                comments_page = self.comment_list(int(record["id"]), page_size=max_comments_per_test)
+                comments = comments_page["results"]
+                truncated["comments"] |= bool(comments_page["next_page"])
+            if not include_attachments:
+                case.pop("attachments", None)
+                for step in case.get("steps") or []:
+                    step.pop("attachments", None)
+            tests.append({"plan_test": record, "case": case, "case_history": history, "comments": comments})
+        return {
+            "generated_at": datetime.now(UTC).isoformat(),
+            "project_id": project_id,
+            "plan": self.plan_get(plan_id),
+            "target_plan_test": target,
+            "target_case_id": int(target["case"]) if target.get("case") is not None else None,
+            "hierarchy": hierarchy,
+            "tests": tests,
+            "truncated": truncated,
+        }

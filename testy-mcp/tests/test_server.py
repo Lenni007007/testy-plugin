@@ -1,0 +1,1925 @@
+"""Проверяет схемы и безопасное поведение MCP-сервера Testy"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import os
+import sys
+from typing import ClassVar
+
+import pytest
+from mcp import types
+from mcp.client import Client
+from mcp.client.session import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+
+
+testy_mcp = importlib.import_module("testy_mcp")
+McpClient = testy_mcp.TestyMcpClient
+transport_module = importlib.import_module("testy_mcp._transport")
+server_module = importlib.import_module("testy_mcp.server")
+service_module = importlib.import_module("testy_mcp._service")
+
+
+class FakeService:
+    def __init__(self) -> None:
+        self.client = type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+        self.removed_labels = None
+
+    def capabilities(self):
+        return {"case": ["get"]}
+
+    def case_get(self, case_id, *, version=None):
+        return {"id": case_id, "name": "case", "version": version or 3}
+
+    def case_create(self, payload):
+        return {"id": 1, **payload}
+
+    def case_update(self, case_id, patch, *, expected_version, dry_run=False):
+        return {"id": case_id, "verification_status": "dry_run" if dry_run else "verified"}
+
+    def case_update_batch(self, updates, *, dry_run=False):
+        return {"results": [], "verification_status": "dry_run" if dry_run else "verified"}
+
+    def automation_coverage(self, functional_coverage, *, project_id=None):
+        return {
+            "total_cases": 4,
+            "automated_cases": 3,
+            "automation_pct": 75.0,
+            "functional_automation_pct": functional_coverage * 0.75,
+        }
+
+    def case_labels_remove(self, case_id, labels, *, expected_version, confirmation):
+        self.removed_labels = (case_id, labels, expected_version, confirmation)
+        return {"id": case_id, "labels": []}
+
+    def case_restore_version(self, **arguments):
+        return {"id": arguments["case_id"], "verification_status": "verified"}
+
+    def close(self):
+        pass
+
+
+class PagedClient:
+    config = type("Config", (), {"project_id": 13})()
+
+    def __init__(self, pages):
+        self.pages = pages
+
+    def paginate(self, _path, *, page, **_kwargs):
+        return self.pages[page - 1]
+
+
+class RecordingClient:
+    config = type("Config", (), {"project_id": 13})()
+
+    def __init__(self):
+        self.calls = []
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        self.calls.append((method, path, json, operation, params))
+        if method == "POST":
+            return {"id": 411}
+        return {"id": 411, "name": "smoke", "project": 13}
+
+    def close(self):
+        pass
+
+
+def test_plan_create_uses_trailing_slash_endpoint_and_verifies_record():
+    client = RecordingClient()
+    service = service_module.TestyService(client)
+
+    result = service.plan_create({"name": "smoke"})
+
+    assert result["id"] == 411
+    assert result["verification_status"] == "verified"
+    assert client.calls == [
+        ("POST", "/api/v2/testplans/", {"name": "smoke", "project": 13}, "plan_create", None),
+        ("GET", "/api/v2/testplans/411/", None, "plan_get", None),
+    ]
+
+
+class ArchiveRecordingClient:
+    config = type("Config", (), {"project_id": 13})()
+
+    def __init__(self):
+        self.calls = []
+        self.archived = False
+
+    def request(self, method, path, *, json=None, operation):
+        self.calls.append((method, path, json, operation))
+        if method == "POST":
+            self.archived = True
+            return None
+        return {"id": 5050, "current_version": 2, "is_archive": self.archived}
+
+
+def test_case_archive_uses_archive_endpoint_and_verifies_state():
+    client = ArchiveRecordingClient()
+    service = service_module.TestyService(client)
+
+    result = service.case_archive(5050, expected_version=2, confirmation="5050")
+
+    assert result["verification_status"] == "verified"
+    assert client.calls[1] == ("POST", "/api/v2/cases/5050/archive/", None, "case_archive")
+
+
+def invoke(server, name, arguments):
+    handler = server.get_request_handler("tools/call")
+    return asyncio.run(handler.handler(None, types.CallToolRequestParams(name=name, arguments=arguments)))
+
+
+def test_transport_loads_env_from_cwd_then_package(monkeypatch, tmp_path):
+    monkeypatch.setattr(transport_module, "PACKAGE_ROOT", tmp_path)
+    monkeypatch.setenv("TESTY_ENV_FILE", "")
+
+    (tmp_path / ".env").write_text("TESTY_PROJECT_ID=from_package\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TESTY_PROJECT_ID", raising=False)
+
+    assert transport_module.load_project_env() is True
+    assert os.environ["TESTY_PROJECT_ID"] == "from_package"
+
+    (tmp_path / ".env").write_text("TESTY_PROJECT_ID=from_cwd\n")
+    monkeypatch.delenv("TESTY_PROJECT_ID", raising=False)
+
+    assert transport_module.load_project_env() is True
+    assert os.environ["TESTY_PROJECT_ID"] == "from_cwd"
+
+    monkeypatch.delenv("TESTY_PROJECT_ID", raising=False)
+    (tmp_path / ".env").unlink()
+
+    assert transport_module.load_project_env() is False
+    assert "TESTY_PROJECT_ID" not in os.environ
+
+
+def test_client_close_joins_thread_after_stop_failure(monkeypatch):
+    class ThreadStub:
+        joined = False
+
+        def join(self, timeout):
+            self.joined = True
+
+        def is_alive(self):
+            return False
+
+    class StopStub:
+        stopped = False
+
+        def set(self):
+            self.stopped = True
+
+    class LoopStub:
+        def call_soon_threadsafe(self, callback):
+            callback()
+
+    class FutureStub:
+        def result(self, timeout):
+            raise TimeoutError(f"stop timed out after {timeout}s")
+
+    def fail_stop(coroutine, _loop):
+        coroutine.close()
+        return FutureStub()
+
+    thread = ThreadStub()
+    stop = StopStub()
+    client = object.__new__(McpClient)
+    client._closed = False
+    client._thread = thread
+    client._loop = LoopStub()
+    client._stop = stop
+    monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", fail_stop)
+
+    with pytest.raises(RuntimeError, match="Testy MCP server shutdown failed"):
+        client.close()
+
+    assert thread.joined is True
+    assert stop.stopped is True
+
+
+def test_startup_timeout_abandons_thread_and_allows_retry():
+    """Таймаут инициализации освобождает поток и позволяет повторить запуск"""
+
+    class ReadyStub:
+        def __init__(self):
+            self.waits = 0
+
+        def wait(self, timeout=None):
+            self.waits += 1
+            return False
+
+        def clear(self):
+            pass
+
+    class ThreadStub:
+        joined = 0
+
+        def start(self):
+            pass
+
+        def join(self, timeout):
+            self.joined += 1
+
+    thread = ThreadStub()
+    client = object.__new__(McpClient)
+    client._closed = False
+    client._ready = ReadyStub()
+    client._thread = thread
+    client._loop = None
+    client._stop = None
+    client._lock = None
+    client._session = None
+    client._startup_error = None
+
+    with pytest.raises(RuntimeError, match="initialization timed out"):
+        client._ensure_started()
+
+    assert client._thread is None
+    assert thread.joined == 1
+    client.close()
+    assert client._closed is True
+
+
+def test_review_bundle_rejects_ambiguous_target_and_plan_without_case():
+    server = server_module.build_server(FakeService)
+    ambiguous = invoke(server, "testy_review_bundle", {"plan_test_id": 7, "case_id": 8})
+    invalid_constraint = invoke(server, "testy_review_bundle", {"plan_test_id": 7, "plan_id": 9})
+
+    assert ambiguous.is_error is True
+    assert "Provide exactly one of plan_test_id or case_id" in ambiguous.structured_content["message"]
+    assert invalid_constraint.is_error is True
+    assert "plan_id requires case_id" in invalid_constraint.structured_content["message"]
+
+
+def test_review_bundle_stops_membership_loading_at_bound():
+    """Ограничение max_cases прерывает загрузку состава поддерева"""
+
+    class BundleClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.union_calls = []
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "plan_test_get":
+                return {"id": 1001, "plan": 7, "project": 13, "case": 1}
+            if operation == "plan_tree":
+                return {"data": [{"id": 7, "tests": []}, {"id": 8, "tests": []}]}
+            if operation == "plan_get":
+                return {"id": 7, "project": 13}
+            if operation == "case_get":
+                return {"id": 1, "name": "c"}
+            if operation == "case_history":
+                return {"results": [], "next_page": None}
+            if operation == "comment_list":
+                return {"results": [], "next_page": None}
+            return {"id": 1}
+
+        def paginate(self, _path, *, page, **kwargs):
+            if "parent" in (kwargs.get("params") or {}):
+                self.union_calls.append(kwargs["params"]["parent"])
+                if kwargs["params"]["parent"] == 8:
+                    return {"results": [{"id": 8000, "plan": 8, "case": 999}], "next_page": None}
+                records = [{"id": 1000 + i, "plan": 7, "case": i + 1} for i in range(300)]
+                start = (page - 1) * 200
+                return {
+                    "results": records[start : start + 200],
+                    "next_page": str(page + 1) if start + 200 < len(records) else None,
+                }
+            return {"results": [], "next_page": None}
+
+        def close(self):
+            pass
+
+    client = BundleClient()
+    service = service_module.TestyService(client)
+
+    result = service.review_bundle(plan_test_id=1001, max_cases=1, max_history_per_case=1, max_comments_per_test=1)
+
+    assert client.union_calls == [7]
+    assert len(result["tests"]) == 1
+    assert result["truncated"]["cases"] is True
+
+
+def test_case_version_restore_is_destructive_and_requires_full_contract():
+    server = server_module.build_server(FakeService)
+    tools = asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools
+    restore = next(tool for tool in tools if tool.name == "testy_case_version_restore")
+
+    assert restore.annotations.destructive_hint is True
+    assert restore.input_schema["required"] == ["case_id", "version", "expected_version", "confirmation"]
+
+    invalid = invoke(server, "testy_case_version_restore", {"case_id": 7, "version": 2})
+    assert invalid.is_error is True
+    assert invalid.structured_content["code"] == "validation_error"
+
+
+def test_all_results_rejects_cycles_and_unbounded_pages(monkeypatch):
+    with pytest.raises(service_module.TestyError, match="did not advance"):
+        service_module.TestyService._all_results(lambda _page: {"results": [], "next_page": "same"})
+
+    monkeypatch.setattr(service_module, "MAX_PAGINATION_PAGES", 2)
+    with pytest.raises(service_module.TestyError, match="safety limit"):
+        service_module.TestyService._all_results(lambda page: {"results": [], "next_page": str(page + 1)})
+
+
+def test_result_update_preserves_patch_and_rejects_unknown_step():
+    class ResultClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+            self.updated = False
+
+        def request(self, method, path, *, json=None, operation, **_kwargs):
+            self.calls.append((method, path, json, operation))
+            if method == "GET":
+                status = 2 if self.updated else 1
+                return {"id": 9, "version": 3, "steps_results": [{"id": 41, "step": 1, "status": status}]}
+            self.updated = True
+            return {"id": 9}
+
+    client = ResultClient()
+    service = service_module.TestyService(client)
+    patch = {"steps_results": [{"step": 1, "status": 2}]}
+    result = service.result_update(9, patch, expected_version=3)
+
+    assert patch == {"steps_results": [{"step": 1, "status": 2}]}
+    assert client.calls[1][2] == {"steps_results": [{"step": 1, "status": 2, "id": 41}]}
+    assert result["verification_status"] == "verified"
+    with pytest.raises(service_module.TestyError, match="not present"):
+        service.result_update(9, {"steps_results": [{"step": 2, "status": 2}]}, expected_version=3)
+
+
+def test_resolve_case_to_plan_test_reads_plan_project_once():
+    class ResolveClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            self.calls.append((method, path, json, operation, params))
+            if operation == "plan_get":
+                return {"id": 3, "project": 13}
+            if operation == "plan_tree":
+                return {"data": [{"id": 3, "tests": [{"id": 41, "case": 7}]}]}
+            return {"results": [{"id": 41, "case": 7}], "next_page": None}
+
+        def paginate(self, _path, *, page, **kwargs):
+            self.calls.append(("PAGINATE", _path, kwargs, "plan_tests_list", page))
+            return {"results": [{"id": 41, "case": 7}], "next_page": None}
+
+    client = ResolveClient()
+    service = service_module.TestyService(client)
+
+    assert service.resolve_case_to_plan_test(7, plan_id=3) == 41
+    assert [call[3] for call in client.calls] == ["plan_get", "plan_tree", "plan_tests_list"]
+
+
+def test_plan_test_records_walk_whole_plan_subtree():
+    """Записи поддерева собираются по каждому плану, записи дочерних планов отбрасываются"""
+
+    class SubtreeClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            self.calls.append((method, path, json, operation, params))
+            if operation == "plan_get":
+                return {"id": 5, "project": 13}
+            if operation == "plan_tree":
+                return {
+                    "data": [
+                        {"id": 5, "tests": [{"id": 51, "name": "direct"}]},
+                        {
+                            "id": 7,
+                            "tests": [{"id": 71, "name": "child"}],
+                            "children": [{"id": 8, "tests": [{"id": 81, "name": "grandchild"}]}],
+                        },
+                    ]
+                }
+            return {"results": [], "next_page": None}
+
+        def paginate(self, _path, *, page, **kwargs):
+            self.calls.append(("PAGINATE", kwargs["params"]["parent"], page))
+            parent = kwargs["params"]["parent"]
+            if parent == 5:
+                return {
+                    "results": [
+                        {"id": 10, "plan": 5, "name": "Plan child"},
+                        {"id": 51, "plan": 5, "case": 51},
+                    ],
+                    "next_page": None,
+                }
+            if parent == 7:
+                return {"results": [{"id": 71, "plan": 7, "case": 71}], "next_page": None}
+            return {"results": [{"id": 81, "plan": 8, "case": 81}], "next_page": None}
+
+    client = SubtreeClient()
+    service = service_module.TestyService(client)
+
+    records = service._plan_test_records(5, 13)
+    assert {record["id"] for record in records} == {51, 71, 81}
+    assert [call[1] for call in client.calls if call[0] == "PAGINATE"] == [5, 7, 8]
+    assert service.resolve_case_to_plan_test(71, plan_id=5) == 71
+
+    page1 = service.plan_tests_list(5, page=1, page_size=2)
+    assert [record["id"] for record in page1["results"]] == [51, 71]
+    assert page1["next_page"] is not None
+    page2 = service.plan_tests_list(5, page=2, page_size=2)
+    assert [record["id"] for record in page2["results"]] == [81]
+    assert page2["next_page"] is None
+
+
+def test_plan_delete_on_parent_requires_full_subtree_membership():
+    """Снапшот состава родительского плана включает кейсы дочерних планов"""
+
+    class DeleteClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            self.calls.append((method, path, json, operation, params))
+            if operation == "plan_get":
+                return {"id": 5, "project": 13}
+            if operation == "plan_tree":
+                return {"data": [{"id": 5, "tests": []}, {"id": 7, "tests": []}]}
+            return {"id": 5}
+
+        def paginate(self, _path, *, page, **kwargs):
+            self.calls.append(("PAGINATE", kwargs["params"]["parent"], page))
+            if kwargs["params"]["parent"] == 5:
+                return {
+                    "results": [
+                        {"id": 10, "plan": 5, "name": "Plan child"},
+                        {"id": 51, "plan": 5, "case": 51},
+                    ],
+                    "next_page": None,
+                }
+            return {"results": [{"id": 71, "plan": 7, "case": 71}], "next_page": None}
+
+        def close(self):
+            pass
+
+    client = DeleteClient()
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.plan_delete(5, expected_case_ids=[], confirmation="5")
+    assert exc_info.value.code == "conflict"
+
+
+def test_plan_cases_add_on_parent_uses_direct_membership_only():
+    """Добавление кейса в родительский план пишет только прямую членскую запись"""
+
+    class AddClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+            self.added = False
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            self.calls.append((method, path, json, operation, params))
+            if operation == "plan_cases_add":
+                self.added = True
+            if operation == "plan_get":
+                return {"id": 5, "project": 13}
+            if operation == "plan_tree":
+                return {"data": [{"id": 5, "tests": []}, {"id": 7, "tests": []}]}
+            return {"id": 5}
+
+        def paginate(self, _path, *, page, **kwargs):
+            self.calls.append(("PAGINATE", kwargs["params"]["parent"], page))
+            if kwargs["params"]["parent"] == 5:
+                results = [{"id": 10, "plan": 5, "name": "Plan child"}, {"id": 51, "plan": 5, "case": 51}]
+                if self.added:
+                    results.append({"id": 61, "plan": 5, "case": 61})
+                return {"results": results, "next_page": None}
+            return {"results": [{"id": 71, "plan": 7, "case": 71}], "next_page": None}
+
+        def close(self):
+            pass
+
+    client = AddClient()
+    service = service_module.TestyService(client)
+
+    result = service.plan_cases_add(5, [61], expected_case_ids=[51])
+    assert result["verification_status"] == "verified"
+    assert result["before_case_ids"] == [51]
+    assert result["after_case_ids"] == [51, 61]
+    patch = next(call for call in client.calls if call[0] == "PATCH")
+    assert patch[2] == {"test_cases": [51, 61]}
+    assert {int(record["case"]) for record in service._plan_test_records(5, 13)} == {51, 61, 71}
+
+
+def test_subtree_plan_ids_includes_self_for_folder_hierarchy():
+    """Папка-план включается в поддерево, даже когда иерархия отдаёт только детей"""
+
+    class FolderClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "plan_tree":
+                return {"data": [{"id": 7, "tests": []}, {"id": 8, "tests": []}]}
+            return {"id": 5}
+
+    service = service_module.TestyService(FolderClient())
+
+    assert service._subtree_plan_ids(5) == [5, 7, 8]
+
+
+def test_plan_test_records_dedupes_overlapping_union_records():
+    """Пересекающиеся union-ответы не дублируют записи поддерева"""
+
+    class OverlapClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "plan_tree":
+                return {"data": [{"id": 7, "tests": []}]}
+            return {"id": 5}
+
+        def paginate(self, _path, *, page, **kwargs):
+            parent = kwargs["params"]["parent"]
+            if parent == 5:
+                return {"results": [{"id": 71, "plan": 5, "case": 7}], "next_page": None}
+            return {"results": [{"id": 71, "plan": 7, "case": 7}], "next_page": None}
+
+    service = service_module.TestyService(OverlapClient())
+
+    records = service._plan_test_records(5, 13)
+    assert [record["id"] for record in records] == [71]
+
+
+def test_plan_tests_list_direct_returns_only_own_records():
+    """Прямой режим возвращает записи только самого плана без поддерева"""
+
+    class DirectClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "plan_tree":
+                return {"data": [{"id": 7, "tests": []}]}
+            return {"id": 5, "project": 13}
+
+        def paginate(self, _path, *, page, **kwargs):
+            parent = kwargs["params"]["parent"]
+            if parent == 5:
+                return {"results": [{"id": 51, "plan": 5, "case": 51}], "next_page": None}
+            return {"results": [{"id": 71, "plan": 7, "case": 71}], "next_page": None}
+
+    service = service_module.TestyService(DirectClient())
+
+    page = service.plan_tests_list(5, direct=True, page_size=10)
+    assert [record["id"] for record in page["results"]] == [51]
+    assert page["next_page"] is None
+
+
+def test_successful_empty_body_is_allowed_for_known_bodyless_mutations():
+    class Response:
+        ok = True
+        status_code = 200
+        content = b""
+
+        def json(self):
+            raise ValueError("empty")
+
+    class Session:
+        cookies: ClassVar[dict] = {}
+
+        def request(self, *args, **kwargs):
+            return Response()
+
+        def close(self):
+            pass
+
+    config = transport_module.TestyConfig("https://testy", 13, "token", "Bearer", None, None, True, 1, 100)
+    client = transport_module.TestyClient(config, Session())
+
+    assert client.request("POST", "/resource", operation="case_archive") is None
+
+
+def test_successful_non_json_transport_response_is_an_error():
+    class Response:
+        ok = True
+        status_code = 200
+
+        def json(self):
+            raise ValueError("not json")
+
+    class Session:
+        cookies: ClassVar[dict] = {}
+
+        def request(self, *args, **kwargs):
+            return Response()
+
+        def close(self):
+            pass
+
+    config = transport_module.TestyConfig("https://testy", 13, "token", "Bearer", None, None, True, 1, 100)
+    client = transport_module.TestyClient(config, Session())
+    with pytest.raises(transport_module.TestyError, match="non-JSON"):
+        client.request("GET", "/resource", operation="resource_get")
+
+
+def test_paginate_rejects_anomalous_payloads():
+    class Response:
+        ok = True
+        status_code = 200
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class Session:
+        cookies: ClassVar[dict] = {}
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def request(self, *args, **kwargs):
+            return Response(self.payload)
+
+        def close(self):
+            pass
+
+    config = transport_module.TestyConfig("https://testy", 13, "token", "Bearer", None, None, True, 1, 100)
+    for payload in (None, 42, {"detail": "oops"}):
+        client = transport_module.TestyClient(config, Session(payload))
+        with pytest.raises(transport_module.TestyError, match="invalid list"):
+            client.paginate("/api/v2/items", page=1, page_size=10, operation="probe")
+
+
+def test_same_field_steps_compares_by_id_not_position():
+    """Шаги с одинаковыми id сравниваются независимо от порядка (restore-сценарий)"""
+
+    service = service_module.TestyService
+    selected = [
+        {"id": 2, "name": "step two", "scenario": "do two", "expected": "two done", "sort_order": 2},
+        {"id": 1, "name": "step one", "scenario": "do one", "expected": "one done", "sort_order": 1},
+    ]
+    after = [
+        {"id": 1, "name": "step one", "scenario": "do one", "expected": "one done", "sort_order": 1},
+        {"id": 2, "name": "step two", "scenario": "do two", "expected": "two done", "sort_order": 2},
+    ]
+    assert service._same_field("steps", selected, after) is True
+    assert service._same_field("steps", selected, [*after]) is True
+    changed = [dict(step) for step in after]
+    changed[0]["name"] = "renamed"
+    assert service._same_field("steps", selected, changed) is False
+    extra = [*after, {"id": 3, "name": "third", "scenario": "", "expected": "", "sort_order": 3}]
+    assert service._same_field("steps", selected, extra) is False
+    missing = after[:1]
+    assert service._same_field("steps", selected, missing) is False
+    no_ids = [{"name": "a", "scenario": "s", "expected": "e"}, {"name": "b", "scenario": "s", "expected": "e"}]
+    assert service._same_field("steps", no_ids, list(reversed(no_ids))) is False
+
+
+def test_result_update_preserves_explicit_none_steps_results():
+    class ResultClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, *, json=None, operation, **_kwargs):
+            self.calls.append((method, path, json, operation))
+            if method == "GET":
+                return {"id": 9, "version": 3, "steps_results": [{"id": 41, "step": 1, "status": 1}]}
+            return {"id": 9}
+
+    client = ResultClient()
+    service = service_module.TestyService(client)
+
+    service.result_update(9, {"steps_results": None}, expected_version=3)
+
+    assert client.calls[1][2] == {"steps_results": None}
+
+
+def test_case_copy_verifies_destination_suite_and_uniqueness():
+    class CopyClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self, copied):
+            self.copied = copied
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "case_copy":
+                return self.copied
+            return {"id": 1, "name": "copied", "suite": {"id": 7}}
+
+        def close(self):
+            pass
+
+    service = service_module.TestyService(CopyClient([{"id": 101}, {"id": 102}]))
+    ok = service.case_copy([5, 6], dst_suite_id=7)
+    assert ok["verification_status"] == "verified"
+
+    service = service_module.TestyService(CopyClient([{"id": 101}, {"id": 102}]))
+    wrong = service.case_copy([5, 6], dst_suite_id=8)
+    assert wrong["verification_status"] == "mismatch"
+
+    service = service_module.TestyService(CopyClient([{"id": 101}, {"id": 101}]))
+    with pytest.raises(service_module.TestyError, match="invalid copy"):
+        service.case_copy([5, 6])
+
+    service = service_module.TestyService(CopyClient([{"id": 5}]))
+    with pytest.raises(service_module.TestyError, match="invalid copy"):
+        service.case_copy([5])
+
+
+def test_plan_copy_verifies_destination_parent_and_uniqueness():
+    class PlanCopyClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self, copied):
+            self.copied = copied
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "plan_copy":
+                return self.copied
+            return {"id": 1, "name": "copied", "parent": {"id": 4}}
+
+        def close(self):
+            pass
+
+    service = service_module.TestyService(PlanCopyClient([{"id": 201}]))
+    ok = service.plan_copy([3], dst_plan_id=4)
+    assert ok["verification_status"] == "verified"
+
+    service = service_module.TestyService(PlanCopyClient([{"id": 201}]))
+    wrong = service.plan_copy([3], dst_plan_id=9)
+    assert wrong["verification_status"] == "mismatch"
+
+    service = service_module.TestyService(PlanCopyClient([{"id": 3}]))
+    with pytest.raises(service_module.TestyError, match="invalid plan copy"):
+        service.plan_copy([3])
+
+
+def test_tool_catalog_has_no_raw_request_and_has_safety_annotations():
+    server = server_module.build_server(FakeService)
+    tools = asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools
+    by_name = {tool.name: tool for tool in tools}
+    assert "testy_raw_request" not in by_name
+    assert by_name["testy_case_get"].annotations.read_only_hint is True
+    assert by_name["testy_automation_coverage"].annotations.read_only_hint is True
+    assert by_name["testy_plan_cases_replace"].annotations.destructive_hint is True
+    assert by_name["testy_plan_delete"].annotations.destructive_hint is True
+    assert by_name["testy_case_delete"].annotations.destructive_hint is True
+    assert by_name["testy_case_get"].input_schema["additionalProperties"] is False
+    assert by_name["testy_automation_coverage"].input_schema["required"] == ["functional_coverage"]
+
+
+def test_public_client_maps_case_delete_arguments(monkeypatch):
+    captured = {}
+
+    def fake_call_tool(_self, name, arguments):
+        captured.update(name=name, arguments=arguments)
+        return {"verification_status": "verified"}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    assert client.case_delete(5050, expected_version=3, confirmation="5050") == {"verification_status": "verified"}
+    assert captured == {
+        "name": "testy_case_delete",
+        "arguments": {"case_id": 5050, "expected_version": 3, "confirmation": "5050"},
+    }
+
+
+def test_public_client_maps_plan_delete_arguments(monkeypatch):
+    captured = {}
+
+    def fake_call_tool(_self, name, arguments):
+        captured.update(name=name, arguments=arguments)
+        return {"verification_status": "verified"}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    assert client.plan_delete(411, expected_case_ids=[], confirmation="411") == {"verification_status": "verified"}
+    assert captured == {
+        "name": "testy_plan_delete",
+        "arguments": {"plan_id": 411, "expected_case_ids": [], "confirmation": "411"},
+    }
+
+
+def test_public_client_plan_case_ids_uses_direct_pages(monkeypatch):
+    calls = []
+
+    def fake_call_tool(_self, name, arguments):
+        calls.append((name, arguments))
+        if name == "testy_plan_get":
+            return {"project": 13}
+        if arguments["page"] == 1:
+            return {"results": [{"case": 7}, {"case": 9}, {"case": 7}], "next_page": "2"}
+        return {"results": [{"case": 11}], "next_page": None}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    assert client.plan_case_ids(5) == [7, 9, 11]
+    assert calls[1] == (
+        "testy_plan_tests_list",
+        {"plan_id": 5, "page": 1, "page_size": 200, "project_id": 13, "direct": True},
+    )
+
+
+def test_public_client_maps_comment_operations(monkeypatch):
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"id": 7, "verification_status": "verified"}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.comment_create("testcase", 42, "текст")
+    client.comment_update(7, "новый текст")
+    client.comment_delete(7, confirmation="7")
+    assert captured == [
+        ("testy_comment_create", {"model": "testcase", "object_id": 42, "content": "текст"}),
+        ("testy_comment_update", {"comment_id": 7, "content": "новый текст"}),
+        ("testy_comment_delete", {"comment_id": 7, "confirmation": "7"}),
+    ]
+
+
+def test_public_client_maps_result_and_test_operations(monkeypatch):
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"verification_status": "verified"}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.result_create(9, "failed", comment="c", steps_results=[{"step": 1, "status": 2}])
+    client.result_update(9, {"comment": "x"}, expected_version=3)
+    client.result_delete(9, expected_version=3, confirmation="9")
+    client.test_update(9, 5)
+    client.test_update(9, None)
+    assert captured == [
+        (
+            "testy_result_create",
+            {
+                "plan_test_id": 9,
+                "status": "failed",
+                "comment": "c",
+                "steps_results": [{"step": 1, "status": 2}],
+            },
+        ),
+        ("testy_result_update", {"result_id": 9, "patch": {"comment": "x"}, "expected_version": 3}),
+        ("testy_result_delete", {"result_id": 9, "expected_version": 3, "confirmation": "9"}),
+        ("testy_test_update", {"test_id": 9, "assignee": 5}),
+        ("testy_test_update", {"test_id": 9, "assignee": None}),
+    ]
+
+
+def test_public_client_maps_status_suite_label_and_parameter_operations(monkeypatch):
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"id": 1, "verification_status": "verified"}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.plan_get(3)
+    client.status_create("QA_NEW", "#112233", project_id=13)
+    client.status_delete(1, confirmation="1")
+    client.suite_create({"name": "S"})
+    client.suite_delete(1, confirmation="1")
+    client.label_create("L", "#ff0000", project_id=13)
+    client.label_delete(1, confirmation="1")
+    client.parameter_create({"data": '{"a":1}', "group_name": "g"})
+    client.parameter_delete(1, confirmation="1")
+    assert captured == [
+        ("testy_plan_get", {"plan_id": 3}),
+        ("testy_status_create", {"name": "QA_NEW", "color": "#112233", "project_id": 13}),
+        ("testy_status_delete", {"status_id": 1, "confirmation": "1"}),
+        ("testy_suite_create", {"payload": {"name": "S"}}),
+        ("testy_suite_delete", {"suite_id": 1, "confirmation": "1"}),
+        ("testy_label_create", {"name": "L", "color": "#ff0000", "project_id": 13}),
+        ("testy_label_delete", {"label_id": 1, "confirmation": "1"}),
+        ("testy_parameter_create", {"payload": {"data": '{"a":1}', "group_name": "g"}}),
+        ("testy_parameter_delete", {"parameter_id": 1, "confirmation": "1"}),
+    ]
+
+
+def test_public_client_maps_tester_flow_operations(monkeypatch):
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"id": 1, "verification_status": "verified"}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.attachment_upload(13, "shot.png", "YmluYXJ5", "image/png")
+    client.attachment_delete(1, confirmation="1")
+    client.case_copy([5, 6])
+    client.case_copy([5], dst_suite_id=7)
+    client.case_restore_version(5, 2, expected_version=3, confirmation="5")
+    client.result_list(9)
+    client.test_results_union(9)
+    client.plan_progress(3)
+    client.plan_statistics(3)
+    client.plan_copy([3])
+    client.plan_copy([3], dst_plan_id=4, keep_assignee=True)
+    client.project_list()
+    assert captured == [
+        (
+            "testy_attachment_upload",
+            {"project_id": 13, "filename": "shot.png", "content": "YmluYXJ5", "content_type": "image/png"},
+        ),
+        ("testy_attachment_delete", {"attachment_id": 1, "confirmation": "1"}),
+        ("testy_case_copy", {"case_ids": [5, 6]}),
+        ("testy_case_copy", {"case_ids": [5], "dst_suite_id": 7}),
+        (
+            "testy_case_version_restore",
+            {"case_id": 5, "version": 2, "expected_version": 3, "confirmation": "5"},
+        ),
+        ("testy_result_list", {"test_id": 9, "page": 1, "page_size": 100}),
+        ("testy_test_results_union", {"test_id": 9}),
+        ("testy_plan_progress", {"plan_id": 3}),
+        ("testy_plan_statistics", {"plan_id": 3}),
+        ("testy_plan_copy", {"plan_ids": [3], "keep_assignee": False}),
+        ("testy_plan_copy", {"plan_ids": [3], "dst_plan_id": 4, "keep_assignee": True}),
+        ("testy_project_list", {"page": 1, "page_size": 100}),
+    ]
+
+
+def test_write_is_allowed_by_default_and_read_returns_structured_data():
+    server = server_module.build_server(FakeService)
+    write = invoke(server, "testy_case_create", {"payload": {"name": "new"}})
+    assert write.is_error is False
+    assert write.structured_content["data"]["id"] == 1
+    read = invoke(server, "testy_case_get", {"case_id": 7})
+    assert read.is_error is False
+    assert read.structured_content["ok"] is True
+    assert read.structured_content["data"]["id"] == 7
+
+
+def test_unknown_arguments_return_validation_error():
+    server = server_module.build_server(FakeService)
+    result = invoke(server, "testy_case_get", {"case_id": 7, "unexpected": True})
+    assert result.is_error is True
+    assert result.structured_content["code"] == "validation_error"
+
+
+def test_automation_coverage_is_read_only_and_validated():
+    server = server_module.build_server(FakeService)
+    result = invoke(server, "testy_automation_coverage", {"functional_coverage": 60})
+    zero = invoke(server, "testy_automation_coverage", {"functional_coverage": 0})
+    invalid = invoke(server, "testy_automation_coverage", {"functional_coverage": -1})
+
+    assert result.is_error is False
+    assert result.structured_content["data"]["functional_automation_pct"] == 45.0
+    assert zero.is_error is False
+    assert zero.structured_content["data"]["functional_automation_pct"] == 0.0
+    assert invalid.is_error is True
+    assert invalid.structured_content["code"] == "validation_error"
+
+
+def test_automation_coverage_uses_every_page_and_rejects_empty_project():
+    service = service_module.TestyService(
+        PagedClient(
+            [
+                {"results": [{"auto_name": "first"}, {"attributes": {"auto_name": "second"}}], "next_page": "2"},
+                {"results": [{"name": "manual"}], "next_page": None},
+            ]
+        )
+    )
+    empty_service = service_module.TestyService(PagedClient([{"results": [], "next_page": None}]))
+
+    coverage = service.automation_coverage(60)
+
+    assert coverage == {
+        "total_cases": 3,
+        "automated_cases": 2,
+        "automation_pct": 66.7,
+        "functional_automation_pct": 40.0,
+    }
+    with pytest.raises(RuntimeError, match="No test cases found"):
+        empty_service.automation_coverage(60)
+
+
+def test_public_client_maps_automation_coverage_arguments(monkeypatch):
+    captured = {}
+
+    def fake_call_tool(_self, name, arguments):
+        captured.update(name=name, arguments=arguments)
+        return {"total_cases": 4}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    assert client.automation_coverage(60, project_id=13) == {"total_cases": 4}
+    assert captured == {
+        "name": "testy_automation_coverage",
+        "arguments": {"functional_coverage": 60, "project_id": 13},
+    }
+
+
+def test_official_in_memory_client_initializes_and_lists_tools():
+    async def run_check():
+        async with Client(server_module.build_server(FakeService)) as client:
+            tools = await client.list_tools()
+            result = await client.call_tool("testy_case_get", {"case_id": 7})
+            return tools, result
+
+    tools, result = asyncio.run(run_check())
+    assert any(tool.name == "testy_case_get" for tool in tools.tools)
+    assert result.structured_content["data"]["id"] == 7
+
+
+def test_public_client_uses_stdio_mcp_process():
+    with McpClient() as client:
+        capabilities = client.call_tool("testy_capabilities")
+
+    assert "case" in capabilities
+
+
+def test_label_removal_maps_public_labels_argument_to_service_names():
+    service = FakeService()
+    server = server_module.build_server(lambda: service)
+    result = invoke(
+        server,
+        "testy_case_labels_remove",
+        {"case_id": 7, "labels": ["status:new"], "expected_version": 2, "confirmation": "7"},
+    )
+    assert result.is_error is False
+    assert service.removed_labels == (7, ["status:new"], 2, "7")
+
+
+def test_stdio_process_handshake_lists_tools():
+    async def run_check():
+        env = os.environ.copy()
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "testy_mcp.server"],
+            env=env,
+        )
+        async with (
+            stdio_client(params) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            await session.initialize()
+            tools = await session.list_tools()
+            return tools
+
+    tools = asyncio.run(run_check())
+    assert any(tool.name == "testy_case_get" for tool in tools.tools)
+    assert any(tool.name == "testy_case_create" for tool in tools.tools)
+
+
+def test_transport_error_422_carries_status_and_redacted_detail():
+    class Response:
+        ok = False
+        status_code = 422
+
+        def json(self):
+            return {
+                "password": "hunter2",
+                "api_token": "sekrit",
+                "detail": {"field_errors": {"name": ["required"]}},
+            }
+
+    class Session:
+        cookies: ClassVar[dict] = {}
+
+        def request(self, *args, **kwargs):
+            return Response()
+
+        def close(self):
+            pass
+
+    config = transport_module.TestyConfig("https://testy", 13, "token", "Bearer", None, None, True, 1, 100)
+    client = transport_module.TestyClient(config, Session())
+
+    with pytest.raises(transport_module.TestyError) as exc_info:
+        client.request("GET", "/api/v2/cases/", operation="case_list")
+    error = exc_info.value
+    assert error.code == "validation_error"
+    assert error.status_code == 422
+    assert error.retryable is False
+    assert error.data["upstream_detail_truncated"] is False
+    assert "field_errors" in error.data["upstream_detail"]
+    assert "required" in error.data["upstream_detail"]
+    assert "[redacted]" in error.data["upstream_detail"]
+    assert "hunter2" not in error.data["upstream_detail"]
+    assert "sekrit" not in error.data["upstream_detail"]
+
+
+def test_transport_error_detail_is_bounded():
+    class Response:
+        ok = False
+        status_code = 500
+
+        def json(self):
+            return {"detail": "x" * 5000}
+
+    class Session:
+        cookies: ClassVar[dict] = {}
+
+        def request(self, *args, **kwargs):
+            return Response()
+
+        def close(self):
+            pass
+
+    config = transport_module.TestyConfig("https://testy", 13, "token", "Bearer", None, None, True, 1, 100)
+    client = transport_module.TestyClient(config, Session())
+
+    with pytest.raises(transport_module.TestyError) as exc_info:
+        client.request("GET", "/api/v2/cases/", operation="case_list")
+    error = exc_info.value
+    assert error.code == "upstream_error"
+    assert error.status_code == 500
+    assert error.retryable is True
+    assert error.data["upstream_detail_truncated"] is True
+    assert len(error.data["upstream_detail"]) <= 2000
+
+
+def test_session_auth_retries_once_after_stale_401():
+    calls = []
+
+    class Response:
+        def __init__(self, ok, status_code, payload):
+            self.ok = ok
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class Session:
+        cookies: ClassVar[dict] = {}
+
+        def __init__(self):
+            self.gets = 0
+
+        def request(self, method, url, **kwargs):
+            calls.append((method, url, kwargs.get("json")))
+            if method == "POST" and url.endswith("/auth/login/"):
+                return Response(True, 200, {"ok": True})
+            self.gets += 1
+            if self.gets == 1:
+                return Response(False, 401, {"detail": "expired session"})
+            return Response(True, 200, {"results": [], "next_page": None})
+
+        def close(self):
+            pass
+
+    config = transport_module.TestyConfig("https://testy", 13, None, "Bearer", "user", "pass", True, 1, 100)
+    client = transport_module.TestyClient(config, Session())
+
+    page = client.request("GET", "/api/v2/cases/", operation="case_list")
+
+    assert page == {"results": [], "next_page": None}
+    assert [call[0] for call in calls] == ["POST", "GET", "POST", "GET"]
+    assert calls[0][1].endswith("/auth/login/")
+    assert calls[2][1].endswith("/auth/login/")
+    assert calls[1][1].endswith("/api/v2/cases/")
+    assert calls[3][1].endswith("/api/v2/cases/")
+
+
+def test_token_auth_does_not_retry_after_401():
+    calls = []
+
+    class Response:
+        ok = False
+        status_code = 401
+
+        def json(self):
+            return {"detail": "invalid token"}
+
+    class Session:
+        cookies: ClassVar[dict] = {}
+
+        def request(self, method, url, **kwargs):
+            calls.append((method, url))
+            return Response()
+
+        def close(self):
+            pass
+
+    config = transport_module.TestyConfig("https://testy", 13, "tok", "Bearer", None, None, True, 1, 100)
+    client = transport_module.TestyClient(config, Session())
+
+    with pytest.raises(transport_module.TestyError) as exc_info:
+        client.request("GET", "/api/v2/cases/", operation="case_list")
+    error = exc_info.value
+    assert error.code == "authentication_error"
+    assert error.status_code == 401
+    assert error.retryable is False
+    assert len(calls) == 1
+
+
+def test_empty_token_still_retries_session_auth_after_401():
+    calls = []
+
+    class Response:
+        def __init__(self, ok, status_code, payload):
+            self.ok = ok
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class Session:
+        cookies: ClassVar[dict] = {}
+
+        def __init__(self):
+            self.gets = 0
+
+        def request(self, method, url, **kwargs):
+            calls.append((method, url))
+            if method == "POST" and url.endswith("/auth/login/"):
+                return Response(True, 200, {"ok": True})
+            self.gets += 1
+            if self.gets == 1:
+                return Response(False, 401, {"detail": "expired session"})
+            return Response(True, 200, {"results": [], "next_page": None})
+
+        def close(self):
+            pass
+
+    config = transport_module.TestyConfig("https://testy", 13, "", "Bearer", "user", "pass", True, 1, 100)
+    client = transport_module.TestyClient(config, Session())
+
+    page = client.request("GET", "/api/v2/cases/", operation="case_list")
+
+    assert page == {"results": [], "next_page": None}
+    assert [call[0] for call in calls] == ["POST", "GET", "POST", "GET"]
+
+
+def test_session_auth_stops_after_second_401():
+    calls = []
+
+    class Response:
+        def __init__(self, ok, status_code, payload):
+            self.ok = ok
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class Session:
+        cookies: ClassVar[dict] = {}
+
+        def request(self, method, url, **kwargs):
+            calls.append((method, url))
+            if method == "POST" and url.endswith("/auth/login/"):
+                return Response(True, 200, {"ok": True})
+            return Response(False, 401, {"detail": "still expired"})
+
+        def close(self):
+            pass
+
+    config = transport_module.TestyConfig("https://testy", 13, None, "Bearer", "user", "pass", True, 1, 100)
+    client = transport_module.TestyClient(config, Session())
+
+    with pytest.raises(transport_module.TestyError) as exc_info:
+        client.request("GET", "/api/v2/cases/", operation="case_list")
+    error = exc_info.value
+    assert error.code == "authentication_error"
+    assert error.status_code == 401
+    assert error.retryable is False
+    assert len(calls) == 4
+
+
+def test_public_client_error_from_body_preserves_status_and_data():
+    error = testy_mcp.TestyMcpError.from_body(
+        {
+            "code": "validation_error",
+            "message": "rejected",
+            "status_code": 422,
+            "retryable": False,
+            "data": {"upstream_detail": "field error", "upstream_detail_truncated": False},
+        }
+    )
+
+    assert error.code == "validation_error"
+    assert error.status_code == 422
+    assert error.retryable is False
+    assert error.data == {"upstream_detail": "field error", "upstream_detail_truncated": False}
+
+
+def test_public_client_maps_case_list_filters(monkeypatch):
+    captured = {}
+
+    def fake_call_tool(_self, name, arguments):
+        captured.update(name=name, arguments=arguments)
+        return {"results": [], "next_page": None}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.case_list(project_id=13, suite_id=515, search="geo", labels="status:new", page=2, page_size=50)
+    assert captured == {
+        "name": "testy_case_list",
+        "arguments": {
+            "project_id": 13,
+            "suite_id": 515,
+            "search": "geo",
+            "labels": "status:new",
+            "page": 2,
+            "page_size": 50,
+        },
+    }
+
+
+def test_case_list_schema_accepts_suite_id_and_rejects_legacy_suite():
+    class ListService:
+        client = type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+
+        def __init__(self):
+            self.arguments = None
+
+        def case_list(self, **arguments):
+            self.arguments = arguments
+            return {"results": [], "next_page": None}
+
+        def close(self):
+            pass
+
+    service = ListService()
+    server = server_module.build_server(lambda: service)
+    tools = asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools
+    case_list = next(tool for tool in tools if tool.name == "testy_case_list")
+    assert "suite_id" in case_list.input_schema["properties"]
+    assert "suite" not in case_list.input_schema["properties"]
+
+    accepted = invoke(server, "testy_case_list", {"suite_id": 515, "search": "geo", "labels": "status:new"})
+    assert accepted.is_error is False
+    assert service.arguments == {"suite_id": 515, "search": "geo", "labels": "status:new"}
+
+    legacy = invoke(server, "testy_case_list", {"suite": 515})
+    assert legacy.is_error is True
+    assert legacy.structured_content["code"] == "validation_error"
+
+
+def test_case_list_service_maps_suite_id_to_upstream_suite_query():
+    class ListClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.params = None
+
+        def paginate(self, _path, *, params, page, page_size, operation):
+            self.params = params
+            return {"results": [], "next_page": None}
+
+        def close(self):
+            pass
+
+    client = ListClient()
+    service = service_module.TestyService(client)
+
+    service.case_list(suite_id=515, search="geo", labels="83")
+    assert client.params == {"project": 13, "suite": 515, "search": "geo", "labels": "83"}
+
+    service.case_list()
+    assert client.params == {"project": 13}
+
+
+def test_case_update_rejects_step_id_set_changes_before_put():
+    class StepClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            self.calls.append((method, path, operation))
+            if operation == "case_get":
+                return {
+                    "id": 5,
+                    "name": "case",
+                    "project": 13,
+                    "version": 3,
+                    "steps": [
+                        {"id": 1, "name": "one", "scenario": "s1", "expected": "e1", "sort_order": 1},
+                        {"id": 2, "name": "two", "scenario": "s2", "expected": "e2", "sort_order": 2},
+                    ],
+                }
+            return {"id": 5}
+
+        def close(self):
+            pass
+
+    client = StepClient()
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError, match="preserve the complete set"):
+        service.case_update(5, {"steps": [{"id": 3, "name": "new"}]}, expected_version=3)
+    with pytest.raises(service_module.TestyError, match="preserve the complete set"):
+        service.case_update(5, {"steps": [{"id": 1, "name": "one"}]}, expected_version=3)
+    with pytest.raises(service_module.TestyError, match="Case steps must be a list"):
+        service.case_update(5, {"steps": [{"id": 1}, {"id": 1}]}, expected_version=3)
+    with pytest.raises(service_module.TestyError, match="Case steps must be a list"):
+        service.case_update(5, {"steps": [{"name": "no id"}]}, expected_version=3)
+    with pytest.raises(service_module.TestyError, match="Case steps must be a list"):
+        service.case_update(5, {"steps": [{"id": {"x": 1}}]}, expected_version=3)
+
+    assert [call[2] for call in client.calls] == ["case_get", "case_get", "case_get", "case_get", "case_get"]
+
+
+def test_case_update_rejects_malformed_current_steps_with_upstream_error():
+    class StepClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "case_get":
+                return {
+                    "id": 5,
+                    "name": "case",
+                    "project": 13,
+                    "version": 3,
+                    "steps": [{"id": 1, "name": "one"}, "broken"],
+                }
+            return {"id": 5}
+
+        def close(self):
+            pass
+
+    client = StepClient()
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError, match="without ids"):
+        service.case_update(5, {"steps": [{"id": 1, "name": "one"}]}, expected_version=3)
+
+
+def test_case_update_step_partial_patch_preserves_other_fields():
+    class StepClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.put_body = None
+            self.gets = 0
+            self.after = [
+                {
+                    "id": 1,
+                    "name": "renamed one",
+                    "scenario": "s1",
+                    "expected": "e1",
+                    "sort_order": 1,
+                    "attachments": [],
+                },
+                {"id": 2, "name": "two", "scenario": "s2", "expected": "e2", "sort_order": 2, "attachments": []},
+            ]
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "case_update":
+                self.put_body = json
+                return {"id": 5}
+            self.gets += 1
+            if self.gets == 1:
+                return {
+                    "id": 5,
+                    "name": "case",
+                    "project": 13,
+                    "version": 3,
+                    "steps": [
+                        {
+                            "id": 1,
+                            "name": "one",
+                            "scenario": "s1",
+                            "expected": "e1",
+                            "sort_order": 1,
+                            "attachments": [],
+                        },
+                        {
+                            "id": 2,
+                            "name": "two",
+                            "scenario": "s2",
+                            "expected": "e2",
+                            "sort_order": 2,
+                            "attachments": [],
+                        },
+                    ],
+                }
+            return {"id": 5, "name": "case", "project": 13, "version": 3, "steps": self.after}
+
+        def close(self):
+            pass
+
+    client = StepClient()
+    service = service_module.TestyService(client)
+
+    result = service.case_update(5, {"steps": [{"id": 1, "name": "renamed one"}, {"id": 2}]}, expected_version=3)
+
+    assert result["verification_status"] == "verified"
+    assert client.put_body["steps"] == [
+        {"id": 1, "name": "renamed one", "scenario": "s1", "expected": "e1", "sort_order": 1, "attachments": []},
+        {"id": 2, "name": "two", "scenario": "s2", "expected": "e2", "sort_order": 2, "attachments": []},
+    ]
+
+
+def test_case_update_steps_reorder_and_content_update_pass_put_and_verification():
+    class StepClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.put_body = None
+            self.gets = 0
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "case_update":
+                self.put_body = json
+                return {"id": 5}
+            self.gets += 1
+            if self.gets == 1:
+                return {
+                    "id": 5,
+                    "name": "case",
+                    "project": 13,
+                    "version": 3,
+                    "steps": [
+                        {
+                            "id": 1,
+                            "name": "one",
+                            "scenario": "s1",
+                            "expected": "e1",
+                            "sort_order": 1,
+                            "attachments": [],
+                        },
+                        {
+                            "id": 2,
+                            "name": "two",
+                            "scenario": "s2",
+                            "expected": "e2",
+                            "sort_order": 2,
+                            "attachments": [],
+                        },
+                    ],
+                }
+            return {
+                "id": 5,
+                "name": "case",
+                "project": 13,
+                "version": 3,
+                "steps": [
+                    {
+                        "id": 2,
+                        "name": "two renamed",
+                        "scenario": "s2",
+                        "expected": "e2",
+                        "sort_order": 1,
+                        "attachments": [],
+                    },
+                    {"id": 1, "name": "one", "scenario": "s1", "expected": "e1", "sort_order": 2, "attachments": []},
+                ],
+            }
+
+        def close(self):
+            pass
+
+    client = StepClient()
+    service = service_module.TestyService(client)
+
+    result = service.case_update(
+        5,
+        {
+            "steps": [
+                {"id": 2, "name": "two renamed", "sort_order": 1},
+                {"id": 1, "sort_order": 2},
+            ]
+        },
+        expected_version=3,
+    )
+
+    assert result["verification_status"] == "verified"
+    assert [step["id"] for step in client.put_body["steps"]] == [2, 1]
+    assert client.put_body["steps"][0]["name"] == "two renamed"
+    assert client.put_body["steps"][1]["name"] == "one"
+
+
+def test_capabilities_declares_case_update_steps_constraint():
+    client = type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+    capabilities = service_module.TestyService(client).capabilities()
+
+    assert capabilities["constraints"] == {
+        "case_update": {
+            "expected_version": "required",
+            "dry_run": "read_only_preview",
+            "step_patches": "addressed_existing_steps",
+            "step_attachments": ["preserve", "clear", "replace"],
+            "steps": "preserve_complete_existing_id_set",
+            "batch": "sequential_no_rollback",
+        }
+    }
+
+
+def test_case_update_requires_version_and_dry_run_returns_compact_diff():
+    class PreviewClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            self.calls.append((method, path, json, operation, params))
+            return {
+                "id": 5,
+                "project": 13,
+                "version": 3,
+                "name": "case",
+                "steps": [
+                    {"id": 1, "name": "one", "scenario": "s1", "expected": "e1", "sort_order": 1, "attachments": [8]},
+                    {"id": 2, "name": "two", "scenario": "s2", "expected": "e2", "sort_order": 2, "attachments": [9]},
+                ],
+            }
+
+        def close(self):
+            pass
+
+    service = service_module.TestyService(PreviewClient())
+    with pytest.raises(service_module.TestyError, match="expected_version is required"):
+        service.case_update(5, {"name": "renamed"}, expected_version=None)
+
+    result = service.case_update(
+        5,
+        {
+            "step_patches": [
+                {"step_id": 1, "patch": {"name": "renamed"}, "attachments": "preserve"},
+                {"step_id": 2, "patch": {}, "attachments": "clear"},
+            ]
+        },
+        expected_version=3,
+        dry_run=True,
+    )
+    assert result["verification_status"] == "dry_run"
+    assert result["version"] == 3
+    assert result["diff"]["steps"]["items"]["1"]["attachments_preserved"] is True
+    assert result["diff"]["steps"]["items"]["2"]["attachments"]["after"] == []
+
+
+def test_case_update_batch_stops_after_first_failure_and_preserves_result_details():
+    class BatchClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+            self.names = {}
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            self.calls.append((method, path, json, operation, params))
+            case_id = int(path.rstrip("/").split("/")[-1])
+            if operation == "case_get":
+                return {
+                    "id": case_id,
+                    "project": 13,
+                    "version": 4,
+                    "name": self.names.get(case_id, f"case-{case_id}"),
+                    "steps": [],
+                }
+            if operation == "case_update":
+                self.names[case_id] = json["name"]
+            return {"id": case_id}
+
+        def close(self):
+            pass
+
+    service = service_module.TestyService(BatchClient())
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.case_update_batch(
+            [
+                {"case_id": 5, "patch": {"name": "first"}, "expected_version": 4},
+                {"case_id": 6, "patch": {"name": "second"}, "expected_version": 3},
+            ]
+        )
+    error = exc_info.value
+    assert error.operation == "case_update_batch"
+    assert error.data["completed_case_ids"] == [5]
+    assert error.data["failed_case_ids"] == [6]
+    assert len(error.data["results"]) == 2
+    assert error.data["results"][0]["verification_status"] == "verified"
+
+
+def test_case_update_tool_requires_version_and_dispatches_batch():
+    server = server_module.build_server(FakeService)
+    tools = asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools
+    by_name = {tool.name: tool for tool in tools}
+    assert by_name["testy_case_update"].input_schema["required"] == ["case_id", "patch", "expected_version"]
+    assert by_name["testy_case_update_batch"].input_schema["required"] == ["updates"]
+    invalid = invoke(server, "testy_case_update", {"case_id": 7, "patch": {"name": "x"}})
+    assert invalid.is_error is True
+    assert invalid.structured_content["code"] == "validation_error"
+    preview = invoke(
+        server,
+        "testy_case_update",
+        {"case_id": 7, "patch": {}, "expected_version": 3, "dry_run": True},
+    )
+    assert preview.structured_content["data"]["verification_status"] == "dry_run"
+
+
+def test_public_client_maps_case_update_and_batch_arguments(monkeypatch):
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"verification_status": "verified"}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+    client.case_update(5, {"name": "x"}, expected_version=3, dry_run=True)
+    client.case_update_batch([{"case_id": 5, "patch": {"name": "x"}, "expected_version": 3}])
+    assert captured == [
+        (
+            "testy_case_update",
+            {"case_id": 5, "patch": {"name": "x"}, "expected_version": 3, "dry_run": True},
+        ),
+        (
+            "testy_case_update_batch",
+            {"updates": [{"case_id": 5, "patch": {"name": "x"}, "expected_version": 3}], "dry_run": False},
+        ),
+    ]
+
+
+def test_case_update_batch_stops_on_verification_mismatch():
+    service = object.__new__(service_module.TestyService)
+    calls = []
+
+    def update(case_id, patch, *, expected_version, dry_run=False):
+        calls.append(case_id)
+        return {"id": case_id, "changed_fields": [], "diff": {}, "verification_status": "mismatch"}
+
+    service.case_update = update
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.case_update_batch(
+            [
+                {"case_id": 5, "patch": {}, "expected_version": 3},
+                {"case_id": 6, "patch": {}, "expected_version": 3},
+            ]
+        )
+    assert calls == [5]
+    assert exc_info.value.code == "verification_failed"
+    assert exc_info.value.data["failed_case_ids"] == [5]
+
+
+def test_testy_error_str_includes_code_operation_and_upstream_detail():
+    error = transport_module.TestyError(
+        "validation_error",
+        "Case not found",
+        operation="case_list",
+        data={"upstream_detail": "Version conflict on upstream"},
+    )
+    assert str(error) == "[validation_error/case_list] Case not found: Version conflict on upstream"
+
+
+def test_testy_error_str_without_operation_has_no_none_segment():
+    error = transport_module.TestyError("not_found", "No such resource")
+    assert str(error) == "[not_found] No such resource"
+
+
+class _LabelListClient:
+    config = type("Config", (), {"project_id": 13})()
+
+    def __init__(self, labels):
+        self.labels = labels
+        self.calls = []
+
+    def paginate(self, _path, *, params, page, page_size, operation):
+        self.calls.append({"params": dict(params), "operation": operation})
+        if operation == "label_list":
+            return {"results": self.labels, "next_page": None}
+        search = params.get("search", "")
+        if "ё" in search or "Ё" in search:
+            return {"results": [], "next_page": None}
+        return {"results": [{"id": 5189, "name": "case"}], "next_page": None}
+
+
+def test_case_list_resolves_label_names_to_ids():
+    client = _LabelListClient([{"id": 83, "name": "status:new"}, {"id": 91, "name": "smoke"}])
+    service = service_module.TestyService(client)
+
+    service.case_list(project_id=13, labels="status:new")
+    case_call = next(call for call in client.calls if call["operation"] == "case_list")
+    assert case_call["params"]["labels"] == "83"
+
+    client.calls.clear()
+    service.case_list(project_id=13, labels="83, status:new")
+    case_call = next(call for call in client.calls if call["operation"] == "case_list")
+    assert case_call["params"]["labels"] == "83,83"
+
+
+def test_case_list_rejects_unknown_label_name():
+    client = _LabelListClient([{"id": 83, "name": "status:new"}])
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError, match="Labels not found: nonexistent-label") as exc_info:
+        service.case_list(project_id=13, labels="nonexistent-label")
+    assert exc_info.value.code == "not_found"
+    assert exc_info.value.operation == "case_list"
+
+
+def test_case_list_retries_search_with_yo_replacement():
+    yo_search = "одноимённ"
+    client = _LabelListClient([])
+    service = service_module.TestyService(client)
+
+    result = service.case_list(project_id=13, search=yo_search)
+    case_calls = [call for call in client.calls if call["operation"] == "case_list"]
+    assert len(case_calls) == 2
+    assert case_calls[0]["params"]["search"] == yo_search
+    assert case_calls[1]["params"]["search"] == yo_search.replace("ё", "е")
+    assert result["search_effective"] == yo_search.replace("ё", "е")
+
+
+def test_case_list_search_without_yo_runs_once():
+    client = _LabelListClient([])
+    service = service_module.TestyService(client)
+
+    service.case_list(project_id=13, search="plain")
+    assert len([call for call in client.calls if call["operation"] == "case_list"]) == 1
+
+
+def test_case_list_search_with_yo_on_second_page_runs_once():
+    yo_search = "одноимённ"
+    client = _LabelListClient([])
+    service = service_module.TestyService(client)
+
+    service.case_list(project_id=13, search=yo_search, page=2)
+    assert len([call for call in client.calls if call["operation"] == "case_list"]) == 1
+    assert client.calls[0]["params"]["search"] == yo_search
+
+
+def test_public_client_review_bundle_omits_plan_id_without_case(monkeypatch):
+    captured = {}
+
+    def fake_call_tool(_self, name, arguments):
+        captured.update(name=name, arguments=arguments)
+        return {}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.review_bundle(plan_test_id=22808, plan_id=3)
+    assert captured == {"name": "testy_review_bundle", "arguments": {"plan_test_id": 22808}}
+
+    client.review_bundle(case_id=5189, plan_id=13)
+    assert captured == {"name": "testy_review_bundle", "arguments": {"case_id": 5189, "plan_id": 13}}
+
+
+def test_test_update_returns_compact_before_and_after():
+    class CompactClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.patched = False
+
+        def request(self, _method, _url, *, json=None, operation=""):
+            if _method == "GET":
+                del json, operation
+                return self._record()
+            self.patched = True
+            return {"ok": True}
+
+        def _record(self):
+            return {
+                "id": 7,
+                "case": 5189,
+                "name": "T1",
+                "assignee": None if not self.patched else 12,
+                "assignee_username": "gregory" if not self.patched else "other",
+                "updated_at": "2026-01-01" if not self.patched else "2026-01-02",
+                "plan": 3,
+                "status": "in_progress" if not self.patched else "passed",
+            }
+
+        def paginate(self, _path, *, params, page, page_size, operation):
+            del params, page, page_size, operation
+            return {"results": [self._record()], "next_page": None}
+
+        def close(self):
+            pass
+
+    client = CompactClient()
+    service = service_module.TestyService(client)
+    result = service.test_update(7, {"assignee": 12})
+
+    compact_keys = {"id", "case", "name", "assignee", "assignee_username", "updated_at"}
+    assert set(result["before"]) == compact_keys
+    assert set(result["after"]) == compact_keys
+    assert result["before"]["assignee_username"] == "gregory"
+    assert result["after"]["assignee"] == 12
+    assert result["verification_status"] == "verified"
+    assert result["changed_fields"] == ["assignee"]
