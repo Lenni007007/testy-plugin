@@ -958,7 +958,7 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
 
     return Server(
         "testy-mcp",
-        version="0.2.0",
+        version="0.2.1",
         instructions=INSTRUCTIONS,
         lifespan=lifespan,
         on_list_tools=list_tools,

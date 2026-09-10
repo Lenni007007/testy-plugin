@@ -1428,7 +1428,7 @@ def test_case_update_step_id_set_allows_append_rejects_removal_and_duplicates():
     client = StepClient()
     service = service_module.TestyService(client)
 
-    with pytest.raises(service_module.TestyError, match="preserve every existing step id"):
+    with pytest.raises(service_module.TestyError, match="unknown ids: 3"):
         service.case_update(5, {"steps": [{"id": 3, "name": "new"}]}, expected_version=3)
     with pytest.raises(service_module.TestyError, match="preserve every existing step id"):
         service.case_update(5, {"steps": [{"id": 1, "name": "one"}]}, expected_version=3)
@@ -1454,6 +1454,51 @@ def test_case_update_step_id_set_allows_append_rejects_removal_and_duplicates():
         )
 
     assert [call[2] for call in client.calls] == ["case_get"] * 6
+
+
+def test_case_update_unknown_step_id_returns_validation_error_before_put():
+    class StepClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            self.calls.append(operation)
+            if operation == "case_get":
+                return {
+                    "id": 5,
+                    "name": "case",
+                    "project": 13,
+                    "version": 3,
+                    "steps": [
+                        {"id": 1, "name": "one", "scenario": "s1", "sort_order": 1},
+                        {"id": 2, "name": "two", "scenario": "s2", "sort_order": 2},
+                    ],
+                }
+            raise AssertionError("PUT must not be reached")
+
+        def close(self):
+            pass
+
+    client = StepClient()
+    service = service_module.TestyService(client)
+    server = server_module.build_server(lambda: service)
+
+    result = invoke(
+        server,
+        "testy_case_update",
+        {
+            "case_id": 5,
+            "patch": {"steps": [{"id": 1}, {"id": 2}, {"id": 3}]},
+            "expected_version": 3,
+        },
+    )
+
+    assert result.is_error is True
+    assert result.structured_content["code"] == "validation_error"
+    assert "unknown ids: 3" in result.structured_content["message"]
+    assert client.calls == ["case_get"]
 
 
 def test_case_update_rejects_malformed_current_steps_with_upstream_error():
@@ -1796,6 +1841,30 @@ def test_same_field_steps_mixed_matching_rejects_drift():
     assert compare("steps", expected, [updated, dict(added, id=12345)]) is True
 
 
+def test_same_field_steps_rejects_duplicate_assigned_ids_in_append_responses():
+    compare = service_module.TestyService._same_field
+    updated = {"id": 1, "name": "one", "scenario": "s1", "sort_order": 1}
+    first = {"name": "first", "scenario": "s1", "expected": "e1", "sort_order": 2}
+    second = {"name": "second", "scenario": "s2", "expected": "e2", "sort_order": 3}
+
+    assert (
+        compare(
+            "steps",
+            [updated, {"id": None, **first}, {"id": None, **second}],
+            [updated, {"id": 9, **first}, {"id": 9, **second}],
+        )
+        is False
+    )
+    assert (
+        compare(
+            "steps",
+            [{"id": None, **first}, {"id": None, **second}],
+            [{"id": 9, **first}, {"id": 9, **second}],
+        )
+        is False
+    )
+
+
 def test_case_update_requires_version_and_dry_run_returns_compact_diff():
     class PreviewClient:
         config = type("Config", (), {"project_id": 13})()
@@ -1838,6 +1907,49 @@ def test_case_update_requires_version_and_dry_run_returns_compact_diff():
     assert result["version"] == 3
     assert result["diff"]["steps"]["items"]["1"]["attachments_preserved"] is True
     assert result["diff"]["steps"]["items"]["2"]["attachments"]["after"] == []
+
+
+def test_case_update_dry_run_shows_appended_step_content():
+    class PreviewClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "case_update":
+                raise AssertionError("dry_run must not issue PUT")
+            return {
+                "id": 5,
+                "project": 13,
+                "version": 3,
+                "name": "case",
+                "steps": [
+                    {"id": 1, "name": "one", "scenario": "s1", "sort_order": 1, "attachments": [8]},
+                    {"id": 2, "name": "two", "scenario": "s2", "sort_order": 2, "attachments": [9]},
+                ],
+            }
+
+        def close(self):
+            pass
+
+    service = service_module.TestyService(PreviewClient())
+    result = service.case_update(
+        5,
+        {
+            "steps": [
+                {"id": 1},
+                {"id": 2},
+                {"id": None, "name": "three", "scenario": "s3", "sort_order": 3},
+            ]
+        },
+        expected_version=3,
+        dry_run=True,
+    )
+
+    added = result["diff"]["steps"]["items"]["new-1"]
+    assert added["name"]["after"] == "three"
+    assert added["scenario"]["after"] == "s3"
+    assert added["expected"]["after"] == ""
+    assert added["sort_order"]["after"] == 3
+    assert added["attachments"]["after"] == []
 
 
 def test_case_update_batch_stops_after_first_failure_and_preserves_result_details():

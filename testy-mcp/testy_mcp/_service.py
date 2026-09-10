@@ -155,17 +155,14 @@ class TestyService:
 
         before_steps = [step for step in before or [] if isinstance(step, dict)]
         after_steps = [step for step in after or [] if isinstance(step, dict)]
+        step_fields = ("name", "scenario", "expected", "sort_order", "attachments")
         before_by_id = {step.get("id"): step for step in before_steps if step.get("id") is not None}
         after_by_id = {step.get("id"): step for step in after_steps if step.get("id") is not None}
         items: dict[str, Any] = {}
         for step_id in dict.fromkeys([*before_by_id, *after_by_id]):
             previous = before_by_id.get(step_id, {})
             current = after_by_id.get(step_id, {})
-            changed_fields = [
-                field
-                for field in ("name", "scenario", "expected", "sort_order", "attachments")
-                if previous.get(field) != current.get(field)
-            ]
+            changed_fields = [field for field in step_fields if previous.get(field) != current.get(field)]
             if not changed_fields:
                 continue
             item: dict[str, Any] = {"changed_fields": changed_fields}
@@ -177,6 +174,21 @@ class TestyService:
             if "attachments" not in changed_fields:
                 item["attachments_preserved"] = True
             items[str(step_id)] = item
+        addition_index = 0
+        for step in after_steps:
+            if step.get("id") is not None:
+                continue
+            addition_index += 1
+            item = {"changed_fields": list(step_fields)}
+            for field in step_fields:
+                if field == "attachments":
+                    value = _reference_ids(step.get(field))
+                elif field in {"scenario", "expected"}:
+                    value = step.get(field, "")
+                else:
+                    value = step.get(field)
+                item[field] = {"before": None, "after": value}
+            items[f"new-{addition_index}"] = item
         order_before = [step.get("id") for step in before_steps]
         order_after = [step.get("id") for step in after_steps]
         result: dict[str, Any] = {"items": items}
@@ -258,6 +270,12 @@ class TestyService:
             if len(expected_steps) != len(actual_steps):
                 return False
             expected_ids = [step.get("id") for step in expected_steps]
+            actual_assigned_ids = [step.get("id") for step in actual_steps if step.get("id") is not None]
+            try:
+                if len(actual_assigned_ids) != len(set(actual_assigned_ids)):
+                    return False
+            except TypeError:
+                return False
             if all(step_id is not None for step_id in expected_ids):
                 actual_by_id = {step.get("id"): step for step in actual_steps}
                 if len(actual_by_id) != len(actual_steps) or any(
@@ -700,12 +718,20 @@ class TestyService:
                 "Case steps must be a list of objects with existing ids",
                 operation="case_update",
             )
+        unknown = set(updated_ids) - set(current_by_id)
+        if unknown:
+            raise TestyError(
+                "validation_error",
+                "Case step updates must reference existing step ids; "
+                f"unknown ids: {', '.join(map(str, sorted(unknown, key=str)))}",
+                operation="case_update",
+            )
         missing = set(current_by_id) - set(updated_ids)
         if missing:
             raise TestyError(
                 "validation_error",
                 "Case step updates must preserve every existing step id; "
-                f"removing steps is not supported, missing ids: {sorted(missing)}",
+                f"removing steps is not supported, missing ids: {sorted(missing, key=str)}",
                 operation="case_update",
             )
         merged: list[dict[str, Any]] = []
