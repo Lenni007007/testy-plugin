@@ -126,6 +126,27 @@ def test_case_archive_uses_archive_endpoint_and_verifies_state():
     assert client.calls[1] == ("POST", "/api/v2/cases/5050/archive/", None, "case_archive")
 
 
+def test_case_restore_version_verifies_archive_state():
+    class RestoreVersionClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "case_get":
+                if params:
+                    return {"id": 5, "version": 2, "name": "case", "is_archive": True}
+                return {"id": 5, "version": 3, "name": "case", "is_archive": False}
+            return None
+
+        def close(self):
+            pass
+
+    service = service_module.TestyService(RestoreVersionClient())
+
+    result = service.case_restore_version(5, 2, expected_version=3, confirmation="5")
+
+    assert result["verification_status"] == "mismatch"
+
+
 def invoke(server, name, arguments):
     handler = server.get_request_handler("tools/call")
     return asyncio.run(handler.handler(None, types.CallToolRequestParams(name=name, arguments=arguments)))
@@ -510,8 +531,19 @@ def test_plan_cases_add_on_parent_uses_direct_membership_only():
 
     client = AddClient()
     service = service_module.TestyService(client)
+    with pytest.raises(TypeError):
+        service.plan_cases_add(5, [61], confirmation="5")
 
-    result = service.plan_cases_add(5, [61], expected_case_ids=[51])
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.plan_cases_add(5, [61], expected_case_ids=[], confirmation="5")
+    assert exc_info.value.code == "conflict"
+    assert not any(call[0] == "PATCH" for call in client.calls)
+
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.plan_cases_add(5, [61], expected_case_ids=[51], confirmation="999")
+    assert exc_info.value.code == "validation_error"
+
+    result = service.plan_cases_add(5, [61], expected_case_ids=[51], confirmation="5")
     assert result["verification_status"] == "verified"
     assert result["before_case_ids"] == [51]
     assert result["after_case_ids"] == [51, 61]
@@ -778,6 +810,12 @@ def test_tool_catalog_has_no_raw_request_and_has_safety_annotations():
     assert by_name["testy_case_delete"].annotations.destructive_hint is True
     assert by_name["testy_case_get"].input_schema["additionalProperties"] is False
     assert by_name["testy_automation_coverage"].input_schema["required"] == ["functional_coverage"]
+    assert by_name["testy_plan_cases_add"].input_schema["required"] == [
+        "plan_id",
+        "case_ids",
+        "expected_case_ids",
+        "confirmation",
+    ]
 
 
 def test_public_client_maps_case_delete_arguments(monkeypatch):
@@ -811,6 +849,25 @@ def test_public_client_maps_plan_delete_arguments(monkeypatch):
     assert captured == {
         "name": "testy_plan_delete",
         "arguments": {"plan_id": 411, "expected_case_ids": [], "confirmation": "411"},
+    }
+
+
+def test_public_client_maps_plan_cases_add_arguments(monkeypatch):
+    captured = {}
+
+    def fake_call_tool(_self, name, arguments):
+        captured.update(name=name, arguments=arguments)
+        return {"verification_status": "verified"}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    assert client.plan_cases_add(411, [7], expected_case_ids=[5], confirmation="411") == {
+        "verification_status": "verified"
+    }
+    assert captured == {
+        "name": "testy_plan_cases_add",
+        "arguments": {"plan_id": 411, "case_ids": [7], "expected_case_ids": [5], "confirmation": "411"},
     }
 
 
@@ -963,11 +1020,34 @@ def test_public_client_maps_tester_flow_operations(monkeypatch):
     ]
 
 
-def test_write_is_allowed_by_default_and_read_returns_structured_data():
+def test_writes_and_reads_return_structured_data():
     server = server_module.build_server(FakeService)
+    preview = invoke(
+        server,
+        "testy_case_update",
+        {"case_id": 7, "patch": {}, "expected_version": 3, "dry_run": True},
+    )
+    assert preview.is_error is False
+    assert preview.structured_content["data"]["verification_status"] == "dry_run"
+    batch_preview = invoke(
+        server,
+        "testy_case_update_batch",
+        {"updates": [{"case_id": 7, "patch": {}, "expected_version": 3}], "dry_run": True},
+    )
+    assert batch_preview.is_error is False
+    assert batch_preview.structured_content["data"]["verification_status"] == "dry_run"
+
     write = invoke(server, "testy_case_create", {"payload": {"name": "new"}})
     assert write.is_error is False
     assert write.structured_content["data"]["id"] == 1
+
+    restore = invoke(
+        server,
+        "testy_case_version_restore",
+        {"case_id": 7, "version": 2, "expected_version": 3, "confirmation": "7"},
+    )
+    assert restore.is_error is False
+
     read = invoke(server, "testy_case_get", {"case_id": 7})
     assert read.is_error is False
     assert read.structured_content["ok"] is True
@@ -1999,6 +2079,9 @@ def test_case_update_tool_requires_version_and_dispatches_batch():
     tools = asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools
     by_name = {tool.name: tool for tool in tools}
     assert by_name["testy_case_update"].input_schema["required"] == ["case_id", "patch", "expected_version"]
+    description = by_name["testy_case_update"].description
+    assert "steps entries without id append new steps" in description
+    assert "existing ids must stay" in description
     assert by_name["testy_case_update_batch"].input_schema["required"] == ["updates"]
     invalid = invoke(server, "testy_case_update", {"case_id": 7, "patch": {"name": "x"}})
     assert invalid.is_error is True
@@ -2025,7 +2108,12 @@ def test_public_client_maps_case_update_and_batch_arguments(monkeypatch):
     assert captured == [
         (
             "testy_case_update",
-            {"case_id": 5, "patch": {"name": "x"}, "expected_version": 3, "dry_run": True},
+            {
+                "case_id": 5,
+                "patch": {"name": "x"},
+                "expected_version": 3,
+                "dry_run": True,
+            },
         ),
         (
             "testy_case_update_batch",

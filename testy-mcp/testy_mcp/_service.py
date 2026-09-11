@@ -1240,7 +1240,7 @@ class TestyService:
         case_ids: list[int],
         *,
         mode: str,
-        expected_case_ids: list[int] | None = None,
+        expected_case_ids: list[int],
         confirmation: str | None = None,
     ) -> dict[str, Any]:
         """Изменяет состав плана в выбранном безопасном режиме"""
@@ -1250,8 +1250,8 @@ class TestyService:
         current = self._plan_direct_case_ids(plan_id, project_id)
         requested = {int(item) for item in case_ids}
         if mode == "add":
-            if expected_case_ids is not None:
-                self._assert_expected_cases(current, expected_case_ids, plan_id)
+            self._confirm(plan_id, confirmation or "")
+            self._assert_expected_cases(current, expected_case_ids, plan_id)
             target = current | requested
         elif mode == "remove":
             self._confirm(plan_id, confirmation or "")
@@ -1276,10 +1276,10 @@ class TestyService:
         }
 
     @staticmethod
-    def _assert_expected_cases(current: set[int], expected_case_ids: list[int] | None, plan_id: int) -> None:
+    def _assert_expected_cases(current: set[int], expected_case_ids: list[int], plan_id: int) -> None:
         """Проверяет прочитанный состав плана перед разрушающим изменением"""
 
-        if expected_case_ids is None or current != {int(case_id) for case_id in expected_case_ids}:
+        if current != {int(case_id) for case_id in expected_case_ids}:
             raise TestyError(
                 "conflict",
                 "Plan membership changed after it was read",
@@ -1288,11 +1288,22 @@ class TestyService:
             )
 
     def plan_cases_add(
-        self, plan_id: int, case_ids: list[int], *, expected_case_ids: list[int] | None = None
+        self,
+        plan_id: int,
+        case_ids: list[int],
+        *,
+        expected_case_ids: list[int],
+        confirmation: str,
     ) -> dict[str, Any]:
         """Добавляет кейсы в план с сохранением текущего состава"""
 
-        return self._plan_cases_change(plan_id, case_ids, mode="add", expected_case_ids=expected_case_ids)
+        return self._plan_cases_change(
+            plan_id,
+            case_ids,
+            mode="add",
+            expected_case_ids=expected_case_ids,
+            confirmation=confirmation,
+        )
 
     def plan_cases_remove(
         self, plan_id: int, case_ids: list[int], *, expected_case_ids: list[int], confirmation: str

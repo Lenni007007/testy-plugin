@@ -341,12 +341,24 @@ class TestyMcpClient:
                 return list(dict.fromkeys(case_ids))
             page += 1
 
-    def plan_cases_add(self, plan_id: int, case_ids: list[int], *, expected_case_ids: list[int]) -> dict[str, Any]:
+    def plan_cases_add(
+        self,
+        plan_id: int,
+        case_ids: list[int],
+        *,
+        expected_case_ids: list[int],
+        confirmation: str,
+    ) -> dict[str, Any]:
         """Добавляет кейсы при совпадении ранее прочитанного состава плана"""
 
         return self.call_tool(
             "testy_plan_cases_add",
-            {"plan_id": plan_id, "case_ids": case_ids, "expected_case_ids": expected_case_ids},
+            {
+                "plan_id": plan_id,
+                "case_ids": case_ids,
+                "expected_case_ids": expected_case_ids,
+                "confirmation": confirmation,
+            },
         )
 
     def plan_delete(self, plan_id: int, *, expected_case_ids: list[int], confirmation: str) -> dict[str, Any]:

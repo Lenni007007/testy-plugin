@@ -28,9 +28,9 @@ INSTRUCTIONS = (
     "do not download attachment binaries; never expose credentials. Use "
     "pagination for large plans. "
     "Archive, version restore, and label removal require an expected "
-    "version and confirmation equal to the resource ID. Plan deletion, removal, and replacement "
-    "require the complete expected case ID list and plan ID confirmation. Unsupported Testy "
-    "operations are rejected rather than guessed."
+    "version and confirmation equal to the resource ID. Plan membership writes require the complete "
+    "expected case ID list and confirmation equal to the plan ID. Unsupported Testy operations are "
+    "rejected rather than guessed."
 )
 
 
@@ -320,14 +320,15 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_cases_add",
-            "Add cases after checking the caller's expected plan membership.",
+            "Add cases after checking the caller's expected plan membership; confirmation must equal plan_id.",
             _schema(
                 {
                     "plan_id": ID,
                     "case_ids": {"type": "array", "items": ID, "minItems": 1},
                     "expected_case_ids": {"type": "array", "items": ID},
+                    "confirmation": {"type": "string"},
                 },
-                ["plan_id", "case_ids", "expected_case_ids"],
+                ["plan_id", "case_ids", "expected_case_ids", "confirmation"],
             ),
             idempotent=True,
         ),
@@ -837,7 +838,10 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
                 "testy_case_restore": lambda: service.case_restore(**arguments),
                 "testy_plan_create": lambda: service.plan_create(arguments["payload"]),
                 "testy_plan_cases_add": lambda: service.plan_cases_add(
-                    arguments["plan_id"], arguments["case_ids"], expected_case_ids=arguments["expected_case_ids"]
+                    arguments["plan_id"],
+                    arguments["case_ids"],
+                    expected_case_ids=arguments["expected_case_ids"],
+                    confirmation=arguments["confirmation"],
                 ),
                 "testy_plan_cases_remove": lambda: service.plan_cases_remove(**arguments),
                 "testy_plan_cases_replace": lambda: service.plan_cases_replace(**arguments),
@@ -958,7 +962,7 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
 
     return Server(
         "testy-mcp",
-        version="0.2.1",
+        version="0.2.8",
         instructions=INSTRUCTIONS,
         lifespan=lifespan,
         on_list_tools=list_tools,
