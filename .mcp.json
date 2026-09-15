@@ -3,8 +3,7 @@
     "testy": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["--from", "${OMP_PLUGIN_ROOT}/testy-mcp", "testy-mcp-server"],
-      "env": { "TESTY_ENV_FILE": "" }
+      "args": ["--from", "${OMP_PLUGIN_ROOT}/testy-mcp", "testy-mcp-server"]
     }
   }
 }
