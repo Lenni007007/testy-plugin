@@ -7,6 +7,7 @@ import asyncio
 import json
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from importlib.metadata import PackageNotFoundError, version as package_version
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -765,6 +766,15 @@ def _error(exc: TestyError) -> types.CallToolResult:
     )
 
 
+def _server_version() -> str:
+    """Возвращает версию пакета, чтобы handshake не расходился с метаданными"""
+
+    try:
+        return package_version("testy-mcp")
+    except PackageNotFoundError:
+        return "0.0.0"
+
+
 def build_server(service_factory: Callable[[], TestyService] = TestyService) -> Server:
     """Создаёт MCP-сервер с внедряемой фабрикой сервиса"""
 
@@ -962,7 +972,7 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
 
     return Server(
         "testy-mcp",
-        version="0.2.8",
+        version=_server_version(),
         instructions=INSTRUCTIONS,
         lifespan=lifespan,
         on_list_tools=list_tools,

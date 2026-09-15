@@ -1,6 +1,6 @@
 {
   "name": "testy",
-  "version": "0.2.8",
-  "description": "Testy manual-case review skills + Testy MCP server",
+  "version": "0.2.9",
+  "description": "Testy MCP server + autonomous QA skills",
   "author": { "name": "Gregory Shayahmetov" }
 }

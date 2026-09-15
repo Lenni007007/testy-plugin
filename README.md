@@ -6,18 +6,11 @@
 
 ## Состав
 
-### Скиллы: ручные кейсы и Testy
+### Скиллы
 
 | Скилл | Назначение |
 |---|---|
-| `testy-manual-review` | Ревью ручных кейсов в тест-плане Тейсти: полнота, дизайн-техники, дубли, аналоги; интерактивная выдача правок |
-| `testy-mock-info` | Отчёт, какие сущности и значения метрик подменены мок-флоу для одного UI-теста |
 | `testy-create-bug` | Создание/правка баг-тасок в TFS/Azure DevOps с каноническими русскими заголовками и area-роутингом |
-
-### Скиллы: общие знания
-
-| Скилл | Назначение |
-|---|---|
 | `playwright-best-practices` | Гайд по написанию, отладке и сопровождению Playwright-тестов на TypeScript |
 | `pytest-patterns` | Паттерны pytest: фикстуры, параметризация, моки, организация тестов |
 | `verification-gates` | Дисциплина «сначала доказательство, потом заявление о готовности» |
@@ -60,16 +53,18 @@
 - `/mcp` показывает сервер `testy`.
 - MCP-сервер в `/mcp` имеет статус ошибки, пока не заданы креды Тейсти —
   это норма; после шага 4 сервер поднимается автоматически.
-- В автодополнении доступны `$testy-manual-review`, `$testy-mock-info`,
-  `$testy-create-bug`.
+- В автодополнении доступны `$testy-create-bug`, `$playwright-best-practices`,
+  `$pytest-patterns`, `$verification-gates`.
 - Вызов инструмента `testy_capabilities` отвечает без ошибок.
 
 ## Ограничения
 
-Репо-зависимые скиллы автоматизации (`create-test`, `test-edit`,
-`create-mock`, `create-soft-assert`, `run-test-headed`) живут в
-`.codex/skills` репозитория `sm-blogratings-uiautotests` и плагином не
-дистрибутируются: они ссылаются на его page objects, conftest и документацию.
+Репо-зависимые скиллы живут в `.codex/skills` репозитория
+`sm-blogratings-uiautotests` и плагином не дистрибутируются: они ссылаются
+на его page objects, мок-профили, conftest и документацию. Это
+автоматизация (`create-test`, `test-edit`, `create-mock`,
+`create-soft-assert`, `run-test-headed`) и работа с кейсами внутри репо
+(`mock-info`, `review-testy-manual-cases`, `search-testy-cases`).
 
 ## Обновление
 
