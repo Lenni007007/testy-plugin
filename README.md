@@ -10,6 +10,7 @@
 
 | Скилл | Назначение |
 |---|---|
+| `testy-manual-review` | Ревью ручных кейсов в тест-плане Тейсти: полнота, дизайн-техники, дубли, аналоги; интерактивный список правок. Стандарт ревью — в `references/review_standard.md`, калибровка проекта — в `references/project_calibration.md` |
 | `testy-create-bug` | Создание/правка баг-тасок в TFS/Azure DevOps с каноническими русскими заголовками и area-роутингом |
 | `playwright-best-practices` | Гайд по написанию, отладке и сопровождению Playwright-тестов на TypeScript |
 | `pytest-patterns` | Паттерны pytest: фикстуры, параметризация, моки, организация тестов |
@@ -57,8 +58,8 @@
   имя инструмента.
 - MCP-сервер в `/mcp` имеет статус ошибки, пока не заданы креды Тейсти —
   это норма; после шага 4 сервер поднимается автоматически.
-- В автодополнении доступны `$testy-create-bug`, `$playwright-best-practices`,
-  `$pytest-patterns`, `$verification-gates`.
+- В автодополнении доступны `$testy-manual-review`, `$testy-create-bug`,
+  `$playwright-best-practices`, `$pytest-patterns`, `$verification-gates`.
 - Вызов инструмента `testy_capabilities` отвечает без ошибок.
 
 ## Ограничения
@@ -68,7 +69,7 @@
 на его page objects, мок-профили, conftest и документацию. Это
 автоматизация (`create-test`, `test-edit`, `create-mock`,
 `create-soft-assert`, `run-test-headed`) и работа с кейсами внутри репо
-(`mock-info`, `review-testy-manual-cases`, `search-testy-cases`).
+(`mock-info`, `search-testy-cases`).
 
 ## Обновление
 
