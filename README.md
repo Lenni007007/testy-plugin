@@ -59,6 +59,26 @@ runtime этого релиза — OMP; запуск MCP под Claude Code з�
    используется uvx-вариант.
 4. Заполнить настройки Testy — см. раздел «Настройки».
 
+### Команды для установки и обновления
+
+Эквивалентные команды CLI OMP для локального клона:
+
+```bash
+omp plugin marketplace add /путь/к/клону/testy-plugin
+omp plugin install testy@mlg-qa
+omp plugin install --force testy@mlg-qa
+omp plugin upgrade testy@mlg-qa
+omp plugin uninstall testy@mlg-qa
+```
+
+Пакет требует Python `>=3.12`. Проверка package tests и release metadata:
+
+```bash
+cd testy-mcp
+uv run --extra dev pytest tests -q
+# Машинная проверка версий — команда из раздела «Разработка и релиз».
+```
+
 ## Проверка
 
 - `/mcp` показывает сервер `testy:api` (плагин `testy`, ключ сервера `api` в
@@ -97,23 +117,23 @@ runtime этого релиза — OMP; запуск MCP под Claude Code з�
 Выпуск версии:
 
 1. Версии плагина и Python-пакета независимы. Для этого релиза plugin
-   distribution version — `0.2.19` в `.claude-plugin/plugin.json` и в entry
-   `plugins[0].version` каталога; package version — `0.2.14` в
+   distribution version — `0.2.20` в `.claude-plugin/plugin.json` и в entry
+   `plugins[0].version` каталога; package version — `0.2.15` в
    `testy-mcp/pyproject.toml`.
 2. Правки только в каталоге плагина, документации или скиллах повышают только
    plugin version. Любая правка в `testy-mcp/` повышает package version и plugin
    version.
 3. Версия плагина задаёт identity установки и кэш OMP:
    `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
-   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.14`, а
-   identity установки и каталога — `0.2.19`.
+   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.15`, а
+   identity установки и каталога — `0.2.20`.
 4. Создать annotated tag `v<plugin version>` на коммите релиза. Не менять уже
-   опубликованные теги `v0.2.16`, `v0.2.17`, `v0.2.18`.
+   опубликованные теги `v0.2.16`, `v0.2.17`, `v0.2.18` и `v0.2.19`.
 5. Перед публикацией выполнить машинную проверку метаданных и package identity:
 
    ```bash
    cd testy-mcp
-   uv run --extra dev python -c 'import importlib.metadata as m, json; from pathlib import Path; root=Path(".."); plugin=json.loads((root/".claude-plugin/plugin.json").read_text()); catalog=json.loads((root/".claude-plugin/marketplace.json").read_text()); assert plugin["version"] == catalog["plugins"][0]["version"] == "0.2.19"; assert m.version("testy-mcp") == "0.2.14"; print("release metadata: ok")'
+   uv run --extra dev python -c 'import importlib.metadata as m, json; from pathlib import Path; root=Path(".."); plugin=json.loads((root/".claude-plugin/plugin.json").read_text()); catalog=json.loads((root/".claude-plugin/marketplace.json").read_text()); assert plugin["version"] == catalog["plugins"][0]["version"] == "0.2.20"; assert m.version("testy-mcp") == "0.2.15"; print("release metadata: ok")'
    ```
 
 6. Проверить релиз в чистой сессии OMP: `/marketplace install --force

@@ -22,10 +22,10 @@
 - While this repository has no remote, consumers may use a local clone. Publishing means adding the remote and pushing tags; no layout change is involved.
 
 ## Release
-- Versions are independent: plugin distribution version lives in `.claude-plugin/plugin.json` and the marketplace entry; package version lives in `testy-mcp/pyproject.toml`. This release uses plugin `0.2.19` and package `0.2.14`.
+- Versions are independent: plugin distribution version lives in `.claude-plugin/plugin.json` and the marketplace entry; package version lives in `testy-mcp/pyproject.toml`. This release uses plugin `0.2.20` and package `0.2.15`.
 - Plugin-only, documentation, or skill changes bump only the plugin version. Any change under `testy-mcp/` bumps both the package and plugin versions.
-- The plugin version controls the OMP install/cache identity (`<plugins cache>/mlg-qa___testy___<plugin version>/`); the MCP handshake reports the Python package version. For this release, cache/catalog identity is `0.2.19` and the handshake is `0.2.14`.
-- Create an annotated tag `v<plugin version>` for the release and never retag a published tag (`v0.2.16`, `v0.2.17`, `v0.2.18`). Run the machine-readable release check documented in `README.md`, then verify a fresh OMP session and update consumer submodule pointers to the tagged commit.
+- The plugin version controls the OMP install/cache identity (`<plugins cache>/mlg-qa___testy___<plugin version>/`); the MCP handshake reports the Python package version. For this release, cache/catalog identity is `0.2.20` and the handshake is `0.2.15`.
+- Create an annotated tag `v<plugin version>` for the release and never retag a published tag (`v0.2.16`, `v0.2.17`, `v0.2.18`, `v0.2.19`). Run the machine-readable release check documented in `README.md`, then verify a fresh OMP session and update consumer submodule pointers to the tagged commit.
 ## Skill identity
 - A skill ships as `skills/<name>/SKILL.md`, and the frontmatter `name` equals the directory name and follows the Agent Skills spec: lowercase letters, digits, and hyphens, at most 64 characters, no leading, trailing, or doubled hyphen; `description` stays within 1024 characters.
 - Keep the plugin prefix in the skill name (`testy-manual-review`, `testy-case-search`). Namespacing is the harness's job where it exists (Claude Code renders `plugin:skill`, Gemini CLI `extension:skill`, Codex propagates the plugin namespace), so the prefix is redundant there, but OMP applies no namespace: the name is the only marker visible in the system prompt, `/skill:<name>`, and `skill://<name>`, and it keeps plugin skills from silently shadowing same-named repository skills.

@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "testy",
-      "version": "0.2.19",
+      "version": "0.2.20",
       "description": "Testy MCP server + Testy-specific autonomous skills",
       "category": "testing",
       "source": "./"

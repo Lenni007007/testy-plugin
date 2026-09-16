@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from os import environ, getenv
@@ -55,16 +56,66 @@ def _clear_empty_testy_env() -> None:
             environ.pop(name, None)
 
 
-def _ensure_home_config() -> None:
-    """Создаёт пользовательский файл настроек из шаблона, если его ещё нет"""
+def _secure_home_directory() -> None:
+    """Создаёт каталог настроек и проверяет его закрытые права"""
 
-    if HOME_CONFIG_PATH.exists():
-        return
+    if HOME_CONFIG_PATH.parent.is_symlink():
+        raise TestyError("configuration_error", "Refusing a symlink for the settings directory", operation="settings")
     try:
         HOME_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        HOME_CONFIG_PATH.write_text(SETTINGS_TEMPLATE, encoding="utf-8")
+        HOME_CONFIG_PATH.parent.chmod(0o700)
+        if HOME_CONFIG_PATH.parent.stat().st_mode & 0o777 != 0o700:
+            raise OSError("settings directory mode was not applied")
+    except OSError as error:
+        raise TestyError("configuration_error", "Unable to secure the settings directory", operation="settings") from error
+
+
+def _secure_home_file() -> None:
+    """Проверяет, что существующий файл настроек является обычным закрытым файлом"""
+
+    if HOME_CONFIG_PATH.is_symlink() or not HOME_CONFIG_PATH.is_file():
+        raise TestyError("configuration_error", "Settings path must be a regular file", operation="settings")
+    try:
+        HOME_CONFIG_PATH.chmod(0o600)
+        if HOME_CONFIG_PATH.stat().st_mode & 0o777 != 0o600:
+            raise OSError("settings file mode was not applied")
+    except OSError as error:
+        raise TestyError("configuration_error", "Unable to secure the settings file", operation="settings") from error
+
+
+def _ensure_home_config() -> None:
+    """Создаёт закрытый пользовательский файл настроек из шаблона"""
+
+    config_exists = HOME_CONFIG_PATH.exists() or HOME_CONFIG_PATH.is_symlink()
+    if config_exists:
+        _secure_home_directory()
+        _secure_home_file()
+        return
+
+    try:
+        _secure_home_directory()
+    except (OSError, TestyError):
+        return
+
+    try:
+        descriptor = os.open(HOME_CONFIG_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        _secure_home_directory()
+        _secure_home_file()
+        return
     except OSError:
-        pass
+        return
+
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as settings_file:
+            settings_file.write(SETTINGS_TEMPLATE)
+    except OSError:
+        try:
+            HOME_CONFIG_PATH.unlink()
+        except OSError:
+            pass
+        return
+    _secure_home_file()
 
 
 def load_project_env() -> bool:

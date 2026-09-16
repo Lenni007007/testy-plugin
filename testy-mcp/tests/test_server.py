@@ -187,13 +187,18 @@ def test_transport_creates_home_config_once_and_project_env_wins(monkeypatch, tm
     monkeypatch.chdir(tmp_path)
 
     assert transport_module.load_project_env() is True
-    assert "TESTY_URL=" in home.read_text(encoding="utf-8")
+    assert home.parent.stat().st_mode & 0o777 == 0o700
+    assert home.stat().st_mode & 0o777 == 0o600
+    assert home.read_text(encoding="utf-8") == transport_module.SETTINGS_TEMPLATE
     assert os.environ.get("TESTY_PROJECT_ID") is None
 
+    home.chmod(0o644)
     home.write_text("TESTY_PROJECT_ID=99\nTESTY_PAGE_SIZE=50\n", encoding="utf-8")
     (tmp_path / ".env").write_text("TESTY_PROJECT_ID=13\n", encoding="utf-8")
 
     assert transport_module.load_project_env() is True
+    assert home.parent.stat().st_mode & 0o777 == 0o700
+    assert home.stat().st_mode & 0o777 == 0o600
     assert os.environ["TESTY_PROJECT_ID"] == "13"
     assert os.environ["TESTY_PAGE_SIZE"] == "50"
     assert home.read_text(encoding="utf-8") == "TESTY_PROJECT_ID=99\nTESTY_PAGE_SIZE=50\n"

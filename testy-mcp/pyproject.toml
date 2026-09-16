@@ -4,14 +4,19 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "testy-mcp"
-version = "0.2.14"
+version = "0.2.15"
 description = "Testy MCP server: 67 tools over the Testy (Тейсти) REST API for QA workflows"
 requires-python = ">=3.12"
 dependencies = [
-    "mcp>=2.0.0",
-    "requests>=2.32",
-    "python-dotenv>=1.2",
-    "jsonschema>=4.23",
+    "mcp==2.0.0",
+    "requests==2.32.5",
+    "python-dotenv==1.2.1",
+    "jsonschema==4.26.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8,<9",
 ]
 
 [project.scripts]
@@ -19,3 +24,9 @@ testy-mcp-server = "testy_mcp.server:main_sync"
 
 [tool.setuptools.packages.find]
 include = ["testy_mcp*"]
+
+[tool.setuptools.package-data]
+testy_mcp = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
