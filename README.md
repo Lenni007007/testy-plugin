@@ -5,9 +5,9 @@
 
 Репозиторий `testy-plugin` — самостоятельный продукт: он же маркетплейс
 `mlg-qa`, он же каталог плагина (`.claude-plugin/marketplace.json` в корне).
-Плагин самодостаточен: клон репозитория `sm-blogratings-uiautotests` не нужен,
-а репозиторий автотестов подключает этот репозиторий сабмодулем, чтобы
-использовать пакет `testy_mcp` в своих тестах (см. «Разработка и релиз»).
+Плагин самодостаточен: для установки в OMP не нужен клон consumer-проекта.
+Любой проект может подключить этот репозиторий как сабмодуль или установить
+пакет `testy_mcp` из каталога `testy-mcp` (см. «Разработка и релиз»).
 
 ## Состав
 
@@ -33,7 +33,7 @@
 
 При первом запуске MCP-сервер создаёт пользовательский файл `~/.config/testy/plugin.env` из встроенного шаблона (или `$XDG_CONFIG_HOME/testy/plugin.env`). Пользователь только вписывает значения и держит файл закрытым (`chmod 600`).
 
-Файлы настроек читаются в такой последовательности с указанным приоритетом: `TESTY_ENV_FILE` (если задан, он используется один) → `.env` рабочего каталога → домашний файл → `.env` рядом с пакетом; переменные окружения процесса перекрывают файлы. В домашнем файле обычно задаются `TESTY_URL` и `TESTY_USERNAME`/`TESTY_PASSWORD` или `TESTY_API_TOKEN`, а в проектном `.env` — `TESTY_PROJECT_ID` и `TESTY_REVIEW_CALIBRATION` (например `.codex/docs/references/manual_case_review_calibration.md`). Скиллы получают `settings_file`, `base_url`, `project_id` и `review_calibration` только через инструмент `testy_config`.
+Файлы настроек читаются в такой последовательности с указанным приоритетом: `TESTY_ENV_FILE` (если задан, он используется один) → `.env` рабочего каталога → домашний файл → `.env` рядом с пакетом; переменные окружения процесса перекрывают файлы. В домашнем файле обычно задаются `TESTY_URL` и `TESTY_USERNAME`/`TESTY_PASSWORD` или `TESTY_API_TOKEN`, а проект передаёт `TESTY_PROJECT_ID` и `TESTY_REVIEW_CALIBRATION` через свою конфигурацию. Скиллы получают `settings_file`, `base_url`, `project_id` и `review_calibration` только через инструмент `testy_config`.
 
 ## Установка (OMP)
 
@@ -42,9 +42,10 @@
    появления хостинга — `/marketplace add <url репозитория>` (git URL TFS
    или `owner/repo`, если репозиторий окажется на GitHub). Каталог лежит в
    корне репозитория, поэтому добавлять нужно именно корень.
-   Имя `.claude-plugin` — конвенция экосистемы, зашитая в харнесы (OMP
-   ищет манифест только в `.claude-plugin/` или `.omp-plugin/`; переименовать
-   нельзя). Этот каталог универсален: его читают и OMP, и Claude Code.
+Имя `.claude-plugin` — конвенция каталога OMP (OMP ищет манифест только в
+`.claude-plugin/` или `.omp-plugin/`; переименовывать нельзя). Производственный
+runtime этого релиза — OMP; запуск MCP под Claude Code здесь не заявляется без
+отдельной проверки совместимости.
 2. Установить плагин: `/marketplace install testy@mlg-qa`.
 3. MCP-сервер устанавливается автоматически: при старте сессии OMP
    запускает его через `uvx --from <кеш плагина>/testy-mcp
@@ -77,45 +78,56 @@
 Плагин дистрибутирует только скиллы, специфичные для Тейсти и не
 зависящие от конкретного репозитория. Всё остальное живёт по своим местам:
 
-- репо-зависимые процедуры — `.codex/skills` репозитория
-  `sm-blogratings-uiautotests`: они ссылаются на его page objects,
-  мок-профили, conftest и документацию. Это автоматизация (`create-test`,
-  `test-edit`, `create-mock`, `create-soft-assert`, `run-test-headed`) и
-  работа с кейсами внутри репо (`mock-info`);
-- общие инженерные гайды (`playwright-best-practices`, `pytest-patterns`,
-  `verification-gates`) — тоже `.codex/skills`; копии в плагине были
-  побайтовым дублем и удалены;
-- создание баг-тасок в TFS/Azure DevOps — скилл уровня пользователя
-  `~/.codex/skills/create-bug`, плагином не дистрибутируется.
+- Процедуры, зависящие от конкретного consumer codebase, остаются в его собственном
+  agent tooling и документации. Для кросс-проверки дерева автотестов передавайте
+  скиллу `--codebase <path>`; плагин не предполагает структуру проекта.
+- Общие инженерные гайды также остаются в consumer-проекте и не дистрибутируются
+  этим плагином.
+- Создание баг-тасок в TFS/Azure DevOps выполняется средствами consumer-проекта
+  или пользовательского окружения, плагином не дистрибутируется.
 
 ## Разработка и релиз
 
 Правки плагина делаются в этом репозитории: он же источник скиллов, пакета
-`testy-mcp` и манифестов. Репозиторий автотестов
-`sm-blogratings-uiautotests` подключает его сабмодулем по пути
-`plugins/testy` и ставит пакет как editable-зависимость
-(`-e ./plugins/testy/testy-mcp`), поэтому менять корневую раскладку нельзя:
-корень — это каталог плагина, а `testy-mcp/` лежит в корне.
+`testy-mcp` и манифестов. Consumer-проект может подключить репозиторий сабмодулем
+и поставить пакет как editable-зависимость из каталога `testy-mcp`, поэтому
+менять корневую раскладку нельзя: корень — это каталог плагина, а `testy-mcp/`
+лежит в корне.
 
 Выпуск версии:
 
-1. Бамп `version` в `plugin.json` и `testy-mcp/pyproject.toml`.
-2. Бамп первого обязателен и технически: `uvx` кэширует окружение по пути
-   плагина, а путь содержит версию
-   (`<кеш>/mlg-qa___testy___<version>/testy-mcp`). Без бампа после правки
-   кода пакета сервер может подняться из старой сборки — в handshake будет
-   видна прежняя версия.
-3. Тег `v<version плагина>` на коммит релиза.
-4. Проверить релиз на чистой сессии: `/marketplace install --force testy@mlg-qa`,
-   затем вызов `testy_capabilities` и сверка `tools/list` и версии в
-   handshake с ожидаемыми.
-5. Поднять сабмодуль в репозитории автотестов: перевести `plugins/testy`
-   на коммит тега и закоммитить указатель.
+1. Версии плагина и Python-пакета независимы. Для этого релиза plugin
+   distribution version — `0.2.17` в `.claude-plugin/plugin.json` и в entry
+   `plugins[0].version` каталога; package version — `0.2.14` в
+   `testy-mcp/pyproject.toml`.
+2. Правки только в каталоге плагина, документации или скиллах повышают только
+   plugin version. Любая правка в `testy-mcp/` повышает package version и plugin
+   version.
+3. Версия плагина задаёт identity установки и кэш OMP:
+   `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
+   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.14`, а
+   identity установки и каталога — `0.2.17`.
+4. Создать annotated tag `v<plugin version>` на коммите релиза. Не менять уже
+   опубликованный tag `v0.2.16`.
+5. Перед публикацией выполнить машинную проверку метаданных и package identity:
 
-Пока у репозитория нет remote, сабмодуль в репозитории автотестов ссылается
-на локальный путь; после появления remote достаточно поменять URL в
-`.gitmodules` — раскладка и команды установки не меняются.
+   ```bash
+   cd testy-mcp
+   uv run --extra dev python -c 'import importlib.metadata as m, json; from pathlib import Path; root=Path(".."); plugin=json.loads((root/".claude-plugin/plugin.json").read_text()); catalog=json.loads((root/".claude-plugin/marketplace.json").read_text()); assert plugin["version"] == catalog["plugins"][0]["version"] == "0.2.17"; assert m.version("testy-mcp") == "0.2.14"; print("release metadata: ok")'
+   ```
+
+6. Проверить релиз в чистой сессии OMP: `/marketplace install --force
+   testy@mlg-qa`, затем `testy_capabilities`, `tools/list` и handshake.
+7. Поднять consumer submodule на коммит plugin tag и закоммитить указатель.
+
+Пока у репозитория нет remote, marketplace и consumer submodule можно
+проверять только из локального клона. После появления remote URL в
+`.gitmodules` остаётся product URL, а локальная машина использует отдельный
+override; HTTPS/TFS-путь до этого не считается проверенным.
 
 ## Обновление
 
-1. Бамп `version` в `plugin.json` и `testy-mcp/pyproject.toml` (см. «Разработка и релиз»).
+При обновлении соблюдайте правила независимых версий из раздела «Разработка и
+релиз»: plugin-only/docs/skill changes bump только plugin version, изменения в
+`testy-mcp/` — package и plugin versions. Handshake должен равняться package
+version, а install/cache/catalog identity — plugin version.

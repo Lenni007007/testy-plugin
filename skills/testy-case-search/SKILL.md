@@ -73,9 +73,9 @@ The search runs through the bundled `scripts/search_cases.py` (resolve it agains
    - `--suite-id`, `--suite`, `--limit`, `--format json`, and `--codebase` apply to both modes; `--author` and `--include-mine` are `manual`-only.
 3. The script selects cases by the mode table, excludes archived cases, and cross-checks the automation codebase when present:
    - collect Testy IDs from `@apply_decorator(..., <id>)` bindings under `tests/`;
-   - a match already present in the codebase is not a candidate: report it separately as label lag, because the project's authoring skills own Testy metadata synchronization (in the `sm-blogratings-uiautotests` repository — `create-test` or `test-edit`).
+   - a match already present in the codebase is not a candidate: report it separately as label lag, because the consumer project's authoring workflow owns Testy metadata synchronization.
 4. Render the report exactly as the standard in `references/case_search_standard.md` requires; the standard also defines the gates a result must pass before it is reported.
-5. When the user chooses a case, hand its ID to the project's Testy authoring skill; this skill never starts authoring and never writes to Testy.
+5. When the user chooses a case, hand its ID to the consumer project's Testy authoring workflow; this skill never starts authoring and never writes to Testy.
 
 ## Related Sources
 
