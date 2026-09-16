@@ -11,7 +11,7 @@ These facts define the implementation; do not re-derive them from inference:
 - `next_page` is a full URL, not a page number: increment the `page` argument and stop when `next_page` is empty;
 - `page_size` is capped at `200`;
 - a case payload has no author field; the creator comes from `testy_case_history`, where the entry with `action == "Created"` carries `user.username`;
-- the current user is `TESTY_USERNAME`, which matches `user.username` in Testy history.
+- no tool returns the authenticated login, and a skill never reads `.env`, the home settings file, or environment variables: the current user's login is a request input.
 
 ## Report standard
 
@@ -28,7 +28,8 @@ Do not rank by guessed effort or business value. Present an automation order onl
 
 - The output must show how many cases were read with the probe label and how many matched; a zero result is valid only with those counts.
 - If Testy is unreachable or a label name is unknown, report the exact `TestyMcpError` code and message instead of an empty list.
-- Without `TESTY_USERNAME` and without `--author`, the `manual` mode must fail with an explicit instruction to pass `--author` or `--include-mine`; never skip the author filter silently.
-- Any exit code `2` from the script is a parameter contract violation: report the message and the resolved mode as-is, and re-run only after the user or the request supplies the missing parameter.
+- In `manual` without `--include-mine`, a missing current-user login stops the run with an explicit request for it; never skip the author filter silently.
+- An ambiguous request — no mode, both suite forms, an author or `--include-mine` in `auto` — is refused with the exact missing input named; never substitute a default and never guess.
 - Do not call a case unautomated from the label alone when the codebase cross-check found its binding ID (the decorator marker, `apply_decorator(...)` by default); report both facts.
-- When the cross-check is skipped (no `tests/` tree under `--codebase`), state that in the report: skipped means candidates were not filtered by automation bindings, not that automation is absent.
+- `testy_automation_coverage` counts the share of cases carrying `auto_name`, while the binding scanner reads the codebase: report them as two separate facts and never merge them into one number.
+- When the cross-check is skipped (`"tests_dir": false` from the bundled scanner), state that in the report: skipped means candidates were not filtered by automation bindings, not that automation is absent.
