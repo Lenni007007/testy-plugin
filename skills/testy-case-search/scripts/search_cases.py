@@ -21,7 +21,7 @@ REVIEWED_LABEL = "status:rev"
 AUTOMATED_LABEL = "status:auto"
 CREATED_ACTION = "Created"
 PAGE_SIZE = 200
-DECORATOR_MARKER = "apply_decorator("
+DECORATOR_NAME = "apply_decorator"
 CASE_ID_RE = re.compile(r"\b\d+\b")
 
 MODES = {
@@ -73,12 +73,12 @@ def resolve_suite_id(client: TestyMcpClient, fragment: str) -> int:
     return matches[0][0]
 
 
-def decorator_case_ids(text: str) -> set[int]:
-    """Возвращает идентификатор Testy из последнего аргумента каждого apply_decorator"""
+def decorator_case_ids(text: str, marker: str) -> set[int]:
+    """Возвращает идентификатор Testy из последнего аргумента каждого вызова декоратора связи"""
     case_ids: set[int] = set()
-    position = text.find(DECORATOR_MARKER)
+    position = text.find(marker)
     while position != -1:
-        index, depth, arguments = position + len(DECORATOR_MARKER), 1, ""
+        index, depth, arguments = position + len(marker), 1, ""
         while index < len(text) and depth:
             char = text[index]
             if char == "(":
@@ -92,18 +92,18 @@ def decorator_case_ids(text: str) -> set[int]:
         numbers = CASE_ID_RE.findall(arguments)
         if numbers:
             case_ids.add(int(numbers[-1]))
-        position = text.find(DECORATOR_MARKER, position + len(DECORATOR_MARKER))
+        position = text.find(marker, position + len(marker))
     return case_ids
 
 
-def repository_case_ids(codebase: Path) -> set[int] | None:
+def repository_case_ids(codebase: Path, marker: str) -> set[int] | None:
     """Собирает идентификаторы Testy из автотестов проекта; None, если каталога tests в нем нет"""
     tests = codebase / "tests"
     if not tests.is_dir():
         return None
     case_ids: set[int] = set()
     for path in sorted(tests.glob("**/*.py")):
-        case_ids.update(decorator_case_ids(path.read_text(encoding="utf-8")))
+        case_ids.update(decorator_case_ids(path.read_text(encoding="utf-8"), marker))
     return case_ids
 
 
@@ -140,6 +140,7 @@ def collect(
     author: str | None,
     include_mine: bool,
     codebase: Path,
+    decorator: str,
 ) -> dict[str, Any]:
     """Собирает кейсы режима и сопутствующую статистику"""
     probe_label = NEW_LABEL if mode == "manual" else REVIEWED_LABEL
@@ -165,7 +166,7 @@ def collect(
                     kept.append(case)
             candidates = kept
 
-        linked = repository_case_ids(codebase)
+        linked = repository_case_ids(codebase, f"{decorator}(")
         if linked is None:
             cross_check: int | None = None
             matched, label_lag = candidates, []
@@ -221,7 +222,9 @@ def render_markdown(report: dict[str, Any], limit: int | None) -> str:
 
     if report["cross_check_bound_case_ids"] is None:
         lines.append("")
-        lines.append("Кросс-проверка с деревом автотестов пропущена: каталог tests не найден в указанном каталоге проекта.")
+        lines.append(
+            "Кросс-проверка с деревом автотестов пропущена: каталог tests не найден в указанном каталоге проекта."
+        )
 
     if not report["matched"]:
         lines.append("")
@@ -248,7 +251,7 @@ def render_markdown(report: dict[str, Any], limit: int | None) -> str:
     if report["label_lag"]:
         lines.append("")
         lines.append(
-            "Уже есть в репозитории, но метка не обновлена (зона create-test/test-edit): "
+            "Уже есть в дереве автотестов, но метка не обновлена (зона синхронизации метаданных): "
             + ", ".join(f"TC-{case_id}" for case_id in report["label_lag"])
         )
     return "\n".join(lines)
@@ -281,7 +284,12 @@ def main() -> int:
     parser.add_argument(
         "--include-mine", action="store_true", help="Не отбрасывать кейсы, созданные текущим пользователем"
     )
-    parser.add_argument("--codebase", type=Path, default=Path.cwd(), help="Каталог проекта с деревом tests для кросс-проверки; по умолчанию текущий каталог")
+    parser.add_argument(
+        "--codebase", type=Path, default=Path.cwd(), help="Каталог проекта с деревом tests для кросс-проверки"
+    )
+    parser.add_argument(
+        "--decorator", default=DECORATOR_NAME, help="Имя декоратора связи кейса с автотестом для кросс-проверки"
+    )
     args = parser.parse_args()
     mode = parse_mode(parser, args)
 
@@ -297,7 +305,7 @@ def main() -> int:
         return 2
 
     try:
-        report = collect(mode, args.suite_id, args.suite, author, args.include_mine, args.codebase)
+        report = collect(mode, args.suite_id, args.suite, author, args.include_mine, args.codebase, args.decorator)
     except TestyMcpError as error:
         sys.stderr.write(f"Testy недоступен: {error.code}: {error.message}\n")
         return 1

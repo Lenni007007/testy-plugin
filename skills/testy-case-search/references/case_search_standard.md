@@ -30,5 +30,5 @@ Do not rank by guessed effort or business value. Present an automation order onl
 - If Testy is unreachable or a label name is unknown, report the exact `TestyMcpError` code and message instead of an empty list.
 - Without `TESTY_USERNAME` and without `--author`, the `manual` mode must fail with an explicit instruction to pass `--author` or `--include-mine`; never skip the author filter silently.
 - Any exit code `2` from the script is a parameter contract violation: report the message and the resolved mode as-is, and re-run only after the user or the request supplies the missing parameter.
-- Do not call a case unautomated from the label alone when the codebase cross-check found its `apply_decorator` ID; report both facts.
+- Do not call a case unautomated from the label alone when the codebase cross-check found its binding ID (the decorator marker, `apply_decorator(...)` by default); report both facts.
 - When the cross-check is skipped (no `tests/` tree under `--codebase`), state that in the report: skipped means candidates were not filtered by automation bindings, not that automation is absent.

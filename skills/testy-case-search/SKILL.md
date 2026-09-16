@@ -38,6 +38,7 @@ Every other parameter is optional and mode-scoped:
 | `--format {markdown,json}` | yes | yes | `json` for machine use, `markdown` (default) for the user |
 | `--limit <n>` | yes | yes | cap the printed list; counting still covers the whole result |
 | `--codebase <path>` | yes | yes | automation-codebase root for the cross-check; default is the current directory |
+| `--decorator <name>` | yes | yes | name of the decorator that binds a case to its autotest in that codebase; default `apply_decorator` |
 
 Usage errors are refused with exit code `2`: no mode or both mode forms, an unknown mode, both suite selectors, an author or `--include-mine` in `auto`, or a missing `TESTY_USERNAME` in `manual` without `--author`/`--include-mine`. Report that error as-is: never drop a parameter, substitute a mode, or guess a suite to make the run succeed.
 
@@ -72,8 +73,8 @@ The search runs through the bundled `scripts/search_cases.py` (resolve it agains
    - `scripts/search_cases.py --mode <mode>`
    - `--suite-id`, `--suite`, `--limit`, `--format json`, and `--codebase` apply to both modes; `--author` and `--include-mine` are `manual`-only.
 3. The script selects cases by the mode table, excludes archived cases, and cross-checks the automation codebase when present:
-   - collect Testy IDs from `@apply_decorator(..., <id>)` bindings under `tests/`;
-   - a match already present in the codebase is not a candidate: report it separately as label lag, because the project's authoring skills own Testy metadata synchronization (in the `sm-blogratings-uiautotests` repository — `create-test` or `test-edit`).
+   - collect Testy IDs from the project's binding decorator (`@apply_decorator(..., <id>)` by default) under `tests/`;
+   - a match already present in the codebase is not a candidate: report it separately as label lag, because the project's own authoring skills own Testy metadata synchronization; this skill never relabels a case.
 4. Render the report exactly as the standard in `references/case_search_standard.md` requires; the standard also defines the gates a result must pass before it is reported.
 5. When the user chooses a case, hand its ID to the project's Testy authoring skill; this skill never starts authoring and never writes to Testy.
 
@@ -81,5 +82,5 @@ The search runs through the bundled `scripts/search_cases.py` (resolve it agains
 
 - `references/case_search_standard.md`
 - the bundled `scripts/search_cases.py`
-- `testy_config` (settings-file path, instance base URL, default project id)
+- the plugin's own `README.md` (plugin installation, settings chain, and Testy credentials)
 - `testy-manual-review` — the plugin skill that reviews the quality of manual cases found by this search
