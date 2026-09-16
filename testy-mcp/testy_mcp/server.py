@@ -107,6 +107,16 @@ def tool_definitions() -> list[types.Tool]:
             idempotent=True,
         ),
         _tool(
+            "testy_config",
+            (
+                "Return the resolved non-secret Testy configuration: the settings-file path, the instance base URL, "
+                "the default project id, and the project review-calibration path."
+            ),
+            _schema({}),
+            read_only=True,
+            idempotent=True,
+        ),
+        _tool(
             "testy_case_list",
             "List Testy cases filtered by suite_id, search, and labels.",
             _schema(
@@ -808,6 +818,7 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
         try:
             dispatch = {
                 "testy_capabilities": lambda: service.capabilities(),
+                "testy_config": lambda: service.config(),
                 "testy_case_list": lambda: service.case_list(**arguments),
                 "testy_automation_coverage": lambda: service.automation_coverage(
                     arguments["functional_coverage"], project_id=arguments.get("project_id")

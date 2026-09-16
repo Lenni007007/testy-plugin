@@ -1,0 +1,13 @@
+{
+  "name": "mlg-qa",
+  "owner": { "name": "Gregory Shayahmetov" },
+  "metadata": { "description": "MLG QA: Testy skills and MCP server" },
+  "plugins": [
+    {
+      "name": "testy",
+      "description": "Testy MCP server + Testy-specific autonomous skills",
+      "category": "testing",
+      "source": "./"
+    }
+  ]
+}

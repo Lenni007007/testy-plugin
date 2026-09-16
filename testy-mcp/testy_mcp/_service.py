@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any
 
+from testy_mcp import _transport as transport
 from testy_mcp._endpoints import TestyApiEndpoints as EPs
 from testy_mcp._transport import TestyClient, TestyError
 
@@ -549,6 +550,17 @@ class TestyService:
                     "batch": "sequential_no_rollback",
                 }
             },
+        }
+
+    def config(self) -> dict[str, Any]:
+        """Возвращает разрешённую нечувствительную конфигурацию подключения к Testy"""
+
+        settings = self.client.config
+        return {
+            "settings_file": str(transport.HOME_CONFIG_PATH),
+            "base_url": settings.base_url,
+            "project_id": settings.project_id,
+            "review_calibration": settings.review_calibration,
         }
 
     def case_list(

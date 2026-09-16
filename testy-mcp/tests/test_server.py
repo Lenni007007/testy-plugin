@@ -153,6 +153,7 @@ def invoke(server, name, arguments):
 
 
 def test_transport_loads_env_from_cwd_then_package(monkeypatch, tmp_path):
+    monkeypatch.setattr(transport_module, "HOME_CONFIG_PATH", tmp_path / "home" / "plugin.env")
     monkeypatch.setattr(transport_module, "PACKAGE_ROOT", tmp_path)
     monkeypatch.setenv("TESTY_ENV_FILE", "")
 
@@ -171,9 +172,51 @@ def test_transport_loads_env_from_cwd_then_package(monkeypatch, tmp_path):
 
     monkeypatch.delenv("TESTY_PROJECT_ID", raising=False)
     (tmp_path / ".env").unlink()
-
+    (tmp_path / "home" / "plugin.env").unlink()
+    monkeypatch.setenv("TESTY_ENV_FILE", str(tmp_path / "missing.env"))
     assert transport_module.load_project_env() is False
     assert "TESTY_PROJECT_ID" not in os.environ
+
+
+def test_transport_creates_home_config_once_and_project_env_wins(monkeypatch, tmp_path):
+    home = tmp_path / "home" / "plugin.env"
+    monkeypatch.setattr(transport_module, "HOME_CONFIG_PATH", home)
+    monkeypatch.setattr(transport_module, "PACKAGE_ROOT", tmp_path / "package")
+    monkeypatch.setenv("TESTY_ENV_FILE", "")
+    monkeypatch.delenv("TESTY_PROJECT_ID", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    assert transport_module.load_project_env() is True
+    assert "TESTY_URL=" in home.read_text(encoding="utf-8")
+    assert os.environ.get("TESTY_PROJECT_ID") is None
+
+    home.write_text("TESTY_PROJECT_ID=99\nTESTY_PAGE_SIZE=50\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("TESTY_PROJECT_ID=13\n", encoding="utf-8")
+
+    assert transport_module.load_project_env() is True
+    assert os.environ["TESTY_PROJECT_ID"] == "13"
+    assert os.environ["TESTY_PAGE_SIZE"] == "50"
+    assert home.read_text(encoding="utf-8") == "TESTY_PROJECT_ID=99\nTESTY_PAGE_SIZE=50\n"
+
+
+def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
+    monkeypatch.setattr(transport_module, "HOME_CONFIG_PATH", tmp_path / "home" / "plugin.env")
+    monkeypatch.setenv("TESTY_ENV_FILE", "")
+    monkeypatch.setenv("TESTY_URL", "https://testy.example")
+    monkeypatch.setenv("TESTY_PROJECT_ID", "13")
+    monkeypatch.setenv("TESTY_REVIEW_CALIBRATION", "docs/review_calibration.md")
+    monkeypatch.setenv("TESTY_USERNAME", "qa")
+    monkeypatch.setenv("TESTY_PASSWORD", "secret")
+
+    settings = transport_module.TestyConfig.from_env()
+    service = service_module.TestyService(type("Client", (), {"config": settings})())
+
+    assert service.config() == {
+        "settings_file": str(tmp_path / "home" / "plugin.env"),
+        "base_url": "https://testy.example",
+        "project_id": 13,
+        "review_calibration": "docs/review_calibration.md",
+    }
 
 
 def test_client_close_joins_thread_after_stop_failure(monkeypatch):
@@ -805,6 +848,8 @@ def test_tool_catalog_has_no_raw_request_and_has_safety_annotations():
     assert "testy_raw_request" not in by_name
     assert by_name["testy_case_get"].annotations.read_only_hint is True
     assert by_name["testy_automation_coverage"].annotations.read_only_hint is True
+    assert by_name["testy_config"].annotations.read_only_hint is True
+    assert by_name["testy_config"].input_schema["additionalProperties"] is False
     assert by_name["testy_plan_cases_replace"].annotations.destructive_hint is True
     assert by_name["testy_plan_delete"].annotations.destructive_hint is True
     assert by_name["testy_case_delete"].annotations.destructive_hint is True

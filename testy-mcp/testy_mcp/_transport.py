@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from os import getenv
+from os import environ, getenv
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
@@ -18,20 +18,71 @@ from testy_mcp._endpoints import TestyApiEndpoints as EPs
 
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+HOME_CONFIG_PATH = Path(getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "testy" / "plugin.env"
+SETTINGS_TEMPLATE = """\
+# Настройки плагина testy. Заполните значения и держите файл закрытым: chmod 600.
+# Пустой файл допустим: плагин поднимется, но обращения к Тейсти будут падать с configuration_error.
+TESTY_URL=
+TESTY_PROJECT_ID=
+TESTY_USERNAME=
+TESTY_PASSWORD=
+# TESTY_API_TOKEN=
+# TESTY_ENV_FILE=
+# TESTY_REVIEW_CALIBRATION=
+"""
 EMPTY_BODY_OPERATIONS = {"case_archive", "case_restore"}
 SENSITIVE_KEY_MARKERS = ("password", "token", "authorization", "cookie", "csrf", "secret")
 ERROR_DETAIL_LIMIT = 2_000
 
 
-def load_project_env() -> bool:
-    """Загружает файл окружения: TESTY_ENV_FILE, .env из cwd или .env рядом с пакетом"""
+def _clear_empty_testy_env() -> None:
+    """Удаляет пустые значения настроек, чтобы они не блокировали файлы цепочки"""
 
+    for name in (
+        "TESTY_URL",
+        "TESTY_PROJECT_ID",
+        "TESTY_USERNAME",
+        "TESTY_PASSWORD",
+        "TESTY_API_TOKEN",
+        "TESTY_AUTH_SCHEME",
+        "TESTY_VERIFY_SSL",
+        "TESTY_API_TIMEOUT",
+        "TESTY_PAGE_SIZE",
+        "TESTY_ENV_FILE",
+        "TESTY_REVIEW_CALIBRATION",
+    ):
+        if getenv(name) == "":
+            environ.pop(name, None)
+
+
+def _ensure_home_config() -> None:
+    """Создаёт пользовательский файл настроек из шаблона, если его ещё нет"""
+
+    if HOME_CONFIG_PATH.exists():
+        return
+    try:
+        HOME_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        HOME_CONFIG_PATH.write_text(SETTINGS_TEMPLATE, encoding="utf-8")
+    except OSError:
+        pass
+
+
+def load_project_env() -> bool:
+    """Загружает настройки по цепочке: явный файл, .env каталога, домашний конфиг, .env пакета"""
+
+    _clear_empty_testy_env()
     env_file = getenv("TESTY_ENV_FILE")
     if env_file:
-        return load_dotenv(env_file)
-    if load_dotenv(Path.cwd() / ".env"):
-        return True
-    return load_dotenv(PACKAGE_ROOT / ".env")
+        loaded = load_dotenv(env_file)
+        _clear_empty_testy_env()
+        return loaded
+    _ensure_home_config()
+    loaded = False
+    for candidate in (Path.cwd() / ".env", HOME_CONFIG_PATH, PACKAGE_ROOT / ".env"):
+        if candidate.is_file():
+            loaded = load_dotenv(candidate) or loaded
+            _clear_empty_testy_env()
+    return loaded
 
 
 class TestyError(RuntimeError):
@@ -100,6 +151,7 @@ class TestyConfig:
     verify_ssl: bool
     timeout: float
     page_size: int
+    review_calibration: str | None = None
 
     @classmethod
     def from_env(cls) -> TestyConfig:
@@ -138,6 +190,7 @@ class TestyConfig:
             verify_ssl=as_bool(getenv("TESTY_VERIFY_SSL"), True),
             timeout=max(timeout, 0.1),
             page_size=as_int(getenv("TESTY_PAGE_SIZE"), 100, maximum=200),
+            review_calibration=getenv("TESTY_REVIEW_CALIBRATION"),
         )
 
 

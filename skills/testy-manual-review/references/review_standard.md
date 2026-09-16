@@ -4,7 +4,7 @@ Review standard for manual Testy cases before their automation or execution plan
 
 The reviewer decides whether a case states one reproducible user-visible behavior, supplies sufficient execution context, and produces an observable result. Review the current case body together with its history and plan-test comments.
 
-Project-specific conventions, vocabulary, and known baseline findings live in `project_calibration.md`; they extend these rules and do not replace them.
+Project-specific conventions, vocabulary, and known baseline findings live in the project calibration named by the `review_calibration` field of `testy_config`; they extend these rules and never replace them. When no calibration is configured, the calibration-dependent steps of rules 6, 28, 45 and 48 are reported as not applicable.
 
 ## Rules
 
@@ -18,7 +18,7 @@ Project-specific conventions, vocabulary, and known baseline findings live in `p
 
 4. Require a title that names the user-visible behavior and meaningful condition under test, not an implementation task or a generic action.
 5. Require one coherent behavior per case. Report independently verifiable flows, unrelated variants, or mutually exclusive goals combined in one case.
-6. Require the suite, labels, attributes, and plan placement to agree with the case scope when those fields are populated. Apply the project metadata conventions from the calibration.
+6. Require the suite, labels, attributes, and plan placement to agree with the case scope when those fields are populated. Apply the project metadata conventions from the calibration when the project defines one.
 7. Report duplicate coverage only when another case in the reviewed plan proves the same preconditions, action, and expected result. Similar feature area or wording alone is not duplication evidence.
 
 ### Preconditions and data
@@ -75,14 +75,14 @@ Project-specific conventions, vocabulary, and known baseline findings live in `p
 
 ### Scope comparison and duplicate analysis
 
-28. State the comparison scope before assessing a case for duplication. Default to every current case in the same Testy plan; use a suite or an explicitly supplied case set only when the user defines that scope. In addition to the plan scope, always compare the target with analogous cases outside the plan: cases with the same behavior pattern applied to another entity, page, or geography mode. Find them by case-name search across the project (`testy_case_list` with `project_id=<N>` and `search="<key phrase>"`), plus the automation-codebase search defined in the calibration.
+28. State the comparison scope before assessing a case for duplication. Default to every current case in the same Testy plan; use a suite or an explicitly supplied case set only when the user defines that scope. In addition to the plan scope, always compare the target with analogous cases outside the plan: cases with the same behavior pattern applied to another entity, page, or another analog axis the calibration names. Find them by case-name search across the project (`testy_case_list` with the reviewed plan's `project_id` from `testy_review_bundle` and `search="<key phrase>"`), plus the automation-codebase search the calibration defines, when the project defines one.
 29. Compare the target with every other case in scope using preconditions and data, user actions, and expected results. Do not infer duplication from matching titles, one shared control, or similar wording.
-30. Report duplicate coverage only when another case proves the same behavior under materially equivalent conditions and expects the same outcome. Different geography modes, data partitions, state transitions, or post-selection operations are distinct coverage even when they share a UI path.
+30. Report duplicate coverage only when another case proves the same behavior under materially equivalent conditions and expects the same outcome. Different entities, pages, project-specific variants, data partitions, state transitions, or post-selection operations are distinct coverage even when they share a UI path.
 31. Classify repeated navigation, search, or item-selection setup followed by a different action or outcome as shared preparation, not a duplicate. Report it as `P2` only when the repetition creates a concrete maintenance risk and a reusable precondition or step is available in Testy.
     - When one case copies whole step blocks from another case verbatim — the same step texts and the same attachments — report `P2` with a proposal to shorten the copy to the unique part.
     - If the copy was not adapted to the target entity or page — for example an expected result mentions an entity of another series — report `P1`, not `P2`: the case text misleads the executor.
 32. For every reviewed case, report `Duplicate assessment: scope | compared case IDs | conclusion | evidence`. If the current Testy bundle cannot be loaded and a prior snapshot is used, state its generation time and do not present the conclusion as a current-state verdict.
-33. Compare the target with analogous cases outside the plan for coverage uniformity, not for duplication. Analogous cases (same behavior pattern, different entity, page, or geography mode) are distinct coverage. Compare step structure, wording, and expected results; report series-wide inconsistencies as `P2` findings with a proposal to fix the whole series uniformly, and render the result in the dedicated «Сравнение с аналогами» section.
+33. Compare the target with analogous cases outside the plan for coverage uniformity, not for duplication. Analogous cases (same behavior pattern, different entity, page, or another analog axis the calibration names) are distinct coverage. Compare step structure, wording, and expected results; report series-wide inconsistencies as `P2` findings with a proposal to fix the whole series uniformly, and render the result in the dedicated «Сравнение с аналогами» section.
     A series is consistent only when all of the following hold; every deviation is series drift and must be reported:
     - the same title template: identical wording pattern, punctuation, and entity slot;
     - the same step structure: the same number of steps, the same step names, the same order;
@@ -108,13 +108,13 @@ Project-specific conventions, vocabulary, and known baseline findings live in `p
 
 43. A reviewable case must be executable: it must contain either steps or a case-level `Scenario` with an `Expected` result. A case is empty only when both the steps and the case-level `Scenario`/`Expected` fields are absent; an empty case cannot be executed and must be reported as `P0` with a requirement to write the scenario before automation. Do not treat a case without steps as empty without checking the case-level `Scenario`/`Expected` fields.
 44. Steps must not depend on environment-specific hardcoded values — absolute URLs, identifiers, or accounts — unless the fixed value is itself the subject of the case (a regression case reproducing a specific defect). When a case targets a specific environment, state it in the setup. A hardcoded URL that makes the case non-repeatable on another environment is a `P1` finding.
-45. Use one spelling for the same term within a series and across the project; apply the project vocabulary from the calibration. The general requirements:
+45. Use one spelling for the same term within a series and across the project; apply the project vocabulary from the calibration when the project defines one. The general requirements:
     - one variant per term across the project, including abbreviations and full words;
     - UI strings are quoted consistently («ёлочки»);
     - no literal `\n` sequences, no stray markdown artifacts, no double spaces.
 46. A case consisting of a single action is formatted as a scenario: the action is written into the case-level `Scenario` field and the outcome into `Expected` (the case is not steps-based). A steps-based case with exactly one step is drift: report `P2` with a proposal to convert it to scenario format.
 47. Enumerated variants are written as a bulleted list: one item per line with a single marker («- »). This covers attribute values (option lists, ranges, activation methods, parameter enumerations) and enumerated expected results. The same marker is used everywhere — not «•» bullets, numbered items, comma-separated values, or plain newlines. For existing cases this finding is optional: report it as `P2` with the explicit «опционально» note — the case stays executable without the change. For cases written from scratch the rule is mandatory.
-48. Cross-check automatable-case markers against the project automation codebase as defined in the calibration: when the project maps a case to its autotest, verify that the mapped artifact exists, and fix only the missing-label direction. The reverse direction — a label without a matching artifact — is not acted upon by this rule; note it as an owner question when it blocks automation planning.
+48. Cross-check automatable-case markers against the project automation codebase as the calibration defines it (report the rule as not applicable when the project defines no calibration):
 49. Format any multi-point text field (expected result, setup/preconditions, or another case field) with several independent points as a bulleted list: one dash-prefixed line per point (`- ...`). Keep a single-point field value as one plain line without a bullet. Do not merge independent points into one paragraph and do not number them; numbered lists remain acceptable in step scenarios, not in expected results. Attachment lines stay on their own lines without a bullet.
 50. Never end a sentence with a terminal period when nothing follows it in the case text: no trailing periods at the end of step names, scenarios, expected results, setup/preconditions, bullet points, or any other case field value. A period is allowed only mid-text, when the sentence continues with more text after it.
 
@@ -206,17 +206,17 @@ Format rules:
 
 ## Boundaries
 
-These rules assess manual-case quality, not product correctness, UI locator design, or implementation details of an autotest. For converting an approved case into an automated test, follow the project's own automation documentation named in the calibration.
+These rules assess manual-case quality, not product correctness, UI locator design, or implementation details of an autotest. For converting an approved case into an automated test, follow the automation documentation named by the project calibration or by the project's own docs.
 
 ## Examples
 
-Preferred: the expected result states concrete observable states, e.g. «Значение в поле „От" автоматически скорректировано на минимально допустимое 10k; в списке отображаются все блоги».
+Preferred: the expected result states concrete observable states, e.g. «Значение в поле „От" автоматически скорректировано на минимально допустимое 10k; в списке отображаются все найденные записи».
 
 Preferred: a single-action case stores the action in the case-level `Scenario` field and the outcome in `Expected`.
 
 Preferred: an attribute value lists variants as a bulleted list — «- Влиятельность\n- Аудитория\n- Просмотры».
 
-Preferred: a layered outcome is stated in short sentences with a verbal rule — «В таблице не больше выбранного лимита строк: при большем числе найденных блогов — ровно лимит, при меньшем — все найденные. Число страниц пагинации = число найденных блогов ÷ лимит, округление вверх. Фильтры сохраняются.».
+Preferred: a layered outcome is stated in short sentences with a verbal rule — «В таблице не больше выбранного лимита строк: при большем числе найденных записей — ровно лимит, при меньшем — все найденные. Число страниц пагинации = число найденных записей ÷ лимит, округление вверх. Фильтры сохраняются.».
 
 Anti-example: the expected result states "The filter works correctly".
 
@@ -230,4 +230,4 @@ Anti-example: a steps-based case with exactly one step — must be converted to 
 
 Anti-example: an attribute value with plain newlines or comma-separated values — must be a bulleted list per rule 47.
 
-Anti-example: a layered outcome stated as a formula — «Количество страниц пагинации равно ⌈число найденных блогов / лимит» — the mathematical notation reads hard; use a verbal rule with an example instead.
+Anti-example: a layered outcome stated as a formula — «Количество страниц пагинации равно ⌈число найденных записей / лимит» — the mathematical notation reads hard; use a verbal rule with an example instead.

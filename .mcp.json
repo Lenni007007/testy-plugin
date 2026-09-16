@@ -3,7 +3,16 @@
     "api": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["--from", "${OMP_PLUGIN_ROOT}/testy-mcp", "testy-mcp-server"]
+      "args": ["--from", "${OMP_PLUGIN_ROOT}/testy-mcp", "testy-mcp-server"],
+      "env": {
+        "TESTY_URL": "${TESTY_URL:-}",
+        "TESTY_PROJECT_ID": "${TESTY_PROJECT_ID:-}",
+        "TESTY_USERNAME": "${TESTY_USERNAME:-}",
+        "TESTY_PASSWORD": "${TESTY_PASSWORD:-}",
+        "TESTY_API_TOKEN": "${TESTY_API_TOKEN:-}",
+        "TESTY_ENV_FILE": "${TESTY_ENV_FILE:-}",
+        "TESTY_REVIEW_CALIBRATION": "${TESTY_REVIEW_CALIBRATION:-}"
+      }
     }
   }
 }
