@@ -16,7 +16,7 @@
 | Скилл | Назначение |
 |---|---|
 | `testy-manual-review` | Ревью ручных кейсов в тест-плане Тейсти: полнота, дизайн-техники, дубли, аналоги; интерактивный список правок. Стандарт ревью — в `references/review_standard.md`, калибровка проекта приходит извне (см. «Внешние параметры») |
-| `testy-case-search` | Поиск кейсов Тейсти по режиму (`manual`/`auto`) — кандидаты в автоматизацию или на доработку; отчет с авторами и кросс-проверкой с деревом автотестов, когда оно доступно. Стандарт отчета — в `references/case_search_standard.md`, поиск выполняет `scripts/search_cases.py` (нужен Python, видящий пакет `testy_mcp`) |
+| `testy-case-search` | Поиск кейсов Тейсти по режиму (`manual`/`auto`) — кандидаты в автоматизацию или на доработку; отчет с авторами и кросс-проверкой привязок в дереве автотестов. Чтение идёт инструментами MCP, стандарт отчета — в `references/case_search_standard.md`, сбор привязок — `scripts/case_bindings.py` (только стандартная библиотека) |
 
 Плагин держит только скиллы, специфичные для Тейсти и не требующие файлов
 конкретного репозитория. Общие инженерные гайды и репо-зависимые
@@ -97,7 +97,7 @@ runtime этого релиза — OMP; запуск MCP под Claude Code з�
 Выпуск версии:
 
 1. Версии плагина и Python-пакета независимы. Для этого релиза plugin
-   distribution version — `0.2.17` в `.claude-plugin/plugin.json` и в entry
+   distribution version — `0.2.19` в `.claude-plugin/plugin.json` и в entry
    `plugins[0].version` каталога; package version — `0.2.14` в
    `testy-mcp/pyproject.toml`.
 2. Правки только в каталоге плагина, документации или скиллах повышают только
@@ -106,14 +106,14 @@ runtime этого релиза — OMP; запуск MCP под Claude Code з�
 3. Версия плагина задаёт identity установки и кэш OMP:
    `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
    Python-пакета, поэтому для этого релиза он должен сообщать `0.2.14`, а
-   identity установки и каталога — `0.2.17`.
+   identity установки и каталога — `0.2.19`.
 4. Создать annotated tag `v<plugin version>` на коммите релиза. Не менять уже
-   опубликованный tag `v0.2.16`.
+   опубликованные теги `v0.2.16`, `v0.2.17`, `v0.2.18`.
 5. Перед публикацией выполнить машинную проверку метаданных и package identity:
 
    ```bash
    cd testy-mcp
-   uv run --extra dev python -c 'import importlib.metadata as m, json; from pathlib import Path; root=Path(".."); plugin=json.loads((root/".claude-plugin/plugin.json").read_text()); catalog=json.loads((root/".claude-plugin/marketplace.json").read_text()); assert plugin["version"] == catalog["plugins"][0]["version"] == "0.2.17"; assert m.version("testy-mcp") == "0.2.14"; print("release metadata: ok")'
+   uv run --extra dev python -c 'import importlib.metadata as m, json; from pathlib import Path; root=Path(".."); plugin=json.loads((root/".claude-plugin/plugin.json").read_text()); catalog=json.loads((root/".claude-plugin/marketplace.json").read_text()); assert plugin["version"] == catalog["plugins"][0]["version"] == "0.2.19"; assert m.version("testy-mcp") == "0.2.14"; print("release metadata: ok")'
    ```
 
 6. Проверить релиз в чистой сессии OMP: `/marketplace install --force
