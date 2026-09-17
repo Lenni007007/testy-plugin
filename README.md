@@ -6,8 +6,9 @@
 Репозиторий `testy-plugin` — самостоятельный продукт: он же маркетплейс
 `mlg-qa`, он же каталог плагина (`.claude-plugin/marketplace.json` в корне).
 Плагин самодостаточен: для установки в OMP не нужен клон consumer-проекта.
-Любой проект может подключить этот репозиторий как сабмодуль или установить
-пакет `testy_mcp` из каталога `testy-mcp` (см. «Разработка и релиз»).
+Любой проект ставит плагин из этого маркетплейса; если нужен Python-клиент
+напрямую, пакет `testy_mcp` ставится из каталога `testy-mcp` (см. «Разработка
+и релиз»).
 
 ## Состав
 
@@ -37,11 +38,11 @@
 
 ## Установка (OMP)
 
-1. Добавить маркетплейс — этим репозиторием: `/marketplace add /путь/к/клону/testy-plugin`.
-   Пока у репозитория нет remote, установка идёт по локальному пути; после
-   появления хостинга — `/marketplace add <url репозитория>` (git URL TFS
-   или `owner/repo`, если репозиторий окажется на GitHub). Каталог лежит в
-   корне репозитория, поэтому добавлять нужно именно корень.
+1. Добавить маркетплейс — этим репозиторием. OMP принимает две формы источника:
+   `owner/repo` (GitHub) и путь к локальному клону; каталог лежит в корне
+   репозитория, поэтому добавлять нужно именно корень:
+   `/marketplace add Lenni007007/testy-plugin` (или
+   `/marketplace add /путь/к/клону/testy-plugin` для локального клона).
 Имя `.claude-plugin` — конвенция каталога OMP (OMP ищет манифест только в
 `.claude-plugin/` или `.omp-plugin/`; переименовывать нельзя). Производственный
 runtime этого релиза — OMP; запуск MCP под Claude Code здесь не заявляется без
@@ -61,15 +62,20 @@ runtime этого релиза — OMP; запуск MCP под Claude Code з�
 
 ### Команды для установки и обновления
 
-Эквивалентные команды CLI OMP для локального клона:
+Эквивалентные команды CLI OMP:
 
 ```bash
-omp plugin marketplace add /путь/к/клону/testy-plugin
+omp plugin marketplace add Lenni007007/testy-plugin
 omp plugin install testy@mlg-qa
 omp plugin install --force testy@mlg-qa
 omp plugin upgrade testy@mlg-qa
 omp plugin uninstall testy@mlg-qa
 ```
+
+Для разработки на своей машине вместо GitHub-источника можно добавить локальный клон:
+`omp plugin marketplace add /путь/к/клону/testy-plugin`. Репозиторий приватный, поэтому
+git должен уметь его склонировать: `gh auth setup-git` (или другой рабочий credential
+helper для `https://github.com`).
 
 Пакет требует Python `>=3.12`. Проверка package tests и release metadata:
 
@@ -109,10 +115,10 @@ uv run --extra dev pytest tests -q
 ## Разработка и релиз
 
 Правки плагина делаются в этом репозитории: он же источник скиллов, пакета
-`testy-mcp` и манифестов. Consumer-проект может подключить репозиторий сабмодулем
-и поставить пакет как editable-зависимость из каталога `testy-mcp`, поэтому
-менять корневую раскладку нельзя: корень — это каталог плагина, а `testy-mcp/`
-лежит в корне.
+`testy-mcp` и манифестов. Проект-потребитель добавляет репозиторий как
+маркетплейс и ставит плагин из него; корневую раскладку менять нельзя: корень —
+это каталог плагина, а `testy-mcp/` лежит в корне, потому что и кэш плагина,
+и прямая установка пакета пиннят этот путь.
 
 Выпуск версии:
 
@@ -120,30 +126,44 @@ uv run --extra dev pytest tests -q
    distribution version — `0.2.20` в `.claude-plugin/plugin.json` и в entry
    `plugins[0].version` каталога; package version — `0.2.15` в
    `testy-mcp/pyproject.toml`.
-2. Правки только в каталоге плагина, документации или скиллах повышают только
-   plugin version. Любая правка в `testy-mcp/` повышает package version и plugin
-   version.
+2. Любое пользовательское изменение плагина — скиллы, документация, манифесты,
+   раскладка — повышает версию плагина. Любая правка в `testy-mcp/` повышает
+   версию пакета и версию плагина.
 3. Версия плагина задаёт identity установки и кэш OMP:
    `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
    Python-пакета, поэтому для этого релиза он должен сообщать `0.2.15`, а
    identity установки и каталога — `0.2.20`.
-4. Создать annotated tag `v<plugin version>` на коммите релиза. Не менять уже
-   опубликованные теги `v0.2.16`, `v0.2.17`, `v0.2.18` и `v0.2.19`.
-5. Перед публикацией выполнить машинную проверку метаданных и package identity:
+4. Добавить запись о релизе в `CHANGELOG.md` (тем же коммитом, что и повышение
+   версий).
+5. Создать annotated tag `v<plugin version>` на коммите релиза. Опубликованный
+   тег не переставляется, не пересоздаётся и не переиспользуется: новая правка —
+   новая версия и новый тег (`v0.2.16` … `v0.2.20` уже опубликованы).
+6. Перед публикацией выполнить машинную проверку метаданных и package identity:
 
    ```bash
    cd testy-mcp
-   uv run --extra dev python -c 'import importlib.metadata as m, json; from pathlib import Path; root=Path(".."); plugin=json.loads((root/".claude-plugin/plugin.json").read_text()); catalog=json.loads((root/".claude-plugin/marketplace.json").read_text()); assert plugin["version"] == catalog["plugins"][0]["version"] == "0.2.20"; assert m.version("testy-mcp") == "0.2.15"; print("release metadata: ok")'
+   uv run --extra dev python - <<'PY'
+   import importlib.metadata as metadata
+   import json
+   import tomllib
+   from pathlib import Path
+
+   root = Path("..")
+   plugin = json.loads((root / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+   entry = json.loads((root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))["plugins"][0]
+   package = tomllib.loads((root / "testy-mcp/pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+   assert entry["name"] == plugin["name"] == "testy"
+   assert entry["version"] == plugin["version"], (entry["version"], plugin["version"])
+   assert package == metadata.version("testy-mcp"), (package, metadata.version("testy-mcp"))
+   print(f"release metadata: ok; plugin identity {plugin['version']}, package {package}")
+   PY
    ```
 
-6. Проверить релиз в чистой сессии OMP: `/marketplace install --force
+7. Проверить релиз в чистой сессии OMP: `/marketplace install --force
    testy@mlg-qa`, затем `testy_capabilities`, `tools/list` и handshake.
-7. Поднять consumer submodule на коммит plugin tag и закоммитить указатель.
 
-Пока у репозитория нет remote, marketplace и consumer submodule можно
-проверять только из локального клона. После появления remote URL в
-`.gitmodules` остаётся product URL, а локальная машина использует отдельный
-override; HTTPS/TFS-путь до этого не считается проверенным.
+После публикации репозиторий добавляется как маркетплейс по URL, а не по
+локальному пути; раскладка при этом не меняется.
 
 ## Обновление
 

@@ -1,6 +1,6 @@
 {
   "name": "testy",
-  "version": "0.2.20",
+  "version": "0.2.21",
   "description": "Testy MCP server + Testy-specific autonomous skills",
   "author": { "name": "Gregory Shayahmetov" }
 }
