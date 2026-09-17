@@ -24,7 +24,6 @@ TESTY_ENV_NAMES = (
     "TESTY_VERIFY_SSL",
     "TESTY_API_TIMEOUT",
     "TESTY_PAGE_SIZE",
-    "TESTY_REVIEW_CALIBRATION",
 )
 
 
@@ -300,6 +299,14 @@ class TestyMcpClient:
         if expected_version is not None:
             arguments["expected_version"] = expected_version
         return self.call_tool("testy_case_labels_add", arguments)
+
+    def autotest_metadata_sync(self, case_id: int, auto_name: str, *, replace_status_new: bool) -> dict[str, Any]:
+        """Синхронизирует метаданные автотеста кейса: auto_name и метки статуса"""
+
+        return self.call_tool(
+            "testy_autotest_metadata_sync",
+            {"case_id": case_id, "auto_name": auto_name, "replace_status_new": replace_status_new},
+        )
 
     def plan_create(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Создаёт тест-план"""

@@ -29,7 +29,10 @@ INSTRUCTIONS = (
     "do not download attachment binaries; never expose credentials. Use "
     "pagination for large plans. "
     "Archive, version restore, and label removal require an expected "
-    "version and confirmation equal to the resource ID. Plan membership writes require the complete "
+    "version and confirmation equal to the resource ID; the sole exception is "
+    "testy_autotest_metadata_sync, which may remove only status:new, gated by the required "
+    "replace_status_new boolean and its own immediate fresh-read concurrency check. "
+    "Plan membership writes require the complete "
     "expected case ID list and confirmation equal to the plan ID. Unsupported Testy operations are "
     "rejected rather than guessed."
 )
@@ -110,7 +113,7 @@ def tool_definitions() -> list[types.Tool]:
             "testy_config",
             (
                 "Return the resolved non-secret Testy configuration: the settings-file path, the instance base URL, "
-                "the default project id, and the project review-calibration path."
+                "and the default project id."
             ),
             _schema({}),
             read_only=True,
@@ -396,6 +399,22 @@ def tool_definitions() -> list[types.Tool]:
                 },
                 ["case_id", "labels", "expected_version", "confirmation"],
             ),
+            destructive=True,
+        ),
+        _tool(
+            "testy_autotest_metadata_sync",
+            "Bind a case to its autotest in one verified write: set attributes.auto_name, apply status:auto, and, "
+            "when replace_status_new is true and the case carries status:new, replace it with status:rev; every "
+            "other label is preserved and a concurrent change blocks the write.",
+            _schema(
+                {
+                    "case_id": ID,
+                    "auto_name": {"type": "string", "minLength": 1},
+                    "replace_status_new": {"type": "boolean"},
+                },
+                ["case_id", "auto_name", "replace_status_new"],
+            ),
+            idempotent=True,
             destructive=True,
         ),
         _tool(
@@ -879,6 +898,11 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
                     arguments["labels"],
                     expected_version=arguments["expected_version"],
                     confirmation=arguments["confirmation"],
+                ),
+                "testy_autotest_metadata_sync": lambda: service.autotest_metadata_sync(
+                    arguments["case_id"],
+                    arguments["auto_name"],
+                    replace_status_new=arguments["replace_status_new"],
                 ),
                 "testy_result_create": lambda: service.result_create(
                     arguments["plan_test_id"],

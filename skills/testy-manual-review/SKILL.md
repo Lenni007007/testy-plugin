@@ -24,13 +24,13 @@ When the input is a testcase ID and it appears in several plans, state which res
 Read before forming findings:
 
 - `references/review_standard.md` — the review standard, severity scale, and the mandatory output format;
-- the project calibration named by the `review_calibration` field of `testy_config` — the project's metadata conventions, vocabulary, automation cross-check, and known baseline findings. Resolve a relative path against the working directory, use an absolute path as given. When the field is `null`, or the named file is missing, report that state and review without a calibration: every calibration-dependent rule (6, 28, 45, 48) is then reported as not applicable instead of guessed.
+- `references/a client project-calibration.md` — the bundled project calibration: metadata conventions, vocabulary, automation cross-check, analog axes, and known baseline findings. It is part of this skill; read it directly, and never look for a calibration path in `testy_config` or in the environment. When the reviewed project is not `a client project`, say so and apply only the general rules of the standard.
 
 Read the project instructions available in the working directory (`AGENTS.md` and the docs they route to) when the review must also match project-specific documentation rules.
 
 ## MCP tool mapping
 
-`testy_config` returns the resolved connection context — settings-file path, instance base URL, default project id, and the project review-calibration path. It is the only source of the plugin's external parameters; never read `.env`, the home settings file, or environment variables from a skill.
+`testy_config` returns the resolved connection context — settings-file path, instance base URL, and default project id. It is the only source of the plugin's external parameters; never read `.env`, the home settings file, or environment variables from a skill.
 
 Read `testy_config` before any Testy call. If `base_url` is empty, tell the user to fill `TESTY_URL` in the returned `settings_file` and do not run a review with incomplete configuration.
 
@@ -47,20 +47,22 @@ Do not call Testy HTTP endpoints directly. Comments belong to the plan-test reco
 ## Workflow
 
 1. Read the connection context with `testy_config`, resolve the supplied ID, and load the complete containing plan before reviewing its case.
-2. Read the review standard, and the calibration when `testy_config` names one; the standard defines findings, severities, and the output layout, the calibration defines what counts as a deviation in this project.
+2. Read the review standard and the bundled calibration; the standard defines findings, severities, and the output layout, the calibration defines what counts as a deviation in this project.
 3. Treat the current case body as the specification and history or plan-test comments as context; report a conflict between them as a question to the owner.
 4. Compare the target with every other current case in the declared scope (default: the whole plan) and with analogous cases outside the plan found by project-wide case search.
 5. Assess title and scope, preconditions and data, steps and expected results, repeatability and cleanup, metadata, and the applicable test-design techniques.
 6. Render the review in the mandatory layout, then deliver findings as an interactive fix list and collect the user's selection before any write.
-7. Apply only the selected fixes: present the exact before/after text, update through `testy_case_update` with the current `expected_version`, keep step ids and attachments, and verify each changed case with a GET.
-8. When the bundle cannot be loaded live, state the timestamp of any snapshot you rely on and do not claim a current-state verdict.
+7. Apply only the selected fixes: present the exact before/after text, update case bodies through `testy_case_update` with the current `expected_version`, keep step ids and attachments, and verify each changed case with a GET.
+8. Delegate every metadata-binding fix — `auto_name` and the status labels — to the `testy-autotest-metadata` skill after the user's explicit authorization; never repair a binding with `testy_case_update` or the low-level label tools.
+9. When the bundle cannot be loaded live, state the timestamp of any snapshot you rely on and do not claim a current-state verdict.
 
 When reporting a manual testcase link, build it from the resolved IDs and the configured instance: `<base_url>/projects/<project_id>/plans/<plan_id>?test=<plan_test_id>`, where `base_url` comes from `testy_config` and `project_id` from the loaded `testy_review_bundle` response — never from a fixed project number. When `base_url` is `null`, print the path alone (`/projects/<project_id>/plans/<plan_id>?test=<plan_test_id>`). Never present `/cases/<case_id>/` as the user-facing link; `/api/v2/cases/<case_id>/` is API-only.
 
 ## Related Sources
 
 - `references/review_standard.md`
-- `testy_config` (settings-file path, instance base URL, default project id, project calibration path)
-- the project calibration file named by `testy_config.review_calibration`
+- `references/a client project-calibration.md` — the bundled project calibration
+- `testy_config` (settings-file path, instance base URL, default project id)
+- `testy-autotest-metadata` — the plugin skill that owns the verified metadata-binding write
 - the plugin's own `README.md` (plugin installation, settings files, and Testy credentials)
 

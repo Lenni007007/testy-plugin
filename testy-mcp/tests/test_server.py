@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import dataclasses
 import importlib
+import json
 import os
 import sys
+from pathlib import Path
 from typing import ClassVar
 
 import pytest
@@ -17,7 +21,9 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 
 testy_mcp = importlib.import_module("testy_mcp")
 McpClient = testy_mcp.TestyMcpClient
+McpError = testy_mcp.TestyMcpError
 transport_module = importlib.import_module("testy_mcp._transport")
+client_module = importlib.import_module("testy_mcp.client")
 server_module = importlib.import_module("testy_mcp.server")
 service_module = importlib.import_module("testy_mcp._service")
 
@@ -220,8 +226,17 @@ def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
         "settings_file": str(tmp_path / "home" / "plugin.env"),
         "base_url": "https://testy.example",
         "project_id": 13,
-        "review_calibration": "docs/review_calibration.md",
     }
+
+
+def test_review_calibration_setting_is_removed_everywhere():
+    root = Path(server_module.__file__).resolve().parents[2]
+    mcp_config = json.loads((root / ".mcp.json").read_text(encoding="utf-8"))
+
+    assert "TESTY_REVIEW_CALIBRATION" not in client_module.TESTY_ENV_NAMES
+    assert "TESTY_REVIEW_CALIBRATION" not in transport_module.SETTINGS_TEMPLATE
+    assert "TESTY_REVIEW_CALIBRATION" not in mcp_config["mcpServers"]["api"]["env"]
+    assert "review_calibration" not in {field.name for field in dataclasses.fields(transport_module.TestyConfig)}
 
 
 def test_client_close_joins_thread_after_stop_failure(monkeypatch):
@@ -2341,3 +2356,487 @@ def test_test_update_returns_compact_before_and_after():
     assert result["after"]["assignee"] == 12
     assert result["verification_status"] == "verified"
     assert result["changed_fields"] == ["assignee"]
+
+
+class StatefulCaseClient:
+    """Имитирует Testy с изменяемым кейсом, метками проекта и управляемыми сбоями"""
+
+    config = type("Config", (), {"project_id": 13})()
+
+    def __init__(
+        self,
+        case,
+        labels,
+        *,
+        write_error=None,
+        apply_on_error=None,
+        reconcile_error=None,
+        read_error=None,
+        drift_after_first_read=False,
+        mismatch=False,
+    ):
+        self.case = copy.deepcopy(case)
+        self.labels = [dict(item) for item in labels]
+        self.puts = 0
+        self.reads = 0
+        self.write_error = write_error
+        self.apply_on_error = apply_on_error
+        self.reconcile_error = reconcile_error
+        self.read_error = read_error
+        self.drift_after_first_read = drift_after_first_read
+        self.mismatch = mismatch
+
+    def close(self):
+        pass
+
+    def paginate(self, _path, *, params=None, page=1, page_size=200, operation=None):
+        del params, page, page_size, operation
+        return {"results": [dict(item) for item in self.labels], "next_page": None}
+
+    def _apply(self, payload, *, attributes=True, labels=True):
+        for field in ("name", "suite", "project", "scenario", "expected", "setup", "teardown", "description"):
+            if field in payload:
+                self.case[field] = payload[field]
+        if attributes and "attributes" in payload:
+            self.case["attributes"] = dict(payload["attributes"])
+        if labels and "labels" in payload:
+            self.case["labels"] = [dict(item) for item in payload["labels"]]
+        self.case["version"] = int(self.case.get("version", 0)) + 1
+
+    def request(self, _method, _path, *, json=None, operation=None, params=None):
+        del params
+        if operation == "case_get":
+            self.reads += 1
+            if self.read_error is not None:
+                raise self.read_error
+            if self.reads > 1 and self.reconcile_error is not None:
+                raise self.reconcile_error
+            snapshot = copy.deepcopy(self.case)
+            if self.drift_after_first_read and self.reads == 1:
+                self.case["version"] = int(self.case["version"]) + 1
+            return snapshot
+        if operation == "case_update":
+            self.puts += 1
+            if self.write_error is not None:
+                if self.apply_on_error == "all":
+                    self._apply(json)
+                elif self.apply_on_error == "labels":
+                    self._apply(json, attributes=False)
+                raise self.write_error
+            self._apply(json, attributes=not self.mismatch)
+            return {"id": self.case["id"]}
+        raise AssertionError(f"unexpected Testy operation {operation}")
+
+
+PROJECT_LABELS = [
+    {"id": 1, "name": "status:new", "color": "blue"},
+    {"id": 2, "name": "smoke", "color": "green"},
+    {"id": 3, "name": "status:auto", "color": "grey"},
+    {"id": 4, "name": "status:rev", "color": "yellow"},
+]
+
+
+def primary_case(**overrides):
+    """Возвращает кейс основного сценария синхронизации метаданных"""
+
+    case = {
+        "id": 7,
+        "name": "Поиск блогов по стране",
+        "project": 13,
+        "version": 7,
+        "attributes": {},
+        "labels": [{"id": 1, "name": "status:new"}, {"id": 2, "name": "smoke"}],
+    }
+    case.update(overrides)
+    return case
+
+
+def test_autotest_metadata_sync_rejects_blank_auto_name_before_transport():
+    for auto_name in ("", "   ", "\n\t"):
+        client = StatefulCaseClient(primary_case(), PROJECT_LABELS)
+        service = service_module.TestyService(client)
+
+        with pytest.raises(service_module.TestyError) as excinfo:
+            service.autotest_metadata_sync(7, auto_name, replace_status_new=True)
+
+        error = excinfo.value
+        assert error.code == "validation_error"
+        assert error.operation == "autotest_metadata_sync"
+        assert error.resource == "case:7"
+        assert error.data == {
+            "status": "blocked",
+            "case_id": 7,
+            "stage": "input_validation",
+            "partial_mutation": "none",
+        }
+        assert client.reads == 0
+        assert client.puts == 0
+
+
+def test_autotest_metadata_sync_rejects_blank_auto_name_at_the_schema():
+    server = server_module.build_server(FakeService)
+    result = invoke(
+        server,
+        "testy_autotest_metadata_sync",
+        {"case_id": 7, "auto_name": "", "replace_status_new": True},
+    )
+
+    assert result.is_error is True
+    assert result.structured_content["code"] == "validation_error"
+    assert "data" not in result.structured_content
+
+
+def test_autotest_metadata_sync_blocks_when_the_case_is_missing():
+    client = StatefulCaseClient(
+        primary_case(),
+        PROJECT_LABELS,
+        read_error=service_module.TestyError("not_found", "Testy resource was not found", operation="case_get"),
+    )
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as excinfo:
+        service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True)
+
+    error = excinfo.value
+    assert error.code == "not_found"
+    assert error.retryable is False
+    assert error.data["stage"] == "precondition_read"
+    assert error.data["partial_mutation"] == "none"
+    assert client.puts == 0
+
+
+def test_autotest_metadata_sync_blocks_without_a_concurrency_token_and_without_put():
+    case = primary_case()
+    del case["version"]
+    client = StatefulCaseClient(case, PROJECT_LABELS)
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as excinfo:
+        service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True)
+
+    error = excinfo.value
+    assert error.code == "upstream_error"
+    assert error.data["stage"] == "precondition_read"
+    assert error.data["partial_mutation"] == "none"
+    assert client.puts == 0
+
+
+def test_autotest_metadata_sync_rejects_a_stale_token_without_put():
+    client = StatefulCaseClient(primary_case(), PROJECT_LABELS, drift_after_first_read=True)
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as excinfo:
+        service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True)
+
+    error = excinfo.value
+    assert error.code == "conflict"
+    assert error.retryable is False
+    assert error.data["stage"] == "write"
+    assert error.data["partial_mutation"] == "none"
+    assert client.puts == 0
+
+
+def test_autotest_metadata_sync_verifies_the_primary_flow():
+    client = StatefulCaseClient(primary_case(), PROJECT_LABELS)
+    service = service_module.TestyService(client)
+
+    result = service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True)
+
+    assert client.puts == 1
+    assert result == {
+        "status": "verified",
+        "case_id": 7,
+        "auto_name": "test_search_by_country",
+        "labels": ["smoke", "status:auto", "status:rev"],
+        "status_new_replaced": True,
+        "changed_fields": ["attributes.auto_name", "labels"],
+        "version": 8,
+        "proof": (
+            "metadata sync proof: auto_name=test_search_by_country; label=status:auto verified for Testy case 7; "
+            "status:new replaced with status:rev"
+        ),
+    }
+    assert client.case["attributes"]["auto_name"] == "test_search_by_country"
+    assert {item["id"] for item in client.case["labels"]} == {2, 3, 4}
+
+
+def test_autotest_metadata_sync_is_a_noop_when_the_target_state_holds():
+    case = primary_case(
+        attributes={"auto_name": "test_search_by_country"},
+        labels=[{"id": 2, "name": "smoke"}, {"id": 3, "name": "status:auto"}],
+    )
+    client = StatefulCaseClient(case, PROJECT_LABELS)
+    service = service_module.TestyService(client)
+
+    result = service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True)
+
+    assert client.puts == 0
+    assert result["status"] == "verified"
+    assert result["version"] == 7
+    assert result["changed_fields"] == []
+    assert result["labels"] == ["smoke", "status:auto"]
+    assert result["status_new_replaced"] is False
+    assert result["proof"] == (
+        "metadata sync proof: auto_name=test_search_by_country; label=status:auto verified for Testy case 7"
+    )
+
+
+def test_autotest_metadata_sync_adds_the_missing_status_auto_label():
+    case = primary_case(attributes={"auto_name": "test_search_by_country"})
+    client = StatefulCaseClient(case, PROJECT_LABELS)
+    service = service_module.TestyService(client)
+
+    result = service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=False)
+
+    assert client.puts == 1
+    assert result["status"] == "verified"
+    assert result["changed_fields"] == ["labels"]
+    assert result["labels"] == ["smoke", "status:auto", "status:new"]
+    assert result["status_new_replaced"] is False
+    assert {item["id"] for item in client.case["labels"]} == {1, 2, 3}
+
+
+def test_autotest_metadata_sync_without_status_new_leaves_status_rev_untouched():
+    case = primary_case(labels=[{"id": 2, "name": "smoke"}, {"id": 3, "name": "status:auto"}])
+    client = StatefulCaseClient(case, PROJECT_LABELS)
+    service = service_module.TestyService(client)
+
+    result = service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True)
+
+    assert client.puts == 1
+    assert result["status"] == "verified"
+    assert result["status_new_replaced"] is False
+    assert result["changed_fields"] == ["attributes.auto_name"]
+    assert result["labels"] == ["smoke", "status:auto"]
+    assert "status:rev" not in {item["name"] for item in client.case["labels"]}
+    assert result["proof"] == (
+        "metadata sync proof: auto_name=test_search_by_country; label=status:auto verified for Testy case 7"
+    )
+
+
+def test_autotest_metadata_sync_preserves_every_unrelated_label_id():
+    case = primary_case(
+        labels=[
+            {"id": 1, "name": "status:new"},
+            {"id": 2, "name": "smoke"},
+            {"id": 9, "name": "negative"},
+            {"id": 11, "name": "azure_workitem_id:412"},
+        ]
+    )
+    client = StatefulCaseClient(case, [*PROJECT_LABELS, {"id": 9, "name": "negative"}, {"id": 11, "name": "x"}])
+    service = service_module.TestyService(client)
+
+    result = service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True)
+
+    assert client.puts == 1
+    assert result["labels"] == ["azure_workitem_id:412", "negative", "smoke", "status:auto", "status:rev"]
+    assert {item["id"] for item in client.case["labels"]} == {2, 3, 4, 9, 11}
+
+
+def test_autotest_metadata_sync_blocks_on_case_update_mismatch():
+    client = StatefulCaseClient(primary_case(), PROJECT_LABELS, mismatch=True)
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as excinfo:
+        service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True)
+
+    error = excinfo.value
+    assert error.code == "verification_failed"
+    assert error.retryable is False
+    assert error.data["stage"] == "final_verification"
+    assert error.data["partial_mutation"] == "confirmed"
+    assert error.data["case_id"] == 7
+    assert error.data["auto_name"] is None
+    assert error.data["labels"] == ["smoke", "status:auto", "status:rev"]
+
+
+def test_autotest_metadata_sync_reconciles_a_lost_write_response_to_verified():
+    write_error = service_module.TestyError("upstream_error", "Testy request failed", retryable=True)
+    client = StatefulCaseClient(
+        primary_case(), PROJECT_LABELS, write_error=write_error, apply_on_error="all"
+    )
+    service = service_module.TestyService(client)
+
+    result = service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True)
+
+    assert client.puts == 1
+    assert result["status"] == "verified"
+    assert result["version"] == 8
+    assert result["labels"] == ["smoke", "status:auto", "status:rev"]
+
+
+def test_autotest_metadata_sync_reports_a_partial_write_as_confirmed():
+    write_error = service_module.TestyError("upstream_error", "Testy request failed", retryable=True)
+    client = StatefulCaseClient(
+        primary_case(), PROJECT_LABELS, write_error=write_error, apply_on_error="labels"
+    )
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as excinfo:
+        service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True)
+
+    error = excinfo.value
+    assert error.code == "upstream_error"
+    assert error.retryable is True
+    assert error.data["stage"] == "write"
+    assert error.data["partial_mutation"] == "confirmed"
+    assert client.puts == 1
+
+
+def test_autotest_metadata_sync_reports_an_unreadable_reconciliation_as_possible():
+    write_error = service_module.TestyError("upstream_error", "Testy request failed", retryable=True)
+    client = StatefulCaseClient(
+        primary_case(),
+        PROJECT_LABELS,
+        write_error=write_error,
+        apply_on_error="none",
+        reconcile_error=service_module.TestyError("upstream_error", "Testy request timed out", retryable=True),
+    )
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as excinfo:
+        service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True)
+
+    error = excinfo.value
+    assert error.code == "upstream_error"
+    assert error.data["stage"] == "write"
+    assert error.data["partial_mutation"] == "possible"
+
+
+def test_autotest_metadata_sync_reports_an_unchanged_case_after_a_lost_write_as_none():
+    write_error = service_module.TestyError("upstream_error", "Testy request failed", retryable=True)
+    client = StatefulCaseClient(primary_case(), PROJECT_LABELS, write_error=write_error, apply_on_error="none")
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as excinfo:
+        service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True)
+
+    assert excinfo.value.data["partial_mutation"] == "none"
+
+
+def test_autotest_metadata_sync_surface_carries_no_upstream_secret_detail(monkeypatch):
+    monkeypatch.setenv("TESTY_PASSWORD", "hunter2")
+    secret = '{"password": "hunter2", "api_token": "sekrit"}'
+    write_error = service_module.TestyError(
+        "upstream_error",
+        "Testy request failed",
+        retryable=True,
+        data={"upstream_detail": secret},
+    )
+    client = StatefulCaseClient(
+        primary_case(),
+        PROJECT_LABELS,
+        write_error=write_error,
+        apply_on_error="none",
+        reconcile_error=service_module.TestyError(
+            "upstream_error", "Testy request timed out", retryable=True, data={"upstream_detail": secret}
+        ),
+    )
+    server = server_module.build_server(lambda: service_module.TestyService(client))
+
+    result = invoke(
+        server,
+        "testy_autotest_metadata_sync",
+        {"case_id": 7, "auto_name": "test_search_by_country", "replace_status_new": True},
+    )
+
+    assert result.is_error is True
+    body = result.structured_content
+    assert body["code"] == "upstream_error"
+    assert body["data"] == {
+        "status": "blocked",
+        "case_id": 7,
+        "stage": "write",
+        "partial_mutation": "possible",
+    }
+    assert "hunter2" not in json.dumps(body, ensure_ascii=False)
+    assert "sekrit" not in json.dumps(body, ensure_ascii=False)
+    assert "hunter2" not in result.content[0].text
+    error = McpError.from_body(body)
+    assert "hunter2" not in str(error)
+    assert "sekrit" not in error.data.__repr__()
+
+
+def test_public_client_maps_autotest_metadata_sync_arguments(monkeypatch):
+    captured = {}
+
+    def fake_call_tool(_self, name, arguments):
+        captured.update(name=name, arguments=arguments)
+        return {"status": "verified"}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    assert client.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True) == {
+        "status": "verified"
+    }
+    assert captured == {
+        "name": "testy_autotest_metadata_sync",
+        "arguments": {"case_id": 7, "auto_name": "test_search_by_country", "replace_status_new": True},
+    }
+
+
+def test_autotest_metadata_sync_catalog_entry_and_capability():
+    server = server_module.build_server(FakeService)
+    tools = asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools
+    by_name = {tool.name: tool for tool in tools}
+    tool = by_name["testy_autotest_metadata_sync"]
+
+    assert len(tools) == 68
+    assert tool.input_schema["required"] == ["case_id", "auto_name", "replace_status_new"]
+    assert tool.input_schema["additionalProperties"] is False
+    assert tool.input_schema["properties"]["case_id"]["minimum"] == 1
+    assert tool.input_schema["properties"]["auto_name"]["minLength"] == 1
+    assert tool.input_schema["properties"]["replace_status_new"]["type"] == "boolean"
+    assert tool.annotations.idempotent_hint is True
+    assert tool.annotations.destructive_hint is True
+    assert tool.annotations.read_only_hint is False
+
+    capabilities = service_module.TestyService(
+        type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+    ).capabilities()
+    assert "autotest_metadata_sync" in capabilities["case"]
+
+
+def _skill_frontmatter(path):
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("---\n")
+    head = text.split("\n---", 1)[0][4:]
+    fields = {}
+    for line in head.splitlines():
+        if line and not line.startswith((" ", "-")) and ":" in line:
+            key, value = line.split(":", 1)
+            fields[key.strip()] = value.strip()
+    return fields
+
+
+def test_bundled_autotest_metadata_skill_and_calibration_are_discoverable():
+    root = Path(server_module.__file__).resolve().parents[2]
+    skill = root / "skills" / "testy-autotest-metadata" / "SKILL.md"
+    frontmatter = _skill_frontmatter(skill)
+
+    assert frontmatter["name"] == skill.parent.name == "testy-autotest-metadata"
+    assert len(frontmatter["description"]) <= 1024
+    assert frontmatter["description"].startswith("Shipped by the testy plugin and needs its MCP server.")
+    assert "compatibility" in frontmatter
+    body = skill.read_text(encoding="utf-8")
+    assert "testy_autotest_metadata_sync" in body
+    assert "testy_config" in body
+
+    calibration = root / "skills" / "testy-manual-review" / "references" / "a client project-calibration.md"
+    calibration_text = calibration.read_text(encoding="utf-8")
+    assert "testy-autotest-metadata" in calibration_text
+    assert "TESTY_REVIEW_CALIBRATION" not in calibration_text
+    assert "review_calibration" not in calibration_text
+
+    review_skill = (root / "skills" / "testy-manual-review" / "SKILL.md").read_text(encoding="utf-8")
+    standard = (root / "skills" / "testy-manual-review" / "references" / "review_standard.md").read_text(
+        encoding="utf-8"
+    )
+    assert "references/a client project-calibration.md" in review_skill
+    assert "references/a client project-calibration.md" in standard
+    assert "review_calibration" not in review_skill
+    assert "review_calibration" not in standard
+
+    search_skill = (root / "skills" / "testy-case-search" / "SKILL.md").read_text(encoding="utf-8")
+    assert "testy-autotest-metadata" in search_skill

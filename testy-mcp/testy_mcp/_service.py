@@ -42,6 +42,12 @@ TEST_MUTABLE_FIELDS = {"assignee"}
 COMMENT_MODELS = {"testcase", "test", "testresult", "testplan"}
 MAX_PAGINATION_PAGES = 1_000
 
+AUTOTEST_METADATA_OPERATION = "autotest_metadata_sync"
+AUTO_LABEL = "status:auto"
+REV_LABEL = "status:rev"
+NEW_LABEL = "status:new"
+RECONCILABLE_ERROR_CODES = {"upstream_error", "rate_limited"}
+
 
 def _reference_ids(items: Iterable[Any] | None) -> list[Any]:
     """Возвращает идентификаторы ссылочных сущностей без пустых значений"""
@@ -111,6 +117,127 @@ def _hierarchy_test_ids(nodes: list[dict[str, Any]]) -> list[int]:
         test_ids.extend(int(test["id"]) for test in node.get("tests", []) if test.get("id") is not None)
         test_ids.extend(_hierarchy_test_ids(node.get("children", [])))
     return test_ids
+
+
+def _error_message(error: TestyError) -> str:
+    """Возвращает исходное сообщение ошибки без служебного префикса"""
+
+    return str(error.args[0]) if error.args else str(error)
+
+
+def _case_labels(value: dict[str, Any]) -> list[dict[str, Any]]:
+    """Возвращает метки кейса, у которых есть идентификатор"""
+
+    return [
+        item for item in value.get("labels") or [] if isinstance(item, dict) and item.get("id") is not None
+    ]
+
+
+def _label_ids(value: dict[str, Any]) -> set[Any]:
+    """Возвращает идентификаторы меток кейса"""
+
+    return {item["id"] for item in _case_labels(value)}
+
+
+def _label_names(value: dict[str, Any]) -> set[Any]:
+    """Возвращает имена меток кейса без пустых значений"""
+
+    return {item.get("name") for item in _case_labels(value) if item.get("name") is not None}
+
+
+def _autotest_blocked(
+    code: str,
+    message: str,
+    case_id: int,
+    stage: str,
+    partial_mutation: str,
+    *,
+    retryable: bool = False,
+    status_code: int | None = None,
+    observations: dict[str, Any] | None = None,
+) -> TestyError:
+    """Собирает безопасную ошибку синхронизации метаданных автотеста"""
+
+    data: dict[str, Any] = {
+        "status": "blocked",
+        "case_id": case_id,
+        "stage": stage,
+        "partial_mutation": partial_mutation,
+    }
+    if observations:
+        data.update(observations)
+    return TestyError(
+        code,
+        message,
+        operation=AUTOTEST_METADATA_OPERATION,
+        resource=f"case:{case_id}",
+        retryable=retryable,
+        status_code=status_code,
+        data=data,
+    )
+
+
+def _autotest_observations(value: Any) -> dict[str, Any]:
+    """Возвращает наблюдаемые целевые поля кейса для безопасного отчёта"""
+
+    if not isinstance(value, dict):
+        return {}
+    return {"auto_name": _field_value(value, "auto_name"), "labels": sorted(_label_names(value), key=str)}
+
+
+def _autotest_unchanged(fresh: dict[str, Any], final: dict[str, Any]) -> bool:
+    """Проверяет, что ни одно целевое поле не изменилось относительно свежего чтения"""
+
+    return _field_value(fresh, "auto_name") == _field_value(final, "auto_name") and _label_ids(
+        fresh
+    ) == _label_ids(final)
+
+
+def _autotest_target_holds(
+    final: dict[str, Any], auto_name: str, fresh_labels: list[dict[str, Any]], replacement_applies: bool
+) -> bool:
+    """Проверяет полное целевое состояние кейса после синхронизации"""
+
+    if _version(final) is None or not TestyService._same_field("auto_name", auto_name, final):
+        return False
+    final_ids = _label_ids(final)
+    final_names = _label_names(final)
+    if AUTO_LABEL not in final_names:
+        return False
+    for item in fresh_labels:
+        if item["id"] in final_ids:
+            continue
+        if replacement_applies and item.get("name") == NEW_LABEL:
+            continue
+        return False
+    if replacement_applies and (NEW_LABEL in final_names or REV_LABEL not in final_names):
+        return False
+    return True
+
+
+def _autotest_verified(
+    fresh: dict[str, Any], final: dict[str, Any], case_id: int, auto_name: str, replacement_applies: bool
+) -> dict[str, Any]:
+    """Собирает подтверждённый результат синхронизации метаданных автотеста"""
+
+    changed: list[str] = []
+    if _field_value(fresh, "auto_name") != _field_value(final, "auto_name"):
+        changed.append("attributes.auto_name")
+    if _label_ids(fresh) != _label_ids(final):
+        changed.append("labels")
+    proof = f"metadata sync proof: auto_name={auto_name}; label={AUTO_LABEL} verified for Testy case {case_id}"
+    if replacement_applies:
+        proof = f"{proof}; {NEW_LABEL} replaced with {REV_LABEL}"
+    return {
+        "status": "verified",
+        "case_id": case_id,
+        "auto_name": auto_name,
+        "labels": sorted(_label_names(final), key=str),
+        "status_new_replaced": replacement_applies,
+        "changed_fields": changed,
+        "version": _version(final),
+        "proof": proof,
+    }
 
 
 class TestyService:
@@ -513,6 +640,7 @@ class TestyService:
                 "version_restore",
                 "tests",
                 "labels",
+                "autotest_metadata_sync",
             ],
             "plan": [
                 "list",
@@ -560,7 +688,6 @@ class TestyService:
             "settings_file": str(transport.HOME_CONFIG_PATH),
             "base_url": settings.base_url,
             "project_id": settings.project_id,
-            "review_calibration": settings.review_calibration,
         }
 
     def case_list(
@@ -1097,6 +1224,150 @@ class TestyService:
             if (item.get("id") if isinstance(item, dict) else item) not in target_ids
         ]
         return self.case_update(case_id, {"labels": labels}, expected_version=expected_version)
+
+    def autotest_metadata_sync(self, case_id: int, auto_name: str, *, replace_status_new: bool) -> dict[str, Any]:
+        """Связывает кейс с автотестом и приводит его метки к согласованному состоянию"""
+
+        if not isinstance(auto_name, str) or not auto_name.strip():
+            raise _autotest_blocked(
+                "validation_error",
+                "auto_name must be a non-blank string",
+                case_id,
+                "input_validation",
+                "none",
+            )
+        try:
+            case = self.case_get(case_id)
+        except TestyError as exc:
+            raise _autotest_blocked(
+                exc.code,
+                _error_message(exc),
+                case_id,
+                "precondition_read",
+                "none",
+                retryable=exc.retryable,
+                status_code=exc.status_code,
+            ) from exc
+        token = _version(case)
+        if token is None:
+            raise _autotest_blocked(
+                "upstream_error",
+                "Testy returned a case without a version",
+                case_id,
+                "precondition_read",
+                "none",
+            )
+        fresh_labels = _case_labels(case)
+        fresh_names = _label_names(case)
+        replacement_applies = bool(replace_status_new) and NEW_LABEL in fresh_names
+        required = [AUTO_LABEL, REV_LABEL] if replacement_applies else [AUTO_LABEL]
+        missing = [name for name in required if name not in fresh_names]
+        definitions: dict[Any, dict[str, Any]] = {}
+        if missing:
+            try:
+                available = self._all_results(
+                    lambda page: self.label_list(project_id=case.get("project"), page=page, page_size=200)
+                )
+            except TestyError as exc:
+                raise _autotest_blocked(
+                    exc.code,
+                    _error_message(exc),
+                    case_id,
+                    "label_resolution",
+                    "none",
+                    retryable=exc.retryable,
+                    status_code=exc.status_code,
+                ) from exc
+            indexed = {
+                item.get("name"): item
+                for item in available
+                if isinstance(item, dict) and item.get("id") is not None
+            }
+            absent = [name for name in missing if name not in indexed]
+            if absent:
+                raise _autotest_blocked(
+                    "not_found", f"Labels not found: {', '.join(absent)}", case_id, "label_resolution", "none"
+                )
+            definitions = {name: indexed[name] for name in missing}
+        target: dict[Any, dict[str, Any]] = {}
+        for item in fresh_labels:
+            if replacement_applies and item.get("name") == NEW_LABEL:
+                continue
+            target[item["id"]] = item
+        for name in required:
+            definition = definitions.get(name) or next(
+                (item for item in fresh_labels if item.get("name") == name), None
+            )
+            target[definition["id"]] = definition
+        target_ids = set(target)
+        patch: dict[str, Any] = {"auto_name": auto_name}
+        if _label_ids(case) != target_ids:
+            patch["labels"] = [target[label_id] for label_id in sorted(target)]
+
+        def blocked(code, message, stage, partial_mutation, **kwargs):
+            """Собирает ошибку синхронизации для этого кейса"""
+
+            return _autotest_blocked(code, message, case_id, stage, partial_mutation, **kwargs)
+
+        def holds(candidate):
+            """Проверяет целевое состояние конкретного чтения кейса"""
+
+            return _autotest_target_holds(candidate, auto_name, fresh_labels, replacement_applies)
+
+        if _field_value(case, "auto_name") == auto_name and _label_ids(case) == target_ids:
+            final = case
+        else:
+            try:
+                result = self.case_update(case_id, patch, expected_version=token)
+            except TestyError as exc:
+                if exc.code == "conflict" or exc.code not in RECONCILABLE_ERROR_CODES:
+                    raise blocked(
+                        exc.code,
+                        _error_message(exc),
+                        "write",
+                        "none",
+                        retryable=exc.retryable if exc.code != "conflict" else False,
+                        status_code=exc.status_code,
+                    ) from exc
+                try:
+                    final = self.case_get(case_id)
+                except TestyError:
+                    raise blocked(
+                        exc.code,
+                        _error_message(exc),
+                        "write",
+                        "possible",
+                        retryable=exc.retryable,
+                        status_code=exc.status_code,
+                    ) from exc
+                if not holds(final):
+                    raise blocked(
+                        exc.code,
+                        _error_message(exc),
+                        "write",
+                        "none" if _autotest_unchanged(case, final) else "confirmed",
+                        retryable=exc.retryable,
+                        status_code=exc.status_code,
+                    ) from exc
+            else:
+                if result["verification_status"] != "verified":
+                    raise blocked(
+                        "verification_failed",
+                        f"Testy did not confirm the autotest metadata for case {case_id}",
+                        "final_verification",
+                        "confirmed",
+                        observations=_autotest_observations(result.get("after")),
+                    )
+                final = result["after"]
+        if not holds(final):
+            raise blocked(
+                "verification_failed",
+                f"Testy did not confirm the autotest metadata for case {case_id}",
+                "final_verification",
+                "confirmed",
+                observations=_autotest_observations(final),
+            )
+        return _autotest_verified(case, final, case_id, auto_name, replacement_applies)
 
     def suite_get(self, suite_id: int) -> dict[str, Any]:
         """Возвращает набор кейсов по идентификатору"""

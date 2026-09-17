@@ -29,7 +29,6 @@ TESTY_USERNAME=
 TESTY_PASSWORD=
 # TESTY_API_TOKEN=
 # TESTY_ENV_FILE=
-# TESTY_REVIEW_CALIBRATION=
 """
 EMPTY_BODY_OPERATIONS = {"case_archive", "case_restore"}
 SENSITIVE_KEY_MARKERS = ("password", "token", "authorization", "cookie", "csrf", "secret")
@@ -50,7 +49,6 @@ def _clear_empty_testy_env() -> None:
         "TESTY_API_TIMEOUT",
         "TESTY_PAGE_SIZE",
         "TESTY_ENV_FILE",
-        "TESTY_REVIEW_CALIBRATION",
     ):
         if getenv(name) == "":
             environ.pop(name, None)
@@ -202,7 +200,6 @@ class TestyConfig:
     verify_ssl: bool
     timeout: float
     page_size: int
-    review_calibration: str | None = None
 
     @classmethod
     def from_env(cls) -> TestyConfig:
@@ -241,7 +238,6 @@ class TestyConfig:
             verify_ssl=as_bool(getenv("TESTY_VERIFY_SSL"), True),
             timeout=max(timeout, 0.1),
             page_size=as_int(getenv("TESTY_PAGE_SIZE"), 100, maximum=200),
-            review_calibration=getenv("TESTY_REVIEW_CALIBRATION"),
         )
 
 

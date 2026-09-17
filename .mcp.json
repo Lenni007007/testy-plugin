@@ -10,8 +10,7 @@
         "TESTY_USERNAME": "${TESTY_USERNAME:-}",
         "TESTY_PASSWORD": "${TESTY_PASSWORD:-}",
         "TESTY_API_TOKEN": "${TESTY_API_TOKEN:-}",
-        "TESTY_ENV_FILE": "${TESTY_ENV_FILE:-}",
-        "TESTY_REVIEW_CALIBRATION": "${TESTY_REVIEW_CALIBRATION:-}"
+        "TESTY_ENV_FILE": "${TESTY_ENV_FILE:-}"
       }
     }
   }

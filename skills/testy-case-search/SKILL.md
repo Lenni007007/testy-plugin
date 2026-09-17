@@ -78,13 +78,14 @@ It prints JSON: the Testy case IDs bound in that codebase's `tests/` tree, and `
 2. Read the candidates through `testy_case_list`: the probe label (`status:new` for `manual`, `status:rev` for `auto`), the suite filter when one is given, `page_size` up to 200, and the next page until `next_page` is empty. Keep the count of cases read with the probe label.
 3. Filter locally, because a label filter is a union: drop archived cases and every case whose `labels` fail the mode criterion.
 4. In `manual` without `--include-mine`, resolve each surviving candidate's creator through `testy_case_history` and drop the cases created by the current user, keeping their IDs for the report.
-5. Cross-check the codebase with the bundled script: a candidate whose ID is already bound there is not a candidate. Report those separately as label lag, because the project's own authoring skills own Testy metadata synchronization; this skill never relabels a case. When the codebase has no `tests/` tree, report the cross-check as skipped.
+5. Cross-check the codebase with the bundled script: a candidate whose ID is already bound there is not a candidate. Report those separately as label lag, because the plugin's `testy-autotest-metadata` skill owns Testy metadata synchronization; this skill never relabels a case. When the codebase has no `tests/` tree, report the cross-check as skipped.
 6. Render the report exactly as the standard in `references/case_search_standard.md` requires; the standard also defines the gates a result must pass before it is reported.
-7. When the user chooses a case, hand its ID to the project's Testy authoring skill; this skill never starts authoring and never writes to Testy.
+7. When the user chooses a case, hand its ID to the plugin's `testy-autotest-metadata` skill for the metadata binding; this skill never starts authoring and never writes to Testy.
 
 ## Related Sources
 
 - `references/case_search_standard.md`
 - the bundled `scripts/case_bindings.py`
 - the plugin's own `README.md` (plugin installation, settings chain, and Testy credentials)
+- `testy-autotest-metadata` — the plugin skill that performs the verified metadata binding for a chosen case
 - `testy-manual-review` — the plugin skill that reviews the quality of manual cases found by this search
