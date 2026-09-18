@@ -151,6 +151,12 @@ def tool_definitions() -> list[types.Tool]:
             read_only=True,
         ),
         _tool(
+            "testy_case_snapshot",
+            "Get one Testy case wrapped in the canonical offline-snapshot envelope: fetched_at plus the full case payload.",
+            _schema({"case_id": ID}, ["case_id"]),
+            read_only=True,
+        ),
+        _tool(
             "testy_case_history",
             "Get immutable Testy case history.",
             _schema({"case_id": ID, "page": PAGE, "page_size": PAGE_SIZE}, ["case_id"]),
@@ -843,6 +849,7 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
                     arguments["functional_coverage"], project_id=arguments.get("project_id")
                 ),
                 "testy_case_get": lambda: service.case_get(arguments["case_id"]),
+                "testy_case_snapshot": lambda: service.case_snapshot(arguments["case_id"]),
                 "testy_case_history": lambda: service.case_history(**arguments),
                 "testy_suite_get": lambda: service.suite_get(arguments["suite_id"]),
                 "testy_plan_list": lambda: service.plan_list(**arguments),

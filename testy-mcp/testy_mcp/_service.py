@@ -641,6 +641,7 @@ class TestyService:
                 "tests",
                 "labels",
                 "autotest_metadata_sync",
+                "snapshot",
             ],
             "plan": [
                 "list",
@@ -764,6 +765,12 @@ class TestyService:
         if version is not None:
             request_kwargs["params"] = {"ver": version}
         return self.client.request("GET", EPs.test_case_detail.format(case_id=case_id), **request_kwargs)
+
+    def case_snapshot(self, case_id: int) -> dict[str, Any]:
+        """Возвращает кейс в каноническом конверте офлайн-снапшота"""
+
+        fetched_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {"fetched_at": fetched_at, "case": self.case_get(case_id)}
 
     def case_history(self, case_id: int, *, page: int = 1, page_size: int | None = None) -> dict[str, Any]:
         """Возвращает страницу истории версий кейса"""

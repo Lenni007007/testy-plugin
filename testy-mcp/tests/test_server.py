@@ -8,6 +8,7 @@ import dataclasses
 import importlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import ClassVar
@@ -151,6 +152,52 @@ def test_case_restore_version_verifies_archive_state():
     result = service.case_restore_version(5, 2, expected_version=3, confirmation="5")
 
     assert result["verification_status"] == "mismatch"
+
+
+class SnapshotClient:
+    config = type("Config", (), {"project_id": 13})()
+
+    def __init__(self):
+        self.calls = []
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        self.calls.append((method, path, operation, params))
+        return {
+            "id": 5189,
+            "name": "Search by country",
+            "suite": {"id": 7, "name": "filters"},
+            "steps": [{"id": 1, "name": "open", "scenario": "s", "expected": "e"}],
+            "attributes": {"auto_name": "test_search_by_country"},
+        }
+
+    def close(self):
+        pass
+
+
+def test_case_snapshot_wraps_case_get_in_the_canonical_envelope():
+    server = server_module.build_server(FakeService)
+    tools = asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools
+    tool = next(item for item in tools if item.name == "testy_case_snapshot")
+
+    assert tool.annotations.read_only_hint is True
+    assert tool.input_schema["additionalProperties"] is False
+    assert tool.input_schema["required"] == ["case_id"]
+
+    capabilities = service_module.TestyService(
+        type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+    ).capabilities()
+    assert "snapshot" in capabilities["case"]
+
+    client = SnapshotClient()
+    service = service_module.TestyService(client)
+    result = invoke(server_module.build_server(lambda: service), "testy_case_snapshot", {"case_id": 5189})
+
+    assert result.is_error is False
+    envelope = result.structured_content["data"]
+    assert set(envelope) == {"fetched_at", "case"}
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", envelope["fetched_at"])
+    assert envelope["case"] == service.case_get(5189)
+    assert [call[2] for call in client.calls] == ["case_get", "case_get"]
 
 
 def invoke(server, name, arguments):
@@ -2782,7 +2829,7 @@ def test_autotest_metadata_sync_catalog_entry_and_capability():
     by_name = {tool.name: tool for tool in tools}
     tool = by_name["testy_autotest_metadata_sync"]
 
-    assert len(tools) == 68
+    assert len(tools) == 69
     assert tool.input_schema["required"] == ["case_id", "auto_name", "replace_status_new"]
     assert tool.input_schema["additionalProperties"] is False
     assert tool.input_schema["properties"]["case_id"]["minimum"] == 1

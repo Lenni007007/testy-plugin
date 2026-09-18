@@ -236,6 +236,11 @@ class TestyMcpClient:
 
         return self.call_tool("testy_case_get", {"case_id": case_id})
 
+    def case_snapshot(self, case_id: int) -> dict[str, Any]:
+        """Возвращает кейс в конверте офлайн-снапшота с временем снятия"""
+
+        return self.call_tool("testy_case_snapshot", {"case_id": case_id})
+
     def case_list(
         self,
         *,
