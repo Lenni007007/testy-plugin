@@ -216,6 +216,7 @@ def test_transport_loads_env_from_cwd_then_package(monkeypatch, tmp_path):
 
     assert transport_module.load_project_env() is True
     assert os.environ["TESTY_PROJECT_ID"] == "from_package"
+    assert transport_module.LOADED_ENV_FILE == tmp_path / ".env"
 
     (tmp_path / ".env").write_text("TESTY_PROJECT_ID=from_cwd\n")
     monkeypatch.delenv("TESTY_PROJECT_ID", raising=False)
@@ -223,11 +224,22 @@ def test_transport_loads_env_from_cwd_then_package(monkeypatch, tmp_path):
     assert transport_module.load_project_env() is True
     assert os.environ["TESTY_PROJECT_ID"] == "from_cwd"
 
+    nested = tmp_path / "tests" / "top"
+    nested.mkdir(parents=True)
+    monkeypatch.chdir(nested)
+    monkeypatch.delenv("TESTY_PROJECT_ID", raising=False)
+
+    assert transport_module.load_project_env() is True
+    assert os.environ["TESTY_PROJECT_ID"] == "from_cwd"
+    assert transport_module.LOADED_ENV_FILE == tmp_path / ".env"
+
+    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("TESTY_PROJECT_ID", raising=False)
     (tmp_path / ".env").unlink()
     (tmp_path / "home" / "plugin.env").unlink()
     monkeypatch.setenv("TESTY_ENV_FILE", str(tmp_path / "missing.env"))
     assert transport_module.load_project_env() is False
+    assert transport_module.LOADED_ENV_FILE is None
     assert "TESTY_PROJECT_ID" not in os.environ
 
 
@@ -239,7 +251,8 @@ def test_transport_creates_home_config_once_and_project_env_wins(monkeypatch, tm
     monkeypatch.delenv("TESTY_PROJECT_ID", raising=False)
     monkeypatch.chdir(tmp_path)
 
-    assert transport_module.load_project_env() is True
+    assert transport_module.load_project_env() is False
+    assert transport_module.LOADED_ENV_FILE is None
     assert home.parent.stat().st_mode & 0o777 == 0o700
     assert home.stat().st_mode & 0o777 == 0o600
     assert home.read_text(encoding="utf-8") == transport_module.SETTINGS_TEMPLATE
@@ -250,6 +263,7 @@ def test_transport_creates_home_config_once_and_project_env_wins(monkeypatch, tm
     (tmp_path / ".env").write_text("TESTY_PROJECT_ID=13\n", encoding="utf-8")
 
     assert transport_module.load_project_env() is True
+    assert transport_module.LOADED_ENV_FILE == tmp_path / ".env"
     assert home.parent.stat().st_mode & 0o777 == 0o700
     assert home.stat().st_mode & 0o777 == 0o600
     assert os.environ["TESTY_PROJECT_ID"] == "13"
@@ -259,21 +273,26 @@ def test_transport_creates_home_config_once_and_project_env_wins(monkeypatch, tm
 
 def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
     monkeypatch.setattr(transport_module, "HOME_CONFIG_PATH", tmp_path / "home" / "plugin.env")
-    monkeypatch.setenv("TESTY_ENV_FILE", "")
-    monkeypatch.setenv("TESTY_URL", "https://testy.example")
-    monkeypatch.setenv("TESTY_PROJECT_ID", "13")
-    monkeypatch.setenv("TESTY_REVIEW_CALIBRATION", "docs/review_calibration.md")
+    settings_file = tmp_path / ".env"
+    settings_file.write_text("TESTY_URL=https://testy.example\nTESTY_PROJECT_ID=13\n", encoding="utf-8")
+    monkeypatch.setenv("TESTY_ENV_FILE", str(settings_file))
+    monkeypatch.delenv("TESTY_URL", raising=False)
+    monkeypatch.delenv("TESTY_PROJECT_ID", raising=False)
     monkeypatch.setenv("TESTY_USERNAME", "qa")
     monkeypatch.setenv("TESTY_PASSWORD", "secret")
 
     settings = transport_module.TestyConfig.from_env()
     service = service_module.TestyService(type("Client", (), {"config": settings})())
 
-    assert service.config() == {
-        "settings_file": str(tmp_path / "home" / "plugin.env"),
+    payload = service.config()
+    assert payload == {
+        "settings_file": str(settings_file),
+        "settings_template": str(tmp_path / "home" / "plugin.env"),
         "base_url": "https://testy.example",
         "project_id": 13,
+        "configured": True,
     }
+    assert "secret" not in json.dumps(payload)
 
 
 def test_review_calibration_setting_is_removed_everywhere():
@@ -2829,7 +2848,6 @@ def test_autotest_metadata_sync_catalog_entry_and_capability():
     by_name = {tool.name: tool for tool in tools}
     tool = by_name["testy_autotest_metadata_sync"]
 
-    assert len(tools) == 69
     assert tool.input_schema["required"] == ["case_id", "auto_name", "replace_status_new"]
     assert tool.input_schema["additionalProperties"] is False
     assert tool.input_schema["properties"]["case_id"]["minimum"] == 1

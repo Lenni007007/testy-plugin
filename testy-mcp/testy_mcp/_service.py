@@ -258,7 +258,10 @@ class TestyService:
 
         resolved = project_id or self.client.config.project_id
         if not resolved:
-            raise TestyError("configuration_error", "TESTY_PROJECT_ID is not configured")
+            raise TestyError(
+                "configuration_error",
+                f"Testy is not configured: TESTY_PROJECT_ID is missing. {transport.configuration_hint()}",
+            )
         return resolved
 
     @staticmethod
@@ -658,7 +661,7 @@ class TestyService:
                 "cases_remove",
                 "cases_replace",
             ],
-            "plan_test": ["get", "resolve_case", "update", "results_union"],
+            "plan_test": ["get", "resolve_case", "update", "results_union", "status_set"],
             "result": ["list", "create", "update", "delete"],
             "status": ["list", "create", "update", "delete"],
             "suite": ["get", "create", "update", "delete"],
@@ -686,9 +689,11 @@ class TestyService:
 
         settings = self.client.config
         return {
-            "settings_file": str(transport.HOME_CONFIG_PATH),
+            "settings_file": str(transport.LOADED_ENV_FILE) if transport.LOADED_ENV_FILE else None,
+            "settings_template": str(transport.HOME_CONFIG_PATH),
             "base_url": settings.base_url,
             "project_id": settings.project_id,
+            "configured": bool(settings.base_url and settings.project_id),
         }
 
     def case_list(
@@ -1647,10 +1652,9 @@ class TestyService:
     ) -> dict[str, Any]:
         """Добавляет результат выполнения и проверяет каноническую запись"""
 
-        status_map = {"failed": 1, "passed": 2, "skipped": 3}
-        if status not in status_map:
-            raise TestyError("validation_error", "Status must be passed, failed, or skipped", operation="result_create")
-        payload: dict[str, Any] = {"status": status_map[status], "test": plan_test_id}
+        target = self.plan_test_get(plan_test_id)
+        status_id, _ = self._resolve_status_id(int(target["project"]), status)
+        payload: dict[str, Any] = {"status": status_id, "test": plan_test_id}
         if comment:
             payload["comment"] = comment[:10_000]
         if steps_results is not None:
@@ -1697,6 +1701,10 @@ class TestyService:
         before = self.result_get(result_id)
         self._assert_version(before, expected_version, f"result:{result_id}")
         request_patch = dict(patch)
+        if request_patch.get("status") is not None:
+            request_patch["status"] = self._resolve_status_id(
+                self._project(before.get("project")), request_patch["status"]
+            )[0]
         if "steps_results" in request_patch and request_patch["steps_results"] is not None:
             current_by_step = {
                 int(item["step"]): int(item["id"])
@@ -1741,6 +1749,64 @@ class TestyService:
             "changed_fields": self._changed(before, after, set(request_patch)),
             "verification_status": "verified" if verified else "mismatch",
             "response": response,
+        }
+
+    def plan_test_status_set(
+        self,
+        plan_test_id: int,
+        status: str | int,
+        *,
+        comment: str | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Приводит текущий статус записи плана к заданному значению"""
+
+        target = self.plan_test_get(plan_test_id)
+        status_id, status_name = self._resolve_status_id(int(target["project"]), status)
+        results = self._all_results(lambda page: self.result_list(plan_test_id, page=page, page_size=200))
+        latest = max(results, key=lambda item: int(item["id"])) if results else None
+        result_id = int(latest["id"]) if latest is not None else None
+        previous_status = int(latest["status"]) if latest is not None else None
+        if latest is not None and previous_status == status_id and comment is None:
+            return {
+                "status": "no_change",
+                "plan_test_id": plan_test_id,
+                "status_id": status_id,
+                "status_name": status_name,
+                "result_id": result_id,
+                "previous_status": previous_status,
+            }
+        action = "update" if latest is not None else "create"
+        if dry_run:
+            return {
+                "status": "dry_run",
+                "plan_test_id": plan_test_id,
+                "status_id": status_id,
+                "status_name": status_name,
+                "result_id": result_id,
+                "previous_status": previous_status,
+                "action": action,
+            }
+        if latest is not None:
+            patch: dict[str, Any] = {"status": status_id}
+            if comment is not None:
+                patch["comment"] = comment
+            self.result_update(result_id, patch)
+        else:
+            result_id = int(self.result_create(plan_test_id, status_id, comment=comment)["id"])
+        after = self.result_get(result_id)
+        if int(after["status"]) != status_id or (comment is not None and after.get("comment") != comment[:10_000]):
+            raise TestyError("upstream_error", "Status verification mismatch", operation="plan_test_status_set")
+        changed_fields = [field for field, changed in (("status", previous_status != status_id), ("comment", comment is not None)) if changed]
+        return {
+            "status": "verified",
+            "plan_test_id": plan_test_id,
+            "status_id": status_id,
+            "status_name": status_name,
+            "result_id": result_id,
+            "previous_status": previous_status,
+            "changed_fields": changed_fields,
+            "proof": f"plan status proof: plan_test={plan_test_id}; status={status_name}; result={result_id}",
         }
 
     def result_delete(self, result_id: int, *, expected_version: Any, confirmation: str) -> dict[str, Any]:
@@ -1854,6 +1920,35 @@ class TestyService:
             page=page,
             page_size=page_size,
             operation="status_list",
+        )
+
+    def _project_statuses(self, project_id: int) -> list[dict[str, Any]]:
+        """Возвращает все статусы результатов проекта"""
+
+        return self._all_results(lambda page: self.status_list(project_id=project_id, page=page, page_size=200))
+
+    def _resolve_status_id(self, project_id: int, status: str | int) -> tuple[int, str]:
+        """Преобразует имя или номер статуса в номер и каноническое имя"""
+
+        statuses = self._project_statuses(project_id)
+        by_id = {
+            int(item["id"]): str(item["name"])
+            for item in statuses
+            if item.get("id") is not None and item.get("name") is not None
+        }
+        by_name = {name.casefold(): status_id for status_id, name in by_id.items()}
+        text = str(status).strip()
+        if not isinstance(status, bool) and text.lstrip("+-").isdigit():
+            if int(text) in by_id:
+                return int(text), by_id[int(text)]
+        else:
+            resolved = by_name.get(text.casefold())
+            if resolved is not None:
+                return resolved, by_id[resolved]
+        raise TestyError(
+            "validation_error",
+            f"Unknown status {status!r}. Available: {', '.join(sorted(by_id.values()))}",
+            operation="status_resolve",
         )
 
     def status_get(self, status_id: int) -> dict[str, Any]:

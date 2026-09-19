@@ -30,9 +30,9 @@ Read the project instructions available in the working directory (`AGENTS.md` an
 
 ## MCP tool mapping
 
-`testy_config` returns the resolved connection context — settings-file path, instance base URL, and default project id. It is the only source of the plugin's external parameters; never read `.env`, the home settings file, or environment variables from a skill.
+`testy_config` returns the resolved connection context — the settings file that supplied values, the settings template path, the instance base URL, the default project id, and whether the integration is configured. It is the only source of the plugin's external parameters; never read `.env`, the home settings file, or environment variables from a skill.
 
-Read `testy_config` before any Testy call. If `base_url` is empty, tell the user to fill `TESTY_URL` in the returned `settings_file` and do not run a review with incomplete configuration.
+Read `testy_config` before any Testy call. If `configured` is `false`, tell the user to fill `TESTY_URL` and `TESTY_PROJECT_ID` in the returned `settings_template` and do not run a review with incomplete configuration.
 
 Use `testy_review_bundle` for the whole read-only workflow: the server owns plan-test resolution, plan hierarchy, membership, case bodies, history, and plan-test comments. Use the narrower read tools only when the user asks for one resource rather than a review:
 
@@ -62,7 +62,7 @@ When reporting a manual testcase link, build it from the resolved IDs and the co
 
 - `references/review_standard.md`
 - `references/a client project-calibration.md` — the bundled project calibration
-- `testy_config` (settings-file path, instance base URL, default project id)
+- `testy_config` (loaded settings file, settings template, instance base URL, default project id, configured flag)
 - `testy-autotest-metadata` — the plugin skill that owns the verified metadata-binding write
 - the plugin's own `README.md` (plugin installation, settings files, and Testy credentials)
 

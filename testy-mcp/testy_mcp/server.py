@@ -33,7 +33,10 @@ INSTRUCTIONS = (
     "testy_autotest_metadata_sync, which may remove only status:new, gated by the required "
     "replace_status_new boolean and its own immediate fresh-read concurrency check. "
     "Plan membership writes require the complete "
-    "expected case ID list and confirmation equal to the plan ID. Unsupported Testy operations are "
+    "expected case ID list and confirmation equal to the plan ID. "
+    "Result statuses are written through the project's shared status dictionary: pass a project status name or "
+    "number to testy_result_create, testy_result_update, or testy_plan_test_status_set, and an unknown status is "
+    "rejected with the list of available project statuses. Unsupported Testy operations are "
     "rejected rather than guessed."
 )
 
@@ -63,6 +66,7 @@ def _tool(
     read_only: bool = False,
     destructive: bool = False,
     idempotent: bool = False,
+    open_world: bool = False,
 ) -> types.Tool:
     """Создаёт описание MCP-инструмента с аннотациями безопасности"""
 
@@ -71,7 +75,10 @@ def _tool(
         description=description,
         inputSchema=schema,
         annotations=types.ToolAnnotations(
-            readOnlyHint=read_only, destructiveHint=destructive, idempotentHint=idempotent
+            readOnlyHint=read_only,
+            destructiveHint=destructive,
+            idempotentHint=idempotent,
+            openWorldHint=open_world,
         ),
     )
 
@@ -112,8 +119,9 @@ def tool_definitions() -> list[types.Tool]:
         _tool(
             "testy_config",
             (
-                "Return the resolved non-secret Testy configuration: the settings-file path, the instance base URL, "
-                "and the default project id."
+                "Return the resolved non-secret Testy configuration: the settings file that supplied values, the "
+                "settings template path, the instance base URL, the default project id, and whether the integration "
+                "is configured."
             ),
             _schema({}),
             read_only=True,
@@ -429,7 +437,7 @@ def tool_definitions() -> list[types.Tool]:
             _schema(
                 {
                     "plan_test_id": ID,
-                    "status": {"type": "string", "enum": ["passed", "failed", "skipped"]},
+                    "status": {"type": ["string", "integer"]},
                     "comment": {"type": "string", "maxLength": 10000},
                     "steps_results": {
                         "type": "array",
@@ -461,6 +469,23 @@ def tool_definitions() -> list[types.Tool]:
                 },
                 ["result_id", "patch"],
             ),
+            destructive=True,
+            idempotent=True,
+        ),
+        _tool(
+            "testy_plan_test_status_set",
+            "Set the current status of a plan-test record to a named project status.",
+            _schema(
+                {
+                    "plan_test_id": ID,
+                    "status": {"type": ["string", "integer"]},
+                    "comment": {"type": "string", "maxLength": 10000},
+                    "dry_run": {"type": "boolean"},
+                },
+                ["plan_test_id", "status"],
+            ),
+            destructive=False,
+            idempotent=True,
         ),
         _tool(
             "testy_result_delete",
@@ -924,6 +949,12 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
                     expected_version=arguments.get("expected_version"),
                 ),
                 "testy_result_delete": lambda: service.result_delete(**arguments),
+                "testy_plan_test_status_set": lambda: service.plan_test_status_set(
+                    arguments["plan_test_id"],
+                    arguments["status"],
+                    comment=arguments.get("comment"),
+                    dry_run=arguments.get("dry_run", False),
+                ),
                 "testy_comment_create": lambda: service.comment_create(
                     arguments["model"], arguments["object_id"], arguments["content"]
                 ),

@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import urljoin
 
 import requests
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 from requests import Session
 
 from testy_mcp._endpoints import TestyApiEndpoints as EPs
@@ -20,6 +20,7 @@ from testy_mcp._endpoints import TestyApiEndpoints as EPs
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 HOME_CONFIG_PATH = Path(getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "testy" / "plugin.env"
+LOADED_ENV_FILE: Path | None = None
 SETTINGS_TEMPLATE = """\
 # Настройки плагина testy. Заполните значения и держите файл закрытым: chmod 600.
 # Пустой файл допустим: плагин поднимется, но обращения к Тейсти будут падать с configuration_error.
@@ -33,25 +34,53 @@ TESTY_PASSWORD=
 EMPTY_BODY_OPERATIONS = {"case_archive", "case_restore"}
 SENSITIVE_KEY_MARKERS = ("password", "token", "authorization", "cookie", "csrf", "secret")
 ERROR_DETAIL_LIMIT = 2_000
+ENV_SETTING_NAMES = (
+    "TESTY_URL",
+    "TESTY_PROJECT_ID",
+    "TESTY_USERNAME",
+    "TESTY_PASSWORD",
+    "TESTY_API_TOKEN",
+    "TESTY_AUTH_SCHEME",
+    "TESTY_VERIFY_SSL",
+    "TESTY_API_TIMEOUT",
+    "TESTY_PAGE_SIZE",
+)
+
+
+def configuration_hint() -> str:
+    """Перечисляет места поиска настроек и подсказывает, куда их вписать"""
+
+    return (
+        f"Searched: TESTY_ENV_FILE, nearest .env from {Path.cwd()}, {HOME_CONFIG_PATH}, {PACKAGE_ROOT / '.env'}. "
+        f"Fill {HOME_CONFIG_PATH} or set TESTY_ENV_FILE."
+    )
 
 
 def _clear_empty_testy_env() -> None:
     """Удаляет пустые значения настроек, чтобы они не блокировали файлы цепочки"""
 
-    for name in (
-        "TESTY_URL",
-        "TESTY_PROJECT_ID",
-        "TESTY_USERNAME",
-        "TESTY_PASSWORD",
-        "TESTY_API_TOKEN",
-        "TESTY_AUTH_SCHEME",
-        "TESTY_VERIFY_SSL",
-        "TESTY_API_TIMEOUT",
-        "TESTY_PAGE_SIZE",
-        "TESTY_ENV_FILE",
-    ):
+    for name in (*ENV_SETTING_NAMES, "TESTY_ENV_FILE"):
         if getenv(name) == "":
             environ.pop(name, None)
+
+
+def _nearest_project_env(start: Path) -> Path | None:
+    """Возвращает ближайший .env, поднимаясь от каталога вверх"""
+
+    for directory in (start, *start.parents):
+        candidate = directory / ".env"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _apply_env_file(candidate: Path) -> bool:
+    """Загружает файл и сообщает, задаёт ли он хотя бы одну настройку"""
+
+    provided = dotenv_values(candidate)
+    load_dotenv(candidate)
+    _clear_empty_testy_env()
+    return any(provided.get(name) for name in ENV_SETTING_NAMES)
 
 
 def _secure_home_directory() -> None:
@@ -117,21 +146,24 @@ def _ensure_home_config() -> None:
 
 
 def load_project_env() -> bool:
-    """Загружает настройки по цепочке: явный файл, .env каталога, домашний конфиг, .env пакета"""
+    """Загружает настройки по цепочке: явный файл, ближайший .env, домашний конфиг, .env пакета"""
+
+    global LOADED_ENV_FILE
 
     _clear_empty_testy_env()
     env_file = getenv("TESTY_ENV_FILE")
     if env_file:
-        loaded = load_dotenv(env_file)
-        _clear_empty_testy_env()
-        return loaded
+        explicit = Path(env_file)
+        LOADED_ENV_FILE = explicit if _apply_env_file(explicit) else None
+        return LOADED_ENV_FILE is not None
     _ensure_home_config()
-    loaded = False
-    for candidate in (Path.cwd() / ".env", HOME_CONFIG_PATH, PACKAGE_ROOT / ".env"):
-        if candidate.is_file():
-            loaded = load_dotenv(candidate) or loaded
-            _clear_empty_testy_env()
-    return loaded
+    LOADED_ENV_FILE = None
+    nearest = _nearest_project_env(Path.cwd())
+    for candidate in (nearest, HOME_CONFIG_PATH, PACKAGE_ROOT / ".env"):
+        if candidate is not None and candidate.is_file() and _apply_env_file(candidate):
+            if LOADED_ENV_FILE is None:
+                LOADED_ENV_FILE = candidate
+    return LOADED_ENV_FILE is not None
 
 
 class TestyError(RuntimeError):
@@ -256,7 +288,10 @@ class TestyClient:
         """Возвращает нормализованный базовый адрес Testy"""
 
         if not self.config.base_url:
-            raise TestyError("configuration_error", "TESTY_URL is not configured")
+            raise TestyError(
+                "configuration_error",
+                f"Testy is not configured: TESTY_URL is missing. {configuration_hint()}",
+            )
         return self.config.base_url.rstrip("/")
 
     @property
@@ -289,7 +324,8 @@ class TestyClient:
         if not self.config.username or not self.config.password:
             raise TestyError(
                 "configuration_error",
-                "Configure TESTY_API_TOKEN or TESTY_USERNAME and TESTY_PASSWORD",
+                "Configure TESTY_USERNAME and TESTY_PASSWORD "
+                "(or TESTY_API_TOKEN for a token-based instance)",
             )
         self._raw_request(
             "POST",

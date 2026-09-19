@@ -392,10 +392,27 @@ class TestyMcpClient:
         data = self.call_tool("testy_plan_test_resolve_case", {"case_id": case_id, "plan_id": plan_id})
         return int(data["plan_test_id"])
 
+    def plan_test_status_set(
+        self,
+        plan_test_id: int,
+        status: str | int,
+        *,
+        comment: str | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Приводит текущий статус записи плана к заданному статусу проекта"""
+
+        arguments: dict[str, Any] = {"plan_test_id": plan_test_id, "status": status}
+        if comment is not None:
+            arguments["comment"] = comment
+        if dry_run:
+            arguments["dry_run"] = True
+        return self.call_tool("testy_plan_test_status_set", arguments)
+
     def result_create(
         self,
         plan_test_id: int,
-        status: str,
+        status: str | int,
         *,
         comment: str | None = None,
         steps_results: list[dict[str, Any]] | None = None,

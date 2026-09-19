@@ -22,7 +22,7 @@ Accept exactly three inputs and refuse the request when one is missing instead o
 
 ## Testy access
 
-Read the connection context with `testy_config` before the first call. If `base_url` is empty, tell the user to fill `TESTY_URL` in the returned `settings_file` and stop. Never call Testy HTTP endpoints and never read `.env`, the home settings file, or environment variables from this skill.
+Read the connection context with `testy_config` before the first call. If `configured` is `false`, tell the user to fill `TESTY_URL` and `TESTY_PROJECT_ID` in the returned `settings_template` and stop. Never call Testy HTTP endpoints and never read `.env`, the home settings file, or environment variables from this skill.
 
 Call only `testy_autotest_metadata_sync` with the three inputs. The server owns everything else: the immediate fresh read, the concurrency token, label-name resolution over the whole project label list, complete label preservation, the single write, and the final comparison.
 
