@@ -23,11 +23,11 @@
 - Publishing means adding the remote and pushing `main` with tags; installs then use the marketplace URL instead of a local path, and no layout change is involved.
 
 ## Release
-- Versions are independent: plugin distribution version lives in `.claude-plugin/plugin.json` and in the marketplace entry; package version lives in `testy-mcp/pyproject.toml`. Current release: plugin `0.2.24`, package `0.2.18`.
+- Versions are independent: plugin distribution version lives in `.claude-plugin/plugin.json` and in the marketplace entry; package version lives in `testy-mcp/pyproject.toml`. Current release: plugin `0.2.25`, package `0.2.19`.
 - Any user-facing change bumps the plugin version: skills, documentation, manifests, layout. Any change under `testy-mcp/` bumps the package version **and** the plugin version.
 - A release is one commit: it raises the versions, adds the `CHANGELOG.md` entry, and passes the machine-readable release check documented in `README.md`.
-- Tag the release commit with an annotated `v<plugin version>`. A published tag is never moved, re-created, or reused — a further change gets a new version and a new tag (`v0.2.16` … `v0.2.24` are published).
-- The plugin version controls the OMP install/cache identity (`<plugins cache>/mlg-qa___testy___<plugin version>/`); the MCP handshake reports the Python package version, so install/catalog identity and handshake legitimately differ (`0.2.24` and `0.2.18` for the current release).
+- Tag the release commit with an annotated `v<plugin version>`. A published tag is never moved, re-created, or reused — a further change gets a new version and a new tag (`v0.2.16` … `v0.2.25` are published).
+- The plugin version controls the OMP install/cache identity (`<plugins cache>/mlg-qa___testy___<plugin version>/`); the MCP handshake reports the Python package version, so install/catalog identity and handshake legitimately differ (`0.2.25` and `0.2.19` for the current release).
 - After publishing, verify the release by installing it from the marketplace URL in a fresh OMP session.
 
 ## Skill identity
@@ -35,3 +35,8 @@
 - Keep the plugin prefix in the skill name (`testy-manual-review`, `testy-case-search`, `testy-autotest-metadata`). Namespacing is the harness's job where it exists (Claude Code renders `plugin:skill`, Gemini CLI `extension:skill`, Codex propagates the plugin namespace), so the prefix is redundant there, but OMP applies no namespace: the name is the only marker visible in the system prompt, `/skill:<name>`, and `skill://<name>`, and it keeps plugin skills from silently shadowing same-named repository skills.
 - State provenance and environment requirements in the frontmatter, never only in the body: `description` is rendered next to the name by every harness, and `compatibility` is the spec field for requirements such as a plugin-provided MCP server.
 - Long standards and checklists stay out of `SKILL.md`: keep the procedure there and put the normative text into the skill's `references/`.
+
+## Repository-local skill authoring
+- Every new shipped skill is created through `/skill:testy-create-skill <request>` — the repository-local authoring workflow in `.omp/skills/testy-create-skill/`. It is developer tooling, not a consumer skill: it never appears in the README skill table, and an installed plugin never discovers it, because the plugin provider loads only the root `skills/` tree.
+- The workflow reuses the current MCP catalog of the checkout first. When the request needs an operation the catalog does not cover, it extends only the existing server `api` with a full cutover — `TestyService`, `tool_definitions()`, `call_tool` dispatch, `TestyMcpClient`, `tests/test_server.py`, `capabilities()`, and the package and plugin versions. A second MCP server, a second server key, and a direct HTTP fallback are never created.
+- Both scopes — `skill-only` and `mcp-extension` — must pass the draft and release gates of `.omp/skills/testy-create-skill/scripts/skill_gate.py`, the authoring-gate unit tests, the package suite, and the README release-metadata check before the release commit and the annotated tag. The normative rules live in `.omp/skills/testy-create-skill/references/skill_authoring_standard.md`.

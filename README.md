@@ -141,42 +141,85 @@ uv run --extra dev pytest tests -q
 это каталог плагина, а `testy-mcp/` лежит в корне, потому что и кэш плагина,
 и прямая установка пакета пиннят этот путь.
 
+Новый поставляемый скилл создаётся только через репозиторный authoring-скилл:
+
+```bash
+omp -p --auto-approve --cwd . '/skill:testy-create-skill <описание возможности>'
+```
+
+Authoring-скилл живёт в `.omp/skills/testy-create-skill/` и не входит в
+установленный каталог скиллов: провайдер плагина загружает только корневой
+`skills/`, поэтому в пользовательской таблице «Скиллы» выше его нет. Поток
+сначала переиспользует текущий MCP-каталог checkout, а когда нужной операции в
+нём нет — расширяет только существующий сервер `api` полным cutover
+(`TestyService`, `tool_definitions()`, dispatch, `TestyMcpClient`, package tests,
+`capabilities()`, версии пакета и плагина) и прогоняет машинные гейты
+`.omp/skills/testy-create-skill/scripts/skill_gate.py` в фазах `draft` и
+`release`, unit-тесты гейта и package suite. Нормативные правила — в
+`.omp/skills/testy-create-skill/references/skill_authoring_standard.md`.
+
 Выпуск версии:
 
 1. Версии плагина и Python-пакета независимы. Для этого релиза plugin
-   distribution version — `0.2.24` в `.claude-plugin/plugin.json` и в entry
-   `plugins[0].version` каталога; package version — `0.2.18` в
+   distribution version — `0.2.25` в `.claude-plugin/plugin.json` и в entry
+   `plugins[0].version` каталога; package version — `0.2.19` в
    `testy-mcp/pyproject.toml`.
 2. Любое пользовательское изменение плагина — скиллы, документация, манифесты,
    раскладка — повышает версию плагина. Любая правка в `testy-mcp/` повышает
    версию пакета и версию плагина.
 3. Версия плагина задаёт identity установки и кэш OMP:
    `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
-   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.18`, а
-   identity установки и каталога — `0.2.24`.
+   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.19`, а
+   identity установки и каталога — `0.2.25`.
 4. Добавить запись о релизе в `CHANGELOG.md` (тем же коммитом, что и повышение
    версий).
 5. Создать annotated tag `v<plugin version>` на коммите релиза. Опубликованный
    тег не переставляется, не пересоздаётся и не переиспользуется: новая правка —
-   новая версия и новый тег (`v0.2.16` … `v0.2.24` уже опубликованы).
-6. Перед публикацией выполнить машинную проверку метаданных и package identity:
+   новая версия и новый тег (`v0.2.16` … `v0.2.25` уже опубликованы).
+6. Перед публикацией выполнить машинную проверку метаданных, package identity и
+   согласованности релиза:
 
    ```bash
    cd testy-mcp
    uv run --extra dev python - <<'PY'
    import importlib.metadata as metadata
    import json
+   import os
+   import re
    import tomllib
    from pathlib import Path
 
    root = Path("..")
+   os.environ["TESTY_ENV_FILE"] = str(root / "testy-mcp/.release-check-missing.env")
    plugin = json.loads((root / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
    entry = json.loads((root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))["plugins"][0]
-   package = tomllib.loads((root / "testy-mcp/pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+   project = tomllib.loads((root / "testy-mcp/pyproject.toml").read_text(encoding="utf-8"))["project"]
+   package = project["version"]
    assert entry["name"] == plugin["name"] == "testy"
    assert entry["version"] == plugin["version"], (entry["version"], plugin["version"])
    assert package == metadata.version("testy-mcp"), (package, metadata.version("testy-mcp"))
-   print(f"release metadata: ok; plugin identity {plugin['version']}, package {package}")
+
+   lock = tomllib.loads((root / "testy-mcp/uv.lock").read_text(encoding="utf-8"))
+   locked = next(item["version"] for item in lock["package"] if item["name"] == "testy-mcp")
+   assert locked == package, (locked, package)
+
+   from testy_mcp.server import tool_definitions
+
+   catalog = len(tool_definitions())
+   declared = int(re.search(r"(\d+) tools", project["description"]).group(1))
+   assert declared == catalog, (declared, catalog)
+   readme = (root / "README.md").read_text(encoding="utf-8")
+   documented = int(re.search(r"(\d+) инструмент", readme).group(1))
+   assert documented == catalog, (documented, catalog)
+
+   changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+   latest = next(line for line in changelog.splitlines() if line.startswith("## "))
+   assert latest.startswith(f"## {plugin['version']} — "), latest
+   assert f"Плагин {plugin['version']}, пакет `testy-mcp` {package}." in changelog
+   agents = " ".join((root / "AGENTS.md").read_text(encoding="utf-8").split())
+   assert f"plugin `{plugin['version']}`" in agents and f"package `{package}`" in agents
+
+   print(f"release metadata: ok; plugin identity {plugin['version']}, package {package}, catalog {catalog} tools")
    PY
    ```
 

@@ -2905,3 +2905,231 @@ def test_bundled_autotest_metadata_skill_and_calibration_are_discoverable():
 
     search_skill = (root / "skills" / "testy-case-search" / "SKILL.md").read_text(encoding="utf-8")
     assert "testy-autotest-metadata" in search_skill
+
+
+def sample_schema_value(schema):
+    """Возвращает валидное значение для объявленной схемы аргумента MCP-инструмента"""
+
+    if "const" in schema:
+        return schema["const"]
+    if "enum" in schema:
+        return schema["enum"][0]
+    if "oneOf" in schema:
+        return sample_schema_value(schema["oneOf"][0])
+    declared = schema.get("type")
+    if isinstance(declared, list):
+        declared = next(item for item in declared if item != "null")
+    if declared in {"integer", "number"}:
+        return schema.get("minimum", 1)
+    if declared == "string":
+        return "x" * max(schema.get("minLength", 1), 1)
+    if declared == "boolean":
+        return False
+    if declared == "array":
+        return [copy.deepcopy(sample_schema_value(schema["items"])) for _ in range(schema.get("minItems", 0))]
+    if declared == "object":
+        return {name: sample_schema_value(child) for name, child in schema.get("properties", {}).items()}
+    return None
+
+
+class PermissiveService:
+    """Отвечает на любой предметный вызов, чтобы проверить связку каталога и dispatch"""
+
+    def __init__(self) -> None:
+        self.client = type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+
+    def capabilities(self):
+        return {"case": ["get"]}
+
+    def resolve_case_to_plan_test(self, *_arguments, **_keywords):
+        return 7
+
+    def __getattr__(self, name):
+        def respond(*_arguments, **_keywords):
+            return {"status": "ok"}
+
+        return respond
+
+    def close(self):
+        pass
+
+
+def test_tool_catalog_dispatches_every_declared_schema():
+    """Каждый объявленный инструмент проходит свою схему и доходит до предметного вызова"""
+
+    server = server_module.build_server(PermissiveService)
+    tools = asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools
+    assert len({tool.name for tool in tools}) == len(tools)
+    failures = []
+    for tool in tools:
+        arguments = {
+            name: sample_schema_value(tool.input_schema["properties"][name])
+            for name in tool.input_schema["required"]
+        }
+        if tool.name == "testy_review_bundle":
+            arguments = {"plan_test_id": 7}
+        result = invoke(server, tool.name, arguments)
+        body = result.structured_content
+        if result.is_error or body.get("code") in {"unsupported", "validation_error", "upstream_error"}:
+            failures.append((tool.name, body.get("code"), body.get("message")))
+    assert failures == []
+
+
+class StatusSetClient:
+    """Имитирует Testy: запись плана, словарь статусов проекта и изменяемые результаты"""
+
+    config = type("Config", (), {"project_id": 13})()
+
+    def __init__(self, results=(), statuses=None, mismatch=False):
+        self.results = {int(item["id"]): dict(item) for item in results}
+        self.statuses = list(
+            statuses if statuses is not None else [{"id": 1, "name": "Passed"}, {"id": 2, "name": "Failed"}]
+        )
+        self.mismatch = mismatch
+        self.calls = []
+
+    @staticmethod
+    def _identifier(path):
+        return int(str(path).rstrip("/").rsplit("/", 1)[-1])
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        self.calls.append((method, operation))
+        if operation == "plan_test_get":
+            return {"id": 9, "project": 13}
+        if operation == "result_get":
+            return dict(self.results[self._identifier(path)])
+        if operation == "result_create":
+            result_id = max(self.results, default=0) + 1
+            self.results[result_id] = {
+                "id": result_id,
+                "test": json["test"],
+                "project": 13,
+                "status": 2 if self.mismatch else json["status"],
+                "comment": json.get("comment"),
+            }
+            return {"id": result_id}
+        if operation == "result_update":
+            target = self.results[self._identifier(path)]
+            target.update({key: 2 if self.mismatch and key == "status" else value for key, value in json.items()})
+            return dict(target)
+        raise AssertionError(f"unexpected operation {operation}")
+
+    def paginate(self, path, *, page, page_size=None, params=None, operation=None):
+        if operation == "status_list":
+            return {"results": [dict(item) for item in self.statuses], "next_page": None}
+        if operation == "result_list":
+            items = [dict(item) for item in self.results.values() if item["test"] == params["test"]]
+            return {"results": items, "next_page": None}
+        raise AssertionError(f"unexpected paginate {operation}")
+
+
+def test_plan_test_status_set_creates_a_result_and_verifies_it():
+    client = StatusSetClient()
+    service = service_module.TestyService(client)
+
+    result = service.plan_test_status_set(9, "Passed", comment="done")
+
+    assert result["status"] == "verified"
+    assert result["plan_test_id"] == 9
+    assert result["status_id"] == 1
+    assert result["status_name"] == "Passed"
+    assert result["previous_status"] is None
+    assert result["changed_fields"] == ["status", "comment"]
+    assert result["proof"] == "plan status proof: plan_test=9; status=Passed; result=1"
+    assert ("POST", "result_create") in client.calls
+    assert all(operation != "result_update" for _, operation in client.calls)
+    assert client.results[1]["comment"] == "done"
+
+
+def test_plan_test_status_set_dry_run_reports_the_action_without_writing():
+    client = StatusSetClient([{"id": 4, "test": 9, "project": 13, "status": 2}])
+    service = service_module.TestyService(client)
+
+    result = service.plan_test_status_set(9, "Passed", dry_run=True)
+
+    assert result["status"] == "dry_run"
+    assert result["action"] == "update"
+    assert result["result_id"] == 4
+    assert result["previous_status"] == 2
+    assert client.results[4]["status"] == 2
+    assert all(operation not in {"result_create", "result_update"} for _, operation in client.calls)
+
+
+def test_plan_test_status_set_repeat_is_idempotent():
+    client = StatusSetClient()
+    service = service_module.TestyService(client)
+
+    created = service.plan_test_status_set(9, "Passed")
+    repeated = service.plan_test_status_set(9, "Passed")
+
+    assert created["status"] == "verified"
+    assert repeated["status"] == "no_change"
+    assert repeated["result_id"] == created["result_id"]
+    assert len(client.results) == 1
+    assert sum(1 for _, operation in client.calls if operation == "result_create") == 1
+
+
+def test_plan_test_status_set_rejects_an_unknown_status_with_the_available_names():
+    client = StatusSetClient()
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as error:
+        service.plan_test_status_set(9, "Retest")
+
+    assert error.value.code == "validation_error"
+    assert "Available: Failed, Passed" in str(error.value)
+    assert client.results == {}
+
+
+def test_plan_test_status_set_reports_a_verification_mismatch():
+    client = StatusSetClient(mismatch=True)
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as error:
+        service.plan_test_status_set(9, "Passed")
+
+    assert error.value.code == "upstream_error"
+    assert "Status verification mismatch" in str(error.value)
+
+
+def test_plan_test_status_set_catalog_entry_and_capability():
+    server = server_module.build_server(FakeService)
+    tools = asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools
+    tool = next(item for item in tools if item.name == "testy_plan_test_status_set")
+
+    assert tool.input_schema["required"] == ["plan_test_id", "status"]
+    assert tool.input_schema["additionalProperties"] is False
+    assert tool.input_schema["properties"]["plan_test_id"]["minimum"] == 1
+    assert tool.input_schema["properties"]["status"]["type"] == ["string", "integer"]
+    assert tool.annotations.idempotent_hint is True
+    assert tool.annotations.destructive_hint is False
+    assert tool.annotations.read_only_hint is False
+    assert tool.annotations.open_world_hint is False
+
+    capabilities = service_module.TestyService(
+        type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+    ).capabilities()
+    assert "status_set" in capabilities["plan_test"]
+
+
+def test_public_client_maps_plan_test_status_set_arguments(monkeypatch):
+    captured = {}
+
+    def fake_call_tool(_self, name, arguments):
+        captured.update(name=name, arguments=arguments)
+        return {"status": "verified"}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    assert client.plan_test_status_set(9, "Passed", comment="done") == {"status": "verified"}
+    assert captured == {
+        "name": "testy_plan_test_status_set",
+        "arguments": {"plan_test_id": 9, "status": "Passed", "comment": "done"},
+    }
+
+    client.plan_test_status_set(9, 1, dry_run=True)
+    assert captured == {
+        "name": "testy_plan_test_status_set",
+        "arguments": {"plan_test_id": 9, "status": 1, "dry_run": True},
+    }

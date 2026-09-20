@@ -1,0 +1,992 @@
+#!/usr/bin/env python3
+"""Проверяет структуру, MCP-поверхности и релизные метаданные авторского скилла Testy
+
+Гейты работают только на стандартной библиотеке. Каталог инструментов читается
+импортом текущего checkout, base-снимки — через `git show`, без импорта и
+исполнения base-кода.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import importlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+SKILL_PREFIX = "testy-"
+NAME_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+DESCRIPTION_PREFIX = "Shipped by the testy plugin and needs its MCP server."
+COMPATIBILITY_PREFIX = "Requires the testy plugin:"
+FRONTMATTER_FIELDS = ("name", "description", "compatibility")
+REQUIRED_SECTIONS = ("Input", "Testy access", "Workflow", "Output", "Rules", "Related Sources")
+SECTION_ORDER = ("Input", "Required Context", "Testy access", "Workflow", "Output", "Rules", "Related Sources")
+CALL_SECTIONS = ("Testy access", "Workflow")
+TOOL_REFERENCE = re.compile(r"\btesty_[a-z][a-z0-9_]*\b")
+NON_TOOL_REFERENCES = frozenset({"testy_mcp"})
+ASSET_REFERENCE = re.compile(r"(?:references|scripts)/[A-Za-z0-9_][A-Za-z0-9_./-]*")
+FORBIDDEN_SKILL_PATTERNS = (
+    (re.compile(r"https?://"), "direct HTTP endpoint"),
+    (re.compile(r"\bcurl\b"), "curl invocation"),
+    (re.compile(r"\brequests\.(?:get|post|put|patch|delete|request)\b"), "requests call"),
+    (re.compile(r"\burllib\b"), "urllib usage"),
+    (re.compile(r"\bos\.environ\b"), "environment variable access"),
+    (re.compile(r"\.config/testy"), "home settings file access"),
+    (re.compile(r"TESTY_PROJECT_ID\s*[:=]\s*\d"), "fixed project id"),
+)
+WRITE_WORKFLOW_MARKERS = (
+    (("authoriz", "explicit"), "the explicit user authorization requirement"),
+    (("fresh read", "re-read", "current version"), "the fresh read of the current resource"),
+    (("verif",), "verification by re-reading the written resource"),
+    (("stop",), "the stop-after-error behaviour"),
+    (("partial",), "the partial-failure behaviour"),
+)
+SAFETY_ARGUMENTS = ("expected_version", "confirmation", "expected_case_ids")
+FORBIDDEN_SCRIPT_MODULES = frozenset(
+    {"urllib", "http", "socket", "ssl", "ftplib", "smtplib", "telnetlib", "xmlrpc", "requests", "httpx", "aiohttp"}
+)
+MCP_SOURCES = {
+    "server": "testy-mcp/testy_mcp/server.py",
+    "service": "testy-mcp/testy_mcp/_service.py",
+    "client": "testy-mcp/testy_mcp/client.py",
+}
+MCP_CONFIG_PATH = ".mcp.json"
+PACKAGE_TESTS_PATH = "testy-mcp/tests/test_server.py"
+ALIAS_MARKERS = ("deprecated", "alias", "legacy")
+COMMON_RELEASE_PATHS = (
+    "skills/",
+    "README.md",
+    "CHANGELOG.md",
+    "AGENTS.md",
+    ".claude-plugin/plugin.json",
+    ".claude-plugin/marketplace.json",
+)
+ALLOWED_RELEASE_PATHS = {
+    "skill-only": COMMON_RELEASE_PATHS,
+    "mcp-extension": COMMON_RELEASE_PATHS
+    + (".mcp.json", "testy-mcp/pyproject.toml", "testy-mcp/uv.lock", "testy-mcp/testy_mcp/", "testy-mcp/tests/"),
+}
+
+
+@dataclass
+class Report:
+    """Накапливает имена выполненных проверок и найденные нарушения"""
+
+    checks: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    def check(self, name: str) -> None:
+        if name not in self.checks:
+            self.checks.append(name)
+
+    def fail(self, name: str, message: str) -> None:
+        self.check(name)
+        self.errors.append(f"{name}: {message}")
+
+
+@dataclass
+class Surfaces:
+    """Хранит разобранные AST-поверхности MCP-сервера"""
+
+    tool_order: list[str] = field(default_factory=list)
+    tools: dict[str, dict[str, Any]] = field(default_factory=dict)
+    dispatch: dict[str, dict[str, Any]] = field(default_factory=dict)
+    service_methods: dict[str, str] = field(default_factory=dict)
+    client_methods: dict[str, str] = field(default_factory=dict)
+    client_callers: dict[str, list[str]] = field(default_factory=dict)
+    capabilities: dict[str, list[str]] = field(default_factory=dict)
+
+    def duplicate_tools(self) -> list[str]:
+        seen: set[str] = set()
+        duplicates: list[str] = []
+        for name in self.tool_order:
+            if name in seen and name not in duplicates:
+                duplicates.append(name)
+            seen.add(name)
+        return duplicates
+
+
+@dataclass
+class SkillBody:
+    """Хранит разобранное тело скилла"""
+
+    titles: list[str]
+    headings: list[str]
+    sections: dict[str, str]
+    ownership: str
+
+
+def _run_git(repo_root: Path, *arguments: str) -> str:
+    completed = subprocess.run(
+        ["git", "-C", str(repo_root), *arguments],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return completed.stdout
+
+
+def _git_show(repo_root: Path, base_ref: str, relative: str) -> str | None:
+    completed = subprocess.run(
+        ["git", "-C", str(repo_root), "show", f"{base_ref}:{relative}"],
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode != 0:
+        return None
+    return completed.stdout
+
+
+def changed_paths(repo_root: Path, base_ref: str) -> set[str]:
+    """Возвращает пути, отличающиеся от base-ref, вместе с неотслеживаемыми файлами"""
+
+    tracked = _run_git(repo_root, "diff", "--name-only", "--no-renames", base_ref).splitlines()
+    untracked = _run_git(repo_root, "ls-files", "--others", "--exclude-standard").splitlines()
+    return {line.strip() for line in (*tracked, *untracked) if line.strip()}
+
+
+def _dump(node: ast.AST) -> str:
+    return ast.dump(node, include_attributes=False)
+
+
+def _is_name(node: ast.AST, name: str) -> bool:
+    return isinstance(node, ast.Name) and node.id == name
+
+
+def _is_function(node: ast.AST) -> bool:
+    return isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+
+
+def _class_methods(tree: ast.Module, class_name: str) -> dict[str, ast.AST]:
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == class_name:
+            return {child.name: child for child in node.body if _is_function(child)}
+    return {}
+
+
+def _service_calls(node: ast.AST) -> list[str]:
+    """Возвращает имена методов TestyService, вызванных из узла"""
+
+    methods: list[str] = []
+    for call in ast.walk(node):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+            continue
+        if isinstance(call.func.value, ast.Name) and call.func.value.id == "service":
+            methods.append(call.func.attr)
+    return methods
+
+
+def _server_surfaces(source: str) -> tuple[list[str], dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    tree = ast.parse(source)
+    order: list[str] = []
+    tools: dict[str, dict[str, Any]] = {}
+    dispatch: dict[str, dict[str, Any]] = {}
+    for node in ast.walk(tree):
+        if _is_function(node) and node.name == "tool_definitions":
+            for call in ast.walk(node):
+                if not isinstance(call, ast.Call) or not _is_name(call.func, "_tool"):
+                    continue
+                if not call.args or not isinstance(call.args[0], ast.Constant) or not isinstance(call.args[0].value, str):
+                    continue
+                name = call.args[0].value
+                annotations = {
+                    keyword.arg: ast.literal_eval(keyword.value)
+                    for keyword in call.keywords
+                    if keyword.arg is not None and isinstance(keyword.value, ast.Constant)
+                }
+                description = (
+                    call.args[1].value if len(call.args) > 1 and isinstance(call.args[1], ast.Constant) else ""
+                )
+                order.append(name)
+                tools[name] = {
+                    "dump": _dump(call),
+                    "description": str(description),
+                    "annotations": annotations,
+                }
+        if _is_function(node) and node.name == "call_tool":
+            for statement in ast.walk(node):
+                if not isinstance(statement, ast.Assign) or not isinstance(statement.value, ast.Dict):
+                    continue
+                if not any(_is_name(target, "dispatch") for target in statement.targets):
+                    continue
+                for key, value in zip(statement.value.keys, statement.value.values):
+                    if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                        dispatch[key.value] = {"dump": _dump(value), "service_methods": _service_calls(value)}
+    return order, tools, dispatch
+
+
+def _service_surfaces(source: str) -> tuple[dict[str, str], dict[str, list[str]]]:
+    tree = ast.parse(source)
+    methods = _class_methods(tree, "TestyService")
+    capabilities: dict[str, list[str]] = {}
+    capabilities_method = methods.get("capabilities")
+    if capabilities_method is not None:
+        for node in ast.walk(capabilities_method):
+            if not isinstance(node, ast.Return) or not isinstance(node.value, ast.Dict):
+                continue
+            for key, value in zip(node.value.keys, node.value.values):
+                if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
+                    continue
+                if not isinstance(value, ast.List):
+                    continue
+                items = [item.value for item in value.elts if isinstance(item, ast.Constant) and isinstance(item.value, str)]
+                if len(items) == len(value.elts):
+                    capabilities[key.value] = items
+    return {name: _dump(node) for name, node in methods.items()}, capabilities
+
+
+def _client_surfaces(source: str) -> tuple[dict[str, str], dict[str, list[str]]]:
+    tree = ast.parse(source)
+    methods = _class_methods(tree, "TestyMcpClient")
+    callers: dict[str, list[str]] = {}
+    for name, node in methods.items():
+        for call in ast.walk(node):
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                continue
+            if call.func.attr != "call_tool":
+                continue
+            if call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
+                callers.setdefault(call.args[0].value, []).append(name)
+    return {name: _dump(node) for name, node in methods.items()}, callers
+
+
+def collect_mcp_surfaces(repo_root: Path, base_ref: str | None = None) -> Surfaces:
+    """Собирает MCP-поверхности текущего checkout или base-снимка через git show"""
+
+    surfaces = Surfaces()
+    sources: dict[str, str | None] = {}
+    for key, relative in MCP_SOURCES.items():
+        if base_ref is None:
+            path = repo_root / relative
+            sources[key] = path.read_text(encoding="utf-8") if path.is_file() else None
+        else:
+            sources[key] = _git_show(repo_root, base_ref, relative)
+    if sources["server"]:
+        surfaces.tool_order, surfaces.tools, surfaces.dispatch = _server_surfaces(sources["server"])
+    if sources["service"]:
+        surfaces.service_methods, surfaces.capabilities = _service_surfaces(sources["service"])
+    if sources["client"]:
+        surfaces.client_methods, surfaces.client_callers = _client_surfaces(sources["client"])
+    return surfaces
+
+
+def _drop_foreign_package(package_root: Path) -> None:
+    """Убирает из кэша импортов чужую копию пакета, чтобы читать текущий checkout"""
+
+    cached = [name for name in sys.modules if name == "testy_mcp" or name.startswith("testy_mcp.")]
+    foreign = [name for name in cached if not str(getattr(sys.modules[name], "__file__", "")).startswith(str(package_root))]
+    if foreign:
+        for name in cached:
+            sys.modules.pop(name, None)
+
+
+def collect_tool_catalog(repo_root: Path) -> list[dict[str, Any]]:
+    """Читает каталог инструментов текущего checkout, не читая креды и не создавая настройки"""
+
+    package_root = (repo_root / "testy-mcp").resolve()
+    missing_env = Path(tempfile.gettempdir()) / "testy-skill-gate-missing.env"
+    previous_env = os.environ.get("TESTY_ENV_FILE")
+    previous_path = list(sys.path)
+    os.environ["TESTY_ENV_FILE"] = str(missing_env)
+    _drop_foreign_package(package_root)
+    sys.path.insert(0, str(package_root))
+    try:
+        module = importlib.import_module("testy_mcp.server")
+        definitions = module.tool_definitions()
+    finally:
+        sys.path[:] = previous_path
+        if previous_env is None:
+            os.environ.pop("TESTY_ENV_FILE", None)
+        else:
+            os.environ["TESTY_ENV_FILE"] = previous_env
+    catalog: list[dict[str, Any]] = []
+    for tool in definitions:
+        schema = tool.input_schema
+        annotations = tool.annotations
+        catalog.append(
+            {
+                "name": tool.name,
+                "description": tool.description or "",
+                "required": list(schema.get("required", [])),
+                "properties": sorted(schema.get("properties", {})),
+                "read_only": bool(getattr(annotations, "read_only_hint", False)),
+                "destructive": bool(getattr(annotations, "destructive_hint", False)),
+                "idempotent": bool(getattr(annotations, "idempotent_hint", False)),
+                "open_world": bool(getattr(annotations, "open_world_hint", False)),
+                "additional_properties": schema.get("additionalProperties"),
+            }
+        )
+    return catalog
+
+
+def _public_tool(item: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in item.items() if key != "additional_properties"}
+
+
+def parse_frontmatter(path: Path) -> dict[str, str]:
+    """Разбирает построчный frontmatter скилла"""
+
+    block, _ = _split_frontmatter(path.read_text(encoding="utf-8"))
+    fields: dict[str, str] = {}
+    for line in block.splitlines():
+        if not line.strip():
+            continue
+        if ":" not in line:
+            raise ValueError(f"frontmatter line without a key: {line!r}")
+        key, value = line.split(":", 1)
+        fields[key.strip()] = value.strip()
+    return fields
+
+
+def _split_frontmatter(text: str) -> tuple[str, str]:
+    if not text.startswith("---\n"):
+        raise ValueError("SKILL.md must start with a frontmatter block")
+    end = text.find("\n---", 4)
+    if end == -1:
+        raise ValueError("SKILL.md frontmatter block is not closed")
+    return text[4:end], text[end + 4 :]
+
+
+def _parse_body(body: str) -> SkillBody:
+    titles: list[str] = []
+    headings: list[str] = []
+    sections: dict[str, list[str]] = {}
+    ownership: list[str] = []
+    current: list[str] | None = None
+    for line in body.splitlines():
+        if line.startswith("## "):
+            name = line[3:].strip()
+            headings.append(name)
+            current = sections.setdefault(name, [])
+        elif line.startswith("# "):
+            titles.append(line[2:].strip())
+            current = None
+        elif current is None:
+            ownership.append(line)
+        else:
+            current.append(line)
+    return SkillBody(
+        titles=titles,
+        headings=headings,
+        sections={name: "\n".join(content).strip() for name, content in sections.items()},
+        ownership="\n".join(ownership).strip(),
+    )
+
+
+def _declared_skills(repo_root: Path) -> dict[str, list[str]]:
+    declared: dict[str, list[str]] = {}
+    for base in ("skills", ".omp/skills"):
+        root = repo_root / base
+        if not root.is_dir():
+            continue
+        for path in sorted(root.glob("*/SKILL.md")):
+            try:
+                name = parse_frontmatter(path).get("name", "")
+            except (OSError, ValueError):
+                continue
+            if name:
+                declared.setdefault(name, []).append(str(path.relative_to(repo_root)))
+    return declared
+
+
+def _imported_modules(tree: ast.Module) -> list[str]:
+    modules: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            modules.append(node.module)
+    return modules
+
+
+def _string_constants(node: ast.AST) -> set[str]:
+    return {
+        item.value
+        for item in ast.walk(node)
+        if isinstance(item, ast.Constant) and isinstance(item.value, str)
+    }
+
+
+def _validate_name(report: Report, repo_root: Path, skill_name: str) -> bool:
+    report.check("name")
+    if not NAME_PATTERN.fullmatch(skill_name) or not skill_name.startswith(SKILL_PREFIX) or len(skill_name) > 64:
+        report.fail(
+            "name",
+            f"{skill_name!r} must start with {SKILL_PREFIX!r}, match {NAME_PATTERN.pattern}, and stay within 64 characters",
+        )
+    skill_file = repo_root / "skills" / skill_name / "SKILL.md"
+    if not skill_file.is_file():
+        report.fail("name", f"{skill_file.relative_to(repo_root)} is missing")
+        return False
+    relative = str(skill_file.relative_to(repo_root))
+    others = [path for path in _declared_skills(repo_root).get(skill_name, []) if path != relative]
+    if others:
+        report.fail("name", f"the skill name {skill_name!r} is already declared by {', '.join(others)}")
+    return True
+
+
+def _validate_frontmatter(report: Report, skill_name: str, fields: dict[str, str]) -> str:
+    report.check("frontmatter")
+    missing = [name for name in FRONTMATTER_FIELDS if name not in fields]
+    extra = sorted(set(fields) - set(FRONTMATTER_FIELDS))
+    if missing:
+        report.fail("frontmatter", f"missing fields: {', '.join(missing)}")
+    if extra:
+        report.fail("frontmatter", f"unsupported fields: {', '.join(extra)}")
+    if fields.get("name") != skill_name:
+        report.fail("frontmatter", f"name must equal the skill directory name {skill_name!r}")
+    description = fields.get("description", "")
+    if not description.startswith(DESCRIPTION_PREFIX):
+        report.fail("frontmatter", f"description must start with {DESCRIPTION_PREFIX!r}")
+    if "Use when" not in description:
+        report.fail("frontmatter", "description must contain 'Use when'")
+    if len(description) > 1024:
+        report.fail("frontmatter", f"description is {len(description)} characters; the limit is 1024")
+    compatibility = fields.get("compatibility", "")
+    if not compatibility.startswith(COMPATIBILITY_PREFIX):
+        report.fail("frontmatter", f"compatibility must start with {COMPATIBILITY_PREFIX!r}")
+    return description
+
+
+def _validate_sections(report: Report, parsed: SkillBody, text: str) -> None:
+    report.check("sections")
+    if len(parsed.titles) != 1:
+        report.fail("sections", f"the body needs exactly one '# ' title, found {len(parsed.titles)}")
+    if not parsed.ownership:
+        report.fail("sections", "the ownership paragraph between the title and the first '## ' section is empty")
+    duplicates = sorted({name for name in parsed.headings if parsed.headings.count(name) > 1})
+    if duplicates:
+        report.fail("sections", f"duplicated sections: {', '.join(duplicates)}")
+    unknown = sorted(set(parsed.headings) - set(SECTION_ORDER))
+    if unknown:
+        report.fail("sections", f"unsupported sections: {', '.join(unknown)}")
+    missing = [name for name in REQUIRED_SECTIONS if name not in parsed.sections]
+    if missing:
+        report.fail("sections", f"missing sections: {', '.join(missing)}")
+    positions = [SECTION_ORDER.index(name) for name in parsed.headings if name in SECTION_ORDER]
+    if positions != sorted(positions):
+        report.fail("sections", f"sections are out of order; the canon order is {' -> '.join(SECTION_ORDER)}")
+    for name in REQUIRED_SECTIONS:
+        if name in parsed.sections and not parsed.sections[name]:
+            report.fail("sections", f"the section '## {name}' is empty")
+    access = parsed.sections.get("Testy access", "")
+    if "testy_config" not in access:
+        report.fail("sections", "'## Testy access' must read the connection context with testy_config")
+    for marker in ("configured", "settings_template", "TESTY_URL", "TESTY_PROJECT_ID"):
+        if marker not in access:
+            report.fail("sections", f"'## Testy access' must name {marker} for the unconfigured stop path")
+    for pattern, description in FORBIDDEN_SKILL_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            report.fail("sections", f"forbidden {description}: {match.group(0)!r}")
+
+
+def _validate_assets(report: Report, directory: Path, text: str) -> None:
+    report.check("assets")
+    referenced = set(ASSET_REFERENCE.findall(text))
+    for reference in sorted(referenced):
+        if ".." in Path(reference).parts:
+            report.fail("assets", f"{reference} escapes the skill directory")
+        elif not (directory / reference).is_file():
+            report.fail("assets", f"{reference} does not exist inside the skill directory")
+    present: set[str] = set()
+    for base in ("references", "scripts"):
+        root = directory / base
+        if not root.is_dir():
+            continue
+        present.update(
+            str(path.relative_to(directory)) for path in sorted(root.rglob("*")) if path.is_file()
+        )
+    for orphan in sorted(present - referenced):
+        report.fail("assets", f"{orphan} is not mentioned in SKILL.md")
+
+
+def _validate_scripts(report: Report, directory: Path) -> None:
+    report.check("scripts")
+    root = directory / "scripts"
+    if not root.is_dir():
+        return
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(directory)
+        if path.suffix != ".py":
+            report.fail("scripts", f"{relative} must be a Python file")
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeDecodeError) as error:
+            report.fail("scripts", f"{relative} is not valid Python: {error}")
+            continue
+        for module in _imported_modules(tree):
+            top = module.split(".")[0]
+            if top in FORBIDDEN_SCRIPT_MODULES:
+                report.fail("scripts", f"{relative} imports the network module {module}")
+            elif top not in sys.stdlib_module_names:
+                report.fail("scripts", f"{relative} imports the non-stdlib module {module}")
+
+
+def _validate_tool_catalog(
+    report: Report,
+    parsed: SkillBody,
+    text: str,
+    description: str,
+    catalog_index: dict[str, dict[str, Any]],
+) -> None:
+    report.check("tool-catalog")
+    references = set(TOOL_REFERENCE.findall(text)) - NON_TOOL_REFERENCES
+    unknown = sorted(token for token in references if token not in catalog_index)
+    if unknown:
+        report.fail("tool-catalog", f"unknown tool references: {', '.join(unknown)}")
+    called: set[str] = set()
+    for name in CALL_SECTIONS:
+        called.update(TOOL_REFERENCE.findall(parsed.sections.get(name, "")))
+    called -= NON_TOOL_REFERENCES
+    write_tools = sorted(
+        token for token in called if token in catalog_index and not catalog_index[token]["read_only"]
+    )
+    if ("read-only" in description.lower() or "read-only" in parsed.ownership.lower()) and write_tools:
+        report.fail("tool-catalog", f"the skill declares read-only use but calls {', '.join(write_tools)}")
+    if not write_tools:
+        return
+    lowered = text.lower()
+    for alternatives, requirement in WRITE_WORKFLOW_MARKERS:
+        if not any(word in lowered for word in alternatives):
+            report.fail("tool-catalog", f"a write workflow must state {requirement}")
+    for token in write_tools:
+        for argument in SAFETY_ARGUMENTS:
+            if argument in catalog_index[token]["required"] and argument not in text:
+                report.fail("tool-catalog", f"{token} requires {argument}; state it in the skill")
+
+
+def _validate_changed_paths(
+    report: Report, repo_root: Path, scope: str, base_ref: str, phase: str
+) -> None:
+    report.check("changed-paths")
+    if scope == "skill-only":
+        forbidden = sorted(
+            path
+            for path in changed_paths(repo_root, base_ref)
+            if path.startswith("testy-mcp/") or path == MCP_CONFIG_PATH
+        )
+        if forbidden:
+            report.fail("changed-paths", f"skill-only must not change the MCP package: {', '.join(forbidden)}")
+    if phase != "release":
+        return
+    allowed = ALLOWED_RELEASE_PATHS[scope]
+    for path in sorted(changed_paths(repo_root, base_ref)):
+        if not any(path == entry or path.startswith(entry) for entry in allowed):
+            report.fail("changed-paths", f"{path} is outside the {scope} release scope")
+
+
+def _validate_mcp_config(report: Report, repo_root: Path, base_ref: str) -> None:
+    path = repo_root / MCP_CONFIG_PATH
+    current = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if _git_show(repo_root, base_ref, MCP_CONFIG_PATH) == current:
+        return
+    try:
+        config = json.loads(current)
+    except json.JSONDecodeError as error:
+        report.fail("mcp-surfaces", f"{MCP_CONFIG_PATH} is not valid JSON: {error}")
+        return
+    servers = config.get("mcpServers", {})
+    if list(servers) != ["api"]:
+        report.fail("mcp-surfaces", f"{MCP_CONFIG_PATH} must declare the single server key 'api', found {sorted(servers)}")
+    args = servers.get("api", {}).get("args", [])
+    if not any("${OMP_PLUGIN_ROOT}/testy-mcp" in str(item) for item in args):
+        report.fail("mcp-surfaces", f"{MCP_CONFIG_PATH} must keep the ${{OMP_PLUGIN_ROOT}}/testy-mcp package path")
+
+
+def _validate_tool_tests(report: Report, repo_root: Path, tool: str, base_ref: str, changed: bool) -> None:
+    path = repo_root / PACKAGE_TESTS_PATH
+    if not path.is_file():
+        report.fail("mcp-surfaces", f"{PACKAGE_TESTS_PATH} is missing")
+        return
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    public_client = False
+    behaviour = False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef) or not node.name.startswith("test_"):
+            continue
+        if tool not in _string_constants(node):
+            continue
+        if "public_client" in node.name:
+            public_client = True
+        else:
+            behaviour = True
+    if not public_client:
+        report.fail("mcp-surfaces", f"{PACKAGE_TESTS_PATH} needs a public-client contract test for {tool}")
+    if not behaviour:
+        report.fail("mcp-surfaces", f"{PACKAGE_TESTS_PATH} needs a service, catalog, or dispatch test for {tool}")
+    if changed and _git_show(repo_root, base_ref, PACKAGE_TESTS_PATH) == source:
+        report.fail("mcp-surfaces", f"{PACKAGE_TESTS_PATH} must change with the {tool} surface")
+
+
+def _validate_removed_tools(report: Report, repo_root: Path, base: Surfaces, current: Surfaces) -> None:
+    removed = sorted(set(base.tools) - set(current.tools))
+    if not removed:
+        return
+    sources = {key: (repo_root / relative) for key, relative in MCP_SOURCES.items()}
+    sources["tests"] = repo_root / PACKAGE_TESTS_PATH
+    sources["config"] = repo_root / MCP_CONFIG_PATH
+    for token in removed:
+        for label, path in sources.items():
+            if path.is_file() and token in path.read_text(encoding="utf-8"):
+                report.fail("mcp-surfaces", f"{token} was removed from the catalog but {path.relative_to(repo_root)} still references it")
+        skills_root = repo_root / "skills"
+        if not skills_root.is_dir():
+            continue
+        for path in sorted(skills_root.rglob("*")):
+            if path.is_file() and path.suffix in {".md", ".py"} and token in path.read_text(encoding="utf-8"):
+                report.fail("mcp-surfaces", f"{token} was removed from the catalog but {path.relative_to(repo_root)} still references it")
+
+
+def _validate_mcp_surfaces(
+    report: Report,
+    repo_root: Path,
+    tools: list[str],
+    capabilities: list[str],
+    catalog_index: dict[str, dict[str, Any]],
+    base_ref: str,
+) -> None:
+    report.check("mcp-surfaces")
+    current = collect_mcp_surfaces(repo_root)
+    base = collect_mcp_surfaces(repo_root, base_ref)
+    declared = set(current.tools)
+    for name in current.duplicate_tools():
+        report.fail("mcp-surfaces", f"{name} is declared twice by tool_definitions()")
+    if len(current.tool_order) != len(catalog_index):
+        report.fail(
+            "mcp-surfaces",
+            f"tool_definitions() declares {len(current.tool_order)} tools but the checkout exposes {len(catalog_index)}",
+        )
+    for name in sorted(declared - set(current.dispatch)):
+        report.fail("mcp-surfaces", f"{name} has no call_tool dispatch entry")
+    for name in sorted(set(current.dispatch) - declared):
+        report.fail("mcp-surfaces", f"call_tool dispatches {name}, which tool_definitions() does not declare")
+    _validate_removed_tools(report, repo_root, base, current)
+    for name in sorted(declared):
+        description = current.tools[name]["description"].lower()
+        if any(marker in description for marker in ALIAS_MARKERS):
+            report.fail("mcp-surfaces", f"{name} is marked as an alias or deprecated surface")
+    _validate_mcp_config(report, repo_root, base_ref)
+    for index, tool in enumerate(tools):
+        capability = capabilities[index] if index < len(capabilities) else ""
+        _validate_tool_surface(report, repo_root, tool, capability, catalog_index, current, base, base_ref)
+
+
+def _validate_tool_surface(
+    report: Report,
+    repo_root: Path,
+    tool: str,
+    capability: str,
+    catalog_index: dict[str, dict[str, Any]],
+    current: Surfaces,
+    base: Surfaces,
+    base_ref: str,
+) -> None:
+    surface = current.tools.get(tool)
+    if surface is None:
+        report.fail("mcp-surfaces", f"{tool} is not declared by tool_definitions()")
+        return
+    entry = catalog_index.get(tool)
+    if entry is None:
+        report.fail("mcp-surfaces", f"{tool} is missing from the current catalog")
+        return
+    base_surface = base.tools.get(tool)
+    if base_surface is not None and base_surface["dump"] == surface["dump"]:
+        report.fail("mcp-surfaces", f"{tool} is unchanged against {base_ref}; a new or changed surface is required")
+    if entry["additional_properties"] is not False:
+        report.fail("mcp-surfaces", f"{tool} must declare a closed input schema")
+    if entry["open_world"] or surface["annotations"].get("open_world") is True:
+        report.fail("mcp-surfaces", f"{tool} must not declare openWorldHint=true")
+    if entry["read_only"] and surface["annotations"].get("read_only") is not True:
+        report.fail("mcp-surfaces", f"{tool} is read-only but does not declare read_only=True")
+    dispatch = current.dispatch.get(tool)
+    expected_method = tool.removeprefix("testy_")
+    if dispatch is None:
+        report.fail("mcp-surfaces", f"{tool} has no call_tool dispatch entry")
+    else:
+        methods = dispatch["service_methods"]
+        if len(methods) != 1:
+            report.fail("mcp-surfaces", f"{tool} dispatch must call exactly one TestyService method, found {methods}")
+        elif methods[0] not in current.service_methods:
+            report.fail("mcp-surfaces", f"{tool} dispatches TestyService.{methods[0]}, which does not exist")
+        elif base_surface is None and methods[0] != expected_method:
+            report.fail(
+                "mcp-surfaces", f"{tool} needs the TestyService method {expected_method}, found {methods[0]}"
+            )
+    callers = current.client_callers.get(tool, [])
+    if len(callers) != 1:
+        report.fail("mcp-surfaces", f"{tool} must be called by exactly one TestyMcpClient method, found {callers}")
+    elif base_surface is None:
+        if callers[0] != expected_method:
+            report.fail("mcp-surfaces", f"{tool} needs the public client method {expected_method}, found {callers[0]}")
+    else:
+        base_callers = base.client_callers.get(tool, [])
+        if base_callers != callers:
+            report.fail("mcp-surfaces", f"{tool} must keep its public client method {base_callers or [expected_method]}")
+    domain, separator, operation = capability.partition(":")
+    if not separator or not domain or not operation:
+        report.fail("mcp-surfaces", f"capability {capability!r} must be <domain>:<operation>")
+    elif operation not in current.capabilities.get(domain, []):
+        report.fail("mcp-surfaces", f"capabilities() does not declare {capability}")
+    _validate_tool_tests(report, repo_root, tool, base_ref, base_surface is not None)
+
+
+def validate_draft(
+    repo_root: Path,
+    skill_name: str,
+    scope: str,
+    tools: list[str],
+    capabilities: list[str],
+    catalog: list[dict[str, Any]],
+    base_ref: str,
+    *,
+    phase: str = "draft",
+) -> Report:
+    """Проверяет структуру скилла, каталог инструментов и MCP-поверхности на фазе draft"""
+
+    report = Report()
+    catalog_index = {item["name"]: item for item in catalog}
+    if not _validate_name(report, repo_root, skill_name):
+        return report
+    skill_file = repo_root / "skills" / skill_name / "SKILL.md"
+    text = skill_file.read_text(encoding="utf-8")
+    try:
+        fields = parse_frontmatter(skill_file)
+        _, body = _split_frontmatter(text)
+    except ValueError as error:
+        report.fail("frontmatter", str(error))
+        return report
+    description = _validate_frontmatter(report, skill_name, fields)
+    parsed = _parse_body(body)
+    _validate_sections(report, parsed, text)
+    _validate_assets(report, skill_file.parent, text)
+    _validate_scripts(report, skill_file.parent)
+    _validate_tool_catalog(report, parsed, text, description, catalog_index)
+    _validate_changed_paths(report, repo_root, scope, base_ref, phase)
+    if scope == "mcp-extension":
+        _validate_mcp_surfaces(report, repo_root, tools, capabilities, catalog_index, base_ref)
+    return report
+
+
+def _plugin_version(repo_root: Path) -> str:
+    return json.loads((repo_root / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"]
+
+
+def _marketplace_version(repo_root: Path) -> str:
+    manifest = json.loads((repo_root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+    return manifest["plugins"][0]["version"]
+
+
+def _package_version(repo_root: Path) -> str:
+    project = tomllib.loads((repo_root / "testy-mcp/pyproject.toml").read_text(encoding="utf-8"))
+    return project["project"]["version"]
+
+
+def _lock_version(repo_root: Path) -> str | None:
+    lock = tomllib.loads((repo_root / "testy-mcp/uv.lock").read_text(encoding="utf-8"))
+    for package in lock.get("package", []):
+        if package.get("name") == "testy-mcp":
+            return package.get("version")
+    return None
+
+
+def _base_plugin_version(repo_root: Path, base_ref: str) -> str | None:
+    source = _git_show(repo_root, base_ref, ".claude-plugin/plugin.json")
+    return json.loads(source)["version"] if source is not None else None
+
+
+def _base_package_version(repo_root: Path, base_ref: str) -> str | None:
+    source = _git_show(repo_root, base_ref, "testy-mcp/pyproject.toml")
+    if source is None:
+        return None
+    return tomllib.loads(source)["project"]["version"]
+
+
+def _patch_bump(previous: str | None, current: str) -> int | None:
+    if previous is None:
+        return None
+    try:
+        base_parts = [int(part) for part in previous.split(".")]
+        current_parts = [int(part) for part in current.split(".")]
+    except ValueError:
+        return None
+    if len(base_parts) != 3 or len(current_parts) != 3 or base_parts[:2] != current_parts[:2]:
+        return None
+    return current_parts[2] - base_parts[2]
+
+
+def _tool_count(pattern: re.Pattern[str], text: str) -> int | None:
+    match = pattern.search(text)
+    return int(match.group(1)) if match else None
+
+
+def validate_release(
+    repo_root: Path,
+    skill_name: str,
+    scope: str,
+    tools: list[str],
+    capabilities: list[str],
+    catalog: list[dict[str, Any]],
+    base_ref: str,
+) -> Report:
+    """Проверяет релизные метаданные поверх draft-гейта"""
+
+    report = validate_draft(repo_root, skill_name, scope, tools, capabilities, catalog, base_ref, phase="release")
+    report.check("docs")
+    report.check("versions")
+    report.check("changelog")
+    readme = (repo_root / "README.md").read_text(encoding="utf-8")
+    if f"`{skill_name}`" not in readme:
+        report.fail("docs", f"README.md needs a skills-table row for `{skill_name}`")
+    if f"${skill_name}" not in readme:
+        report.fail("docs", f"README.md needs the ${skill_name} autocomplete mention")
+    plugin_version = _plugin_version(repo_root)
+    marketplace_version = _marketplace_version(repo_root)
+    package_version = _package_version(repo_root)
+    if marketplace_version != plugin_version:
+        report.fail("versions", f"marketplace entry {marketplace_version} differs from plugin.json {plugin_version}")
+    previous_plugin = _base_plugin_version(repo_root, base_ref)
+    if _patch_bump(previous_plugin, plugin_version) != 1:
+        report.fail("versions", f"the plugin patch must rise by exactly 1: {previous_plugin} -> {plugin_version}")
+    previous_package = _base_package_version(repo_root, base_ref)
+    if scope == "skill-only":
+        if package_version != previous_package:
+            report.fail("versions", f"skill-only must not change the package version: {previous_package} -> {package_version}")
+    else:
+        if _patch_bump(previous_package, package_version) != 1:
+            report.fail("versions", f"the package patch must rise by exactly 1: {previous_package} -> {package_version}")
+        lock_version = _lock_version(repo_root)
+        if lock_version != package_version:
+            report.fail("versions", f"uv.lock pins {lock_version} but pyproject declares {package_version}")
+        expected = len(catalog)
+        pyproject_count = _tool_count(re.compile(r"(\d+)\s+tools"), _pyproject_description(repo_root))
+        if pyproject_count != expected:
+            report.fail("versions", f"pyproject.toml declares {pyproject_count} tools; the catalog has {expected}")
+        readme_count = _tool_count(re.compile(r"(\d+)\s+инструмент"), readme)
+        if readme_count != expected:
+            report.fail("versions", f"README.md declares {readme_count} tools; the catalog has {expected}")
+    agents = " ".join((repo_root / "AGENTS.md").read_text(encoding="utf-8").split())
+    if f"plugin `{plugin_version}`" not in agents or f"package `{package_version}`" not in agents:
+        report.fail("versions", f"AGENTS.md current release must state plugin `{plugin_version}` and package `{package_version}`")
+    normalized_readme = " ".join(readme.split())
+    if f"plugin distribution version — `{plugin_version}`" not in normalized_readme:
+        report.fail("versions", f"README.md must state plugin distribution version `{plugin_version}`")
+    if f"package version — `{package_version}`" not in normalized_readme:
+        report.fail("versions", f"README.md must state package version `{package_version}`")
+    changelog = (repo_root / "CHANGELOG.md").read_text(encoding="utf-8")
+    headings = [line for line in changelog.splitlines() if line.startswith("## ")]
+    if not headings or not headings[0].startswith(f"## {plugin_version} — "):
+        report.fail("changelog", f"the latest CHANGELOG heading must be '## {plugin_version} — <date>'")
+    else:
+        entry = _changelog_entry(changelog)
+        expected_line = f"Плагин {plugin_version}, пакет `testy-mcp` {package_version}."
+        if expected_line not in entry:
+            report.fail("changelog", f"the {plugin_version} entry must state {expected_line!r}")
+    if f"v{plugin_version}" in set(_run_git(repo_root, "tag", "--list").split()):
+        report.fail("changelog", f"the tag v{plugin_version} already exists")
+    return report
+
+
+def _pyproject_description(repo_root: Path) -> str:
+    project = tomllib.loads((repo_root / "testy-mcp/pyproject.toml").read_text(encoding="utf-8"))
+    return str(project["project"].get("description", ""))
+
+
+def _changelog_entry(text: str) -> str:
+    lines = text.splitlines()
+    start = next((index for index, line in enumerate(lines) if line.startswith("## ")), None)
+    if start is None:
+        return ""
+    end = next((index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")), len(lines))
+    return "\n".join(lines[start:end])
+
+
+def _blocked_payload(phase: str, scope: str, skill: str, tools: list[str], message: str) -> dict[str, Any]:
+    return {
+        "status": "blocked",
+        "phase": phase,
+        "scope": scope,
+        "skill": skill,
+        "tools": tools,
+        "checks": [],
+        "errors": [message],
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Machine gates for authoring Testy plugin skills")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    catalog_parser = subparsers.add_parser("catalog", help="print the tool catalog of the current checkout")
+    catalog_parser.add_argument("--repo-root", default=".")
+    check_parser = subparsers.add_parser("check", help="validate one authored skill")
+    check_parser.add_argument("--repo-root", default=".")
+    check_parser.add_argument("--skill", required=True)
+    check_parser.add_argument("--scope", required=True, choices=("skill-only", "mcp-extension"))
+    check_parser.add_argument("--phase", required=True, choices=("draft", "release"))
+    check_parser.add_argument("--base-ref", default="HEAD")
+    check_parser.add_argument("--tool", action="append", default=[])
+    check_parser.add_argument("--capability", action="append", default=[])
+    arguments = parser.parse_args(argv)
+    repo_root = Path(arguments.repo_root).resolve()
+    if arguments.command == "catalog":
+        catalog = collect_tool_catalog(repo_root)
+        print(json.dumps({"status": "ready", "tools": [_public_tool(item) for item in catalog]}, ensure_ascii=False))
+        return 0
+    tools = list(arguments.tool)
+    capabilities = list(arguments.capability)
+    if arguments.scope == "mcp-extension":
+        if not tools or len(tools) != len(capabilities):
+            payload = _blocked_payload(
+                arguments.phase,
+                arguments.scope,
+                arguments.skill,
+                tools,
+                "mcp-extension requires --tool and --capability in matching pairs",
+            )
+            print(json.dumps(payload, ensure_ascii=False))
+            return 1
+    elif tools or capabilities:
+        payload = _blocked_payload(
+            arguments.phase,
+            arguments.scope,
+            arguments.skill,
+            tools,
+            "skill-only accepts neither --tool nor --capability",
+        )
+        print(json.dumps(payload, ensure_ascii=False))
+        return 1
+    catalog = collect_tool_catalog(repo_root)
+    if arguments.phase == "draft":
+        report = validate_draft(repo_root, arguments.skill, arguments.scope, tools, capabilities, catalog, arguments.base_ref)
+    else:
+        report = validate_release(
+            repo_root, arguments.skill, arguments.scope, tools, capabilities, catalog, arguments.base_ref
+        )
+    payload = {
+        "status": "ready" if not report.errors else "blocked",
+        "phase": arguments.phase,
+        "scope": arguments.scope,
+        "skill": arguments.skill,
+        "tools": tools,
+        "checks": report.checks,
+        "errors": report.errors,
+    }
+    print(json.dumps(payload, ensure_ascii=False))
+    return 0 if payload["status"] == "ready" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
