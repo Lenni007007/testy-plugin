@@ -1,0 +1,87 @@
+name: Testy MCP smoke
+
+# Живая проверка MCP-поверхности по кнопке. Никаких автозапусков: проверка ходит
+# в реальный Тейсти, а фаза записи меняет состояние кейса.
+#
+# Креды не хранятся в репозитории: workflow читает их из repository secrets и
+# передаёт только переменными окружения. Идентификатор обратимого кейса —
+# repository variable TESTY_SMOKE_CASE_ID или вход case_id.
+#
+# Фаза записи выполняется только при allow_write=true с явным case_id: это и есть
+# предварительная авторизация, она попадает в вывод раннера. Кейс обязан нести
+# status:new и не нести status:rev, иначе раннер отказывается до первой записи.
+
+on:
+  workflow_dispatch:
+    inputs:
+      allow_write:
+        description: "Выполнить обратимый переход меток и вернуть исходное состояние"
+        type: boolean
+        default: false
+      case_id:
+        description: "Идентификатор обратимого кейса (по умолчанию — variable TESTY_SMOKE_CASE_ID)"
+        type: string
+        required: false
+        default: ""
+      timeout:
+        description: "Таймаут одного MCP-вызова в секундах"
+        type: string
+        required: false
+        default: "120"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testy-mcp-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: Verify the live Testy MCP surface
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TESTY_URL: ${{ secrets.TESTY_URL }}
+      TESTY_PROJECT_ID: ${{ secrets.TESTY_PROJECT_ID }}
+      TESTY_USERNAME: ${{ secrets.TESTY_USERNAME }}
+      TESTY_PASSWORD: ${{ secrets.TESTY_PASSWORD }}
+      TESTY_API_TOKEN: ${{ secrets.TESTY_API_TOKEN }}
+      TESTY_VERIFY_SSL: ${{ secrets.TESTY_VERIFY_SSL }}
+    steps:
+      - name: Check out the plugin
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Run the smoke runner
+        env:
+          REQUESTED_CASE_ID: ${{ inputs.case_id }}
+          CONFIGURED_CASE_ID: ${{ vars.TESTY_SMOKE_CASE_ID }}
+          ALLOW_WRITE: ${{ inputs.allow_write }}
+          CALL_TIMEOUT: ${{ inputs.timeout }}
+        run: |
+          set -o pipefail
+          args=(--repo-root . --timeout "${CALL_TIMEOUT:-120}")
+          if [ "${ALLOW_WRITE}" = "true" ]; then
+            case_id="${REQUESTED_CASE_ID:-${CONFIGURED_CASE_ID}}"
+            if [ -z "${case_id}" ]; then
+              echo "allow_write=true requires case_id or the TESTY_SMOKE_CASE_ID repository variable" >&2
+              exit 1
+            fi
+            args+=(--allow-write --case-id "${case_id}")
+          fi
+          uv run --project testy-mcp python \
+            .omp/skills/testy-create-skill/scripts/mcp_smoke.py "${args[@]}" | tee smoke.json
+
+      - name: Upload the smoke result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: testy-mcp-smoke
+          path: smoke.json
+          if-no-files-found: warn
+          retention-days: 14

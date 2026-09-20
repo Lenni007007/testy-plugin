@@ -1265,6 +1265,32 @@ def test_public_client_uses_stdio_mcp_process():
     assert "case" in capabilities
 
 
+def test_public_client_honors_the_settings_file_named_by_the_environment(tmp_path, monkeypatch):
+    for name in (
+        "TESTY_URL",
+        "TESTY_PROJECT_ID",
+        "TESTY_API_TOKEN",
+        "TESTY_AUTH_SCHEME",
+        "TESTY_USERNAME",
+        "TESTY_PASSWORD",
+        "TESTY_VERIFY_SSL",
+        "TESTY_API_TIMEOUT",
+        "TESTY_PAGE_SIZE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    settings = tmp_path / "plugin.env"
+    settings.write_text("TESTY_URL=https://testy.example\nTESTY_PROJECT_ID=13\n", encoding="utf-8")
+    monkeypatch.setenv("TESTY_ENV_FILE", str(settings))
+
+    with McpClient() as client:
+        config = client.call_tool("testy_config")
+
+    assert config["settings_file"] == str(settings)
+    assert config["base_url"] == "https://testy.example"
+    assert config["project_id"] == 13
+    assert config["configured"] is True
+
+
 def test_label_removal_maps_public_labels_argument_to_service_names():
     service = FakeService()
     server = server_module.build_server(lambda: service)
@@ -2440,6 +2466,7 @@ class StatefulCaseClient:
         read_error=None,
         drift_after_first_read=False,
         mismatch=False,
+        drop_labels=False,
     ):
         self.case = copy.deepcopy(case)
         self.labels = [dict(item) for item in labels]
@@ -2451,6 +2478,7 @@ class StatefulCaseClient:
         self.read_error = read_error
         self.drift_after_first_read = drift_after_first_read
         self.mismatch = mismatch
+        self.drop_labels = drop_labels
 
     def close(self):
         pass
@@ -2489,7 +2517,7 @@ class StatefulCaseClient:
                 elif self.apply_on_error == "labels":
                     self._apply(json, attributes=False)
                 raise self.write_error
-            self._apply(json, attributes=not self.mismatch)
+            self._apply(json, attributes=not self.mismatch, labels=not self.drop_labels)
             return {"id": self.case["id"]}
         raise AssertionError(f"unexpected Testy operation {operation}")
 
@@ -3132,4 +3160,130 @@ def test_public_client_maps_plan_test_status_set_arguments(monkeypatch):
     assert captured == {
         "name": "testy_plan_test_status_set",
         "arguments": {"plan_test_id": 9, "status": 1, "dry_run": True},
+    }
+
+
+def test_case_review_finish_removes_status_new_and_adds_status_rev():
+    client = StatefulCaseClient(primary_case(), PROJECT_LABELS)
+    service = service_module.TestyService(client)
+
+    result = service.case_review_finish(7, expected_version=7)
+
+    assert result["status"] == "verified"
+    assert result["case_id"] == 7
+    assert result["removed"] == ["status:new"]
+    assert result["added"] == ["status:rev"]
+    assert result["labels"] == ["smoke", "status:rev"]
+    assert result["changed_fields"] == ["labels"]
+    assert result["proof"].startswith("review finish proof: case=7; labels=smoke,status:rev; version=")
+    assert {item["id"] for item in client.case["labels"]} == {2, 4}
+    assert client.puts == 1
+
+
+def test_case_review_finish_repeat_is_no_change():
+    case = primary_case(labels=[{"id": 2, "name": "smoke"}, {"id": 4, "name": "status:rev"}])
+    client = StatefulCaseClient(case, PROJECT_LABELS)
+    service = service_module.TestyService(client)
+
+    result = service.case_review_finish(7, expected_version=7)
+
+    assert result["status"] == "no_change"
+    assert result["removed"] == []
+    assert result["added"] == []
+    assert result["labels"] == ["smoke", "status:rev"]
+    assert client.puts == 0
+
+
+def test_case_review_finish_dry_run_reports_the_transition_without_writing():
+    client = StatefulCaseClient(primary_case(), PROJECT_LABELS)
+    service = service_module.TestyService(client)
+
+    result = service.case_review_finish(7, expected_version=7, dry_run=True)
+
+    assert result["status"] == "dry_run"
+    assert result["action"] == "update"
+    assert result["removed"] == ["status:new"]
+    assert result["added"] == ["status:rev"]
+    assert result["labels_before"] == ["smoke", "status:new"]
+    assert result["labels_after"] == ["smoke", "status:rev"]
+    assert client.puts == 0
+
+
+def test_case_review_finish_rejects_a_stale_version_without_writing():
+    client = StatefulCaseClient(primary_case(), PROJECT_LABELS, drift_after_first_read=True)
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as excinfo:
+        service.case_review_finish(7, expected_version=7)
+
+    assert excinfo.value.code == "conflict"
+    assert client.puts == 0
+
+
+def test_case_review_finish_blocks_when_status_rev_is_missing_from_the_project():
+    client = StatefulCaseClient(primary_case(), [{"id": 1, "name": "status:new"}, {"id": 2, "name": "smoke"}])
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as excinfo:
+        service.case_review_finish(7, expected_version=7)
+
+    assert excinfo.value.code == "not_found"
+    assert "Labels not found: status:rev" in str(excinfo.value)
+    assert client.puts == 0
+
+
+def test_case_review_finish_reports_a_verification_mismatch():
+    client = StatefulCaseClient(primary_case(), PROJECT_LABELS, drop_labels=True)
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as excinfo:
+        service.case_review_finish(7, expected_version=7)
+
+    assert excinfo.value.code == "verification_failed"
+    assert "did not confirm the review finish for case 7" in str(excinfo.value)
+
+
+def test_case_review_finish_catalog_entry_and_capability():
+    server = server_module.build_server(FakeService)
+    tools = asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools
+    tool = next(item for item in tools if item.name == "testy_case_review_finish")
+
+    assert tool.input_schema["required"] == ["case_id", "expected_version"]
+    assert tool.input_schema["additionalProperties"] is False
+    assert tool.input_schema["properties"]["case_id"]["minimum"] == 1
+    assert tool.input_schema["properties"]["expected_version"]["oneOf"] == [
+        {"type": "string"},
+        {"type": "integer"},
+    ]
+    assert tool.annotations.destructive_hint is True
+    assert tool.annotations.idempotent_hint is True
+    assert tool.annotations.read_only_hint is False
+    assert tool.annotations.open_world_hint is False
+
+    capabilities = service_module.TestyService(
+        type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+    ).capabilities()
+    assert "review_finish" in capabilities["case"]
+
+
+def test_public_client_maps_case_review_finish_arguments(monkeypatch):
+    captured = {}
+
+    def fake_call_tool(_self, name, arguments):
+        captured.update(name=name, arguments=arguments)
+        return {"status": "verified"}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    assert client.case_review_finish(7, expected_version=7) == {"status": "verified"}
+    assert captured == {
+        "name": "testy_case_review_finish",
+        "arguments": {"case_id": 7, "expected_version": 7},
+    }
+
+    client.case_review_finish(7, expected_version="7", dry_run=True)
+    assert captured == {
+        "name": "testy_case_review_finish",
+        "arguments": {"case_id": 7, "expected_version": "7", "dry_run": True},
     }

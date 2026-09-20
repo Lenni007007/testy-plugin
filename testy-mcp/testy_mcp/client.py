@@ -15,6 +15,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 
 
 TESTY_ENV_NAMES = (
+    "TESTY_ENV_FILE",
     "TESTY_URL",
     "TESTY_PROJECT_ID",
     "TESTY_API_TOKEN",
@@ -312,6 +313,14 @@ class TestyMcpClient:
             "testy_autotest_metadata_sync",
             {"case_id": case_id, "auto_name": auto_name, "replace_status_new": replace_status_new},
         )
+
+    def case_review_finish(self, case_id: int, *, expected_version: Any, dry_run: bool = False) -> dict[str, Any]:
+        """Завершает ревью кейса: убирает status:new и ставит status:rev"""
+
+        arguments: dict[str, Any] = {"case_id": case_id, "expected_version": expected_version}
+        if dry_run:
+            arguments["dry_run"] = True
+        return self.call_tool("testy_case_review_finish", arguments)
 
     def plan_create(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Создаёт тест-план"""

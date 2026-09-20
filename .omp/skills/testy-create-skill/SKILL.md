@@ -58,7 +58,7 @@ The authored skill itself never calls Testy directly. It reaches Testy only thro
    - `skill-only` — every operation is already covered by an existing tool with the needed safety contract;
    - `mcp-extension` — the operation is missing, or client-side orchestration cannot deliver one verified and idempotent write, a concurrency gate, or safe partial-failure behaviour. Extend the existing `testy-mcp` server with a full canonical cutover; never add a second server.
 5. Reuse existing owners first: metadata binding through `testy_autotest_metadata_sync`, the current plan-test status through `testy_plan_test_status_set`, a complete review payload through `testy_review_bundle`, an offline case envelope through `testy_case_snapshot`. In `mcp-extension` the new compound tool gets one subject-matter owner method in `TestyService`; no skill-side copy of that logic.
-6. Create `skills/<name>/SKILL.md` per the standard. Add `references/<topic>_standard.md` only for normative rules, tables, or an output format, and `scripts/*.py` only for deterministic local processing of non-Test data: standard library only, no Testy or HTTP access, invoked by a path relative to the skill root. Every remote Testy operation stays an MCP call.
+6. Create `skills/<name>/SKILL.md` per the standard. Declare the inputs as prose in `## Input` and let the MCP tool schema validate them: never place a harness argument placeholder (`$ARGUMENTS`, `$N`, `$@`, `${CLAUDE_*}`) in the skill text, because only Claude Code and the OMP command layer substitute it and every other harness leaves it literal. Add `references/<topic>_standard.md` only for normative rules, tables, or an output format, and `scripts/*.py` only for deterministic local processing of non-Test data: standard library only, no Testy or HTTP access, invoked by a path relative to the skill root. Every remote Testy operation stays an MCP call.
 7. Read the neighbouring `skills/*/SKILL.md`. When the new owner becomes the next stage of an existing workflow, update that skill's `Workflow` and `Related Sources`. When the contract belongs to `testy-case-contract`, or a write belongs to `testy-autotest-metadata`, the new skill delegates instead of restating normative text or a write sequence.
 8. Run the draft gate with the chosen scope:
 
@@ -82,7 +82,15 @@ cd testy-mcp && uv run --extra dev pytest tests -q && cd ..
 git diff --check
 ```
 
-Then run the README heredoc "release metadata" verbatim. Only with every gate green create one release commit and the annotated tag `v<plugin version>`; never push.
+Then run the README heredoc "release metadata" verbatim. For `mcp-extension` run the live smoke runner, which drives the checkout as a STDIO MCP server over the protocol:
+
+```
+uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smoke.py --repo-root .
+uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smoke.py --repo-root . \
+  --case-id <reversible case id> --allow-write
+```
+
+It reads credentials and the reversible case id only from outside the repository — a settings file, `TESTY_ENV_FILE`, or the environment — and refuses a settings file inside the repository. With no reachable Testy it reports `gate_failed` and `mcp_smoke: blocked`. Only with every gate green, including the smoke, create one release commit and the annotated tag `v<plugin version>`; never push.
 
 ## Output
 
@@ -105,6 +113,7 @@ A blocked request is one JSON object and no file change:
 - Never write a file before the request is resolved: an unresolved request is `blocked`, not a draft.
 - Never create a second MCP server, a second server key, or a direct HTTP fallback, and never mock, stub, or no-op a Testy operation.
 - Never guess a missing input, a project id, or which "status" resource the user meant.
+- Never rely on a harness argument placeholder in a shipped skill: inputs are prose, the MCP tool schema is the validator, and the `arguments` check rejects `$ARGUMENTS`, `$N`, `$@`, and `${CLAUDE_*}`.
 - Never keep a compatibility alias, a deprecated schema, or a skill-side copy of logic that moved into `TestyService`: a cutover migrates every caller.
 - Never bump a version without a green release gate, and never move, recreate, or reuse a published tag.
 - Never add the authoring skill to the README skill table and never add a shipped skill to `.omp/skills/`.

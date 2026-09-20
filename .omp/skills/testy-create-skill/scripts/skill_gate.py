@@ -43,6 +43,12 @@ FORBIDDEN_SKILL_PATTERNS = (
     (re.compile(r"\.config/testy"), "home settings file access"),
     (re.compile(r"TESTY_PROJECT_ID\s*[:=]\s*\d"), "fixed project id"),
 )
+ARGUMENT_PLACEHOLDER_PATTERNS = (
+    (re.compile(r"\$ARGUMENTS\b"), "the Claude Code $ARGUMENTS placeholder"),
+    (re.compile(r"\$\{CLAUDE_[A-Z_]+\}"), "a Claude Code ${CLAUDE_*} variable"),
+    (re.compile(r"\$\d+\b"), "an indexed $N argument placeholder"),
+    (re.compile(r"\$@"), "an OMP $@ argument placeholder"),
+)
 WRITE_WORKFLOW_MARKERS = (
     (("authoriz", "explicit"), "the explicit user authorization requirement"),
     (("fresh read", "re-read", "current version"), "the fresh read of the current resource"),
@@ -69,6 +75,8 @@ COMMON_RELEASE_PATHS = (
     "AGENTS.md",
     ".claude-plugin/plugin.json",
     ".claude-plugin/marketplace.json",
+    ".omp/skills/",
+    ".github/",
 )
 ALLOWED_RELEASE_PATHS = {
     "skill-only": COMMON_RELEASE_PATHS,
@@ -490,6 +498,20 @@ def _validate_sections(report: Report, parsed: SkillBody, text: str) -> None:
             report.fail("sections", f"forbidden {description}: {match.group(0)!r}")
 
 
+def _validate_argument_placeholders(report: Report, text: str) -> None:
+    """Отклоняет харнесс-специфичные плейсхолдеры аргументов: входы скилла — проза"""
+
+    report.check("arguments")
+    for pattern, description in ARGUMENT_PLACEHOLDER_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            report.fail(
+                "arguments",
+                f"forbidden {description}: {match.group(0)!r}; declare the input in prose "
+                "and validate it in the MCP tool schema",
+            )
+
+
 def _validate_assets(report: Report, directory: Path, text: str) -> None:
     report.check("assets")
     referenced = set(ASSET_REFERENCE.findall(text))
@@ -772,6 +794,7 @@ def validate_draft(
     description = _validate_frontmatter(report, skill_name, fields)
     parsed = _parse_body(body)
     _validate_sections(report, parsed, text)
+    _validate_argument_placeholders(report, text)
     _validate_assets(report, skill_file.parent, text)
     _validate_scripts(report, skill_file.parent)
     _validate_tool_catalog(report, parsed, text, description, catalog_index)

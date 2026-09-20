@@ -62,4 +62,5 @@ Follow either result with the canonical proof line for a verified sync, or with 
 
 - the plugin's own `README.md` (plugin installation, settings chain, and Testy credentials)
 - `testy-case-search` — finds the candidates whose metadata this skill binds
+- `testy-review-finish` — closes the review of the case before this binding
 - `testy-manual-review` — reviews case quality and delegates metadata binding here

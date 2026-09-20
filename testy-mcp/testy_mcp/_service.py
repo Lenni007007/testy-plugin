@@ -645,6 +645,7 @@ class TestyService:
                 "labels",
                 "autotest_metadata_sync",
                 "snapshot",
+                "review_finish",
             ],
             "plan": [
                 "list",
@@ -1380,6 +1381,85 @@ class TestyService:
                 observations=_autotest_observations(final),
             )
         return _autotest_verified(case, final, case_id, auto_name, replacement_applies)
+
+    def case_review_finish(
+        self, case_id: int, *, expected_version: Any, dry_run: bool = False
+    ) -> dict[str, Any]:
+        """Завершает ревью кейса: убирает status:new и ставит status:rev, сохраняя остальные метки"""
+
+        case = self.case_get(case_id)
+        self._assert_version(
+            case, expected_version, f"case:{case_id}", required=True, operation="case_review_finish"
+        )
+        names = _label_names(case)
+        removed = [NEW_LABEL] if NEW_LABEL in names else []
+        added = [REV_LABEL] if REV_LABEL not in names else []
+        if not removed and not added:
+            return {
+                "status": "no_change",
+                "case_id": case_id,
+                "labels": sorted(name for name in names if name is not None),
+                "removed": [],
+                "added": [],
+                "version": _version(case),
+            }
+        target: dict[Any, dict[str, Any]] = {
+            item["id"]: item for item in _case_labels(case) if item.get("name") != NEW_LABEL
+        }
+        if added:
+            definition = next((item for item in target.values() if item.get("name") == REV_LABEL), None)
+            if definition is None:
+                available = self._all_results(
+                    lambda page: self.label_list(project_id=case.get("project"), page=page, page_size=200)
+                )
+                definition = next(
+                    (
+                        item
+                        for item in available
+                        if isinstance(item, dict) and item.get("name") == REV_LABEL and item.get("id") is not None
+                    ),
+                    None,
+                )
+                if definition is None:
+                    raise TestyError("not_found", f"Labels not found: {REV_LABEL}", operation="case_review_finish")
+            target[definition["id"]] = dict(definition)
+        before_names = sorted(name for name in names if name is not None)
+        after_names = sorted(str(item.get("name")) for item in target.values())
+        if dry_run:
+            return {
+                "status": "dry_run",
+                "case_id": case_id,
+                "action": "update",
+                "removed": removed,
+                "added": added,
+                "labels_before": before_names,
+                "labels_after": after_names,
+                "version": _version(case),
+            }
+        result = self.case_update(
+            case_id,
+            {"labels": [target[label_id] for label_id in sorted(target)]},
+            expected_version=expected_version,
+        )
+        final_names = _label_names(result["after"])
+        if result["verification_status"] != "verified" or NEW_LABEL in final_names or REV_LABEL not in final_names:
+            raise TestyError(
+                "verification_failed",
+                f"Testy did not confirm the review finish for case {case_id}",
+                operation="case_review_finish",
+                resource=f"case:{case_id}",
+            )
+        version = _version(result["after"])
+        return {
+            "status": "verified",
+            "case_id": case_id,
+            "removed": removed,
+            "added": added,
+            "labels": sorted(name for name in final_names if name is not None),
+            "changed_fields": ["labels"],
+            "version": version,
+            "proof": f"review finish proof: case={case_id}; labels={','.join(after_names)}; version={version}",
+        }
 
     def suite_get(self, suite_id: int) -> dict[str, Any]:
         """Возвращает набор кейсов по идентификатору"""

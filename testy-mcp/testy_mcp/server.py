@@ -29,9 +29,11 @@ INSTRUCTIONS = (
     "do not download attachment binaries; never expose credentials. Use "
     "pagination for large plans. "
     "Archive, version restore, and label removal require an expected "
-    "version and confirmation equal to the resource ID; the sole exception is "
+    "version and confirmation equal to the resource ID; the exceptions are "
     "testy_autotest_metadata_sync, which may remove only status:new, gated by the required "
-    "replace_status_new boolean and its own immediate fresh-read concurrency check. "
+    "replace_status_new boolean and its own immediate fresh-read concurrency check, and "
+    "testy_case_review_finish, which may remove only status:new, gated by the required "
+    "expected_version of the case it re-reads. "
     "Plan membership writes require the complete "
     "expected case ID list and confirmation equal to the plan ID. "
     "Result statuses are written through the project's shared status dictionary: pass a project status name or "
@@ -430,6 +432,16 @@ def tool_definitions() -> list[types.Tool]:
             ),
             idempotent=True,
             destructive=True,
+        ),
+        _tool(
+            "testy_case_review_finish",
+            "Finish the review of one case: remove status:new, add status:rev, and preserve every other label.",
+            _schema(
+                {"case_id": ID, "expected_version": VERSION, "dry_run": {"type": "boolean"}},
+                ["case_id", "expected_version"],
+            ),
+            destructive=True,
+            idempotent=True,
         ),
         _tool(
             "testy_result_create",
@@ -935,6 +947,11 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
                     arguments["case_id"],
                     arguments["auto_name"],
                     replace_status_new=arguments["replace_status_new"],
+                ),
+                "testy_case_review_finish": lambda: service.case_review_finish(
+                    arguments["case_id"],
+                    expected_version=arguments["expected_version"],
+                    dry_run=arguments.get("dry_run", False),
                 ),
                 "testy_result_create": lambda: service.result_create(
                     arguments["plan_test_id"],

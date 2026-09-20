@@ -98,6 +98,7 @@ No other `##` section is allowed, every required section is non-empty, and no he
 ### Inputs, paths, and assets
 
 - Every input and every ambiguity is named explicitly; a missing value is asked for, never guessed or defaulted.
+- Inputs are prose. The skill names them in `## Input`, the model resolves them from the request text, and the MCP tool schema is the validator: a value that needs real validation, such as a project status name, is passed to the tool as-is and checked there. A harness argument placeholder is prohibited, because it is a Claude Code or OMP extension that silently stays literal in the other harnesses: `$ARGUMENTS`, `$ARGUMENTS[N]`, `$N`, `$@`, and a `${CLAUDE_*}` variable are all rejected by the `arguments` check. The harness-only frontmatter fields `argument-hint` and `arguments` are rejected by the `frontmatter` check.
 - A caller-supplied path such as `--codebase <path>` is a valid input, but a shipped skill must not require a specific consumer tree, must not store its path, and must not store its contract inside the plugin.
 - Reference files and scripts live inside the skill root (`references/`, `scripts/`), are referenced from `SKILL.md` by a path relative to the skill root, and no file under those directories may be unreferenced. Path traversal outside the skill root is prohibited.
 - A skill script is a Python file that imports only the standard library, uses no network module, and never talks to Testy or any HTTP endpoint. All remote Testy operations are MCP calls.
@@ -126,12 +127,22 @@ Automatic retry after a `conflict` or a blocked result is prohibited. A skill th
 4. `server.tool_definitions()` registers `_tool("testy_<name>", ...)` with a closed `_schema(..., required)` and explicit `read_only`/`destructive`/`idempotent`; `open_world` stays false. `call_tool` gets exactly one dispatch key that maps to the service method. No second server and no other server key is created; the key stays `api`.
 5. For a new tool `TestyMcpClient` gains the method `<tool name without testy_>(...)`. For a changed tool, run LSP references on the service and client symbols before editing, then migrate the client method and every caller in one clean cutover. The method builds only its declared arguments and calls `call_tool("testy_<name>", arguments)`. Compatibility aliases are prohibited.
 6. `testy-mcp/tests/test_server.py` gains observable service tests (success, no-op or idempotency, input and error boundaries, write verification and partial failure where applicable), an MCP schema, annotation, and dispatch test, a public-client argument-mapping test, a capability assertion, and a secret-surface test for sensitive errors. Count-only and source-text tests are prohibited: the catalog is proven through `tools/list` and a real call.
-7. After the suite is green, raise the current checkout as a STDIO MCP server (`uvx --from <repo>/testy-mcp testy-mcp-server`), confirm the handshake package version and `tools/list`, then call the new or changed tool through MCP. A read tool is called on a real safe input; a write tool is called with `dry_run` when it has one, then on a reversible write, repeated for idempotency or `no_change`, and the original state is restored. When live Testy is unreachable, the same `tools/list` and call path runs against a FakeClient fixture for diagnosis, the result is `gate_failed` with `mcp_smoke: blocked`, and no release commit or tag is created. A fixture never replaces the live smoke for a new MCP surface.
+7. After the suite is green, run the live smoke runner, which raises the current checkout as a STDIO MCP server, confirms the handshake package version and `tools/list` against the checkout catalog, and then calls the surface over the protocol:
+
+```
+uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smoke.py --repo-root .
+uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smoke.py --repo-root . \
+  --case-id <reversible case id> --allow-write
+```
+
+A read tool is called on a real safe input; a write tool is called with `dry_run` when it has one, then on a reversible write, repeated for idempotency or `no_change`, and the original state is restored and re-read. The runner prints one JSON object and exits 0 only for `status: verified`. Credentials and the reversible case id are never repository content: the runner reads them from a settings file outside the repository, from `TESTY_ENV_FILE`, or from the process environment, and it refuses a settings file that resolves inside the repository with `credential_scope`. When live Testy is unreachable or unconfigured, the same `tools/list` and call path still runs, the result is `gate_failed` with `mcp_smoke: blocked`, and no release commit or tag is created. A fixture never replaces the live smoke for a new MCP surface.
 8. The package release updates `testy-mcp/pyproject.toml`, the package entry in `uv.lock`, the plugin and marketplace versions, the README tool count and server description, and the current-release values in `CHANGELOG.md`, `AGENTS.md`, and `README.md` in one commit. The README release-metadata check must confirm the handshake package identity.
 
 ## 4. Gate contract
 
 `.omp/skills/testy-create-skill/scripts/skill_gate.py` is the machine gate. It uses only the standard library, reads the tool catalog by importing `tool_definitions()` from the current checkout with `TESTY_ENV_FILE` pointed at a missing path, and reads base snapshots through `git show <base-ref>:<path>` without importing or executing base code.
+
+`.omp/skills/testy-create-skill/scripts/mcp_smoke.py` is the second authoring script and the only one that speaks the MCP protocol: it reuses the gate's catalog reader, drives the real STDIO server, and never writes a file. It takes its credentials and its reversible case id from outside the repository, prints one JSON object, and exits 0 only for `status: verified`. Its offline branches are covered by `.omp/skills/testy-create-skill/tests/test_mcp_smoke.py`.
 
 ```
 uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/skill_gate.py catalog --repo-root .
@@ -148,7 +159,7 @@ uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/skill_g
 `catalog` prints `{"status": "ready", "tools": [...]}`. `check` prints one JSON object and exits 0 only for `status: ready`, 1 for `status: blocked`:
 
 ```
-{"status":"ready|blocked","phase":"draft|release","scope":"skill-only|mcp-extension","skill":"testy-<name>","tools":["testy_<name>"],"checks":["name","frontmatter","sections","assets","tool-catalog","mcp-surfaces","scripts","changed-paths","docs","versions","changelog"],"errors":[]}
+{"status":"ready|blocked","phase":"draft|release","scope":"skill-only|mcp-extension","skill":"testy-<name>","tools":["testy_<name>"],"checks":["name","frontmatter","sections","arguments","assets","tool-catalog","mcp-surfaces","scripts","changed-paths","docs","versions","changelog"],"errors":[]}
 ```
 
 Checks reported under each name:
@@ -158,6 +169,7 @@ Checks reported under each name:
 | `name` | `testy-` prefix, kebab-case, at most 64 characters, `skills/<name>/SKILL.md` present, name declared by exactly one skill (root `skills/` and `.omp/skills/`) |
 | `frontmatter` | exactly `name`, `description`, `compatibility`; description prefix, `Use when`, and the 1024-character bound; compatibility prefix |
 | `sections` | one title, non-empty ownership paragraph, the canonical sections in order and no others, non-empty required sections, the `testy_config` stop path in `## Testy access`, and no prohibited access pattern |
+| `arguments` | no harness argument placeholder in the skill text — `$ARGUMENTS`, `$ARGUMENTS[N]`, `$N`, `$@`, or `${CLAUDE_*}`: inputs are prose and the MCP tool schema validates them |
 | `assets` | every referenced `references/` and `scripts/` path exists inside the skill root, no traversal, no unreferenced file |
 | `scripts` | Python only, standard library only, no network module |
 | `tool-catalog` | every `testy_*` reference exists in the catalog; read-only claims use only read-only tools; a write workflow documents authorization, fresh read, verification, stop-after-error, partial failure, and every required safety argument |
@@ -175,8 +187,10 @@ The authoring gate is itself covered by `unittest` fixtures in `.omp/skills/test
 
 | Scope | Version changes | Allowed diff |
 | --- | --- | --- |
-| `skill-only` | plugin patch +1 | `skills/**`, `README.md`, `CHANGELOG.md`, `AGENTS.md`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` |
+| `skill-only` | plugin patch +1 | `skills/**`, `README.md`, `CHANGELOG.md`, `AGENTS.md`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.omp/skills/**`, `.github/**` |
 | `mcp-extension` | package patch +1 and plugin patch +1 | the `skill-only` set plus `.mcp.json`, `testy-mcp/pyproject.toml`, `testy-mcp/uv.lock`, `testy-mcp/testy_mcp/**`, `testy-mcp/tests/**` |
+
+`.omp/skills/**` is the repository-local authoring workflow and its gate; `.github/**` is the manual smoke workflow. Neither is installed, but a canon or CI change ships in the same release commit as the skill it governs.
 
 One release commit carries the version bumps, the `CHANGELOG.md` entry, the current-release values, and the shipped change. It is tagged with an annotated `v<plugin version>`; the tag is never moved, recreated, or reused, and the release is never pushed by this workflow.
 

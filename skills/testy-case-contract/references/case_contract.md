@@ -51,7 +51,12 @@ Never invent steps, expected results, parameters, or preconditions the payload d
 | `status:rev` | reviewed |
 | `status:auto` | automated |
 
-`attributes.auto_name` holds the autotest function name bound to the case. The only writer of `auto_name` and the status labels is the `testy-autotest-metadata` skill through `testy_autotest_metadata_sync`: it sets `auto_name`, ensures `status:auto`, and, on explicit request, replaces `status:new` with `status:rev`, preserving every other label. No other tool or skill edits these by hand.
+`attributes.auto_name` holds the autotest function name bound to the case. Status labels have exactly two writers, and both preserve every other label:
+
+- the `testy-autotest-metadata` skill through `testy_autotest_metadata_sync` writes `auto_name` and the autotest state: it ensures `status:auto` and, on explicit request, replaces `status:new` with `status:rev`;
+- the `testy-review-finish` skill through `testy_case_review_finish` writes the review transition alone: it removes `status:new` and adds `status:rev` without touching `auto_name`.
+
+No other tool or skill edits these by hand: `testy_case_update`, `testy_case_labels_add`, and `testy_case_labels_remove` are never used for the status labels.
 
 ## Canonical links
 

@@ -20,6 +20,7 @@
 | `testy-manual-review` | Ревью ручных кейсов в тест-плане Тейсти: полнота, дизайн-техники, дубли, аналоги; интерактивный список правок. Стандарт ревью — в `references/review_standard.md`, калибровка проекта — в `references/a client project-calibration.md` |
 | `testy-case-search` | Поиск кейсов Тейсти по режиму (`manual`/`auto`) — кандидаты в автоматизацию или на доработку; отчет с авторами и кросс-проверкой привязок в дереве автотестов. Чтение идёт инструментами MCP, стандарт отчета — в `references/case_search_standard.md`, сбор привязок — `scripts/case_bindings.py` (только стандартная библиотека) |
 | `testy-case-contract` | Канонический контракт кейса Тейсти: поля payload и их авторский смысл, жизненный цикл статусных меток, канонические ссылки, конверт офлайн-снапшота от `testy_case_snapshot`. Нормативный текст — в `references/case_contract.md` |
+| `testy-review-finish` | Завершение ревью кейса Тейсти: метки `status:new` → `status:rev` одной проверенной записью (`testy_case_review_finish`), статус записи плана (`testy_plan_test_status_set`) и опциональный комментарий записи плана; при посторонних метках и при нескольких планах скилл спрашивает пользователя |
 
 Плагин держит только скиллы, специфичные для Тейсти и не требующие файлов из
 чужого репозитория: каждый скилл самодостаточен вместе со своими
@@ -28,11 +29,13 @@
 
 ### Testy MCP-сервер
 
-`testy-mcp-server` — stdio-сервер с 70 инструментами над REST API Тейсти
+`testy-mcp-server` — stdio-сервер с 71 инструментом над REST API Тейсти
 (кейсы, планы, результаты, комментарии, статусы, сьюты, метки, параметры,
 вложения; синхронизация метаданных автотеста — `auto_name` и статусные метки
-одной проверенной записью; постановка текущего статуса записи плана —
-`testy_plan_test_status_set`; защищённые операции требуют подтверждения).
+одной проверенной записью; завершение ревью кейса — `testy_case_review_finish`
+убирает `status:new` и ставит `status:rev` без привязки автотеста; постановка
+текущего статуса записи плана — `testy_plan_test_status_set`; защищённые
+операции требуют подтверждения).
 Статусы результатов берутся из словаря статусов проекта: инструменты записи
 принимают имя или номер статуса, а неизвестное имя отвергается со списком
 доступных.
@@ -107,7 +110,7 @@ uv run --extra dev pytest tests -q
 - Сервер поднимается и отдаёт инструменты даже без кредов Тейсти: handshake проходит,
   `testy_capabilities` и `testy_config` отвечают, а вызовы, которым нужен HTTP,
   возвращают `configuration_error`, пока `TESTY_URL` не задан в файле из шага 4.
-- В автодополнении доступны `$testy-autotest-metadata`, `$testy-manual-review`, `$testy-case-search` и `$testy-case-contract`.
+- В автодополнении доступны `$testy-autotest-metadata`, `$testy-manual-review`, `$testy-case-search`, `$testy-case-contract` и `$testy-review-finish`.
 - Вызов инструмента `testy_capabilities` отвечает без ошибок, и в `data.case` есть `autotest_metadata_sync`.
 - Инструмент синхронизации метаданных смонтирован как
   `mcp__testy_api_testy_autotest_metadata_sync` и требует все три входа:
@@ -158,24 +161,50 @@ Authoring-скилл живёт в `.omp/skills/testy-create-skill/` и не в�
 `release`, unit-тесты гейта и package suite. Нормативные правила — в
 `.omp/skills/testy-create-skill/references/skill_authoring_standard.md`.
 
+Живую MCP-поверхность проверяет раннер
+`.omp/skills/testy-create-skill/scripts/mcp_smoke.py`: он поднимает checkout как
+STDIO MCP-сервер, сверяет `tools/list` с каталогом checkout и вызывает
+поверхность по протоколу — чтение на безопасном входе и, по явному разрешению,
+обратимую запись с возвратом исходного состояния. Креды Тейсти и идентификатор
+обратимого кейса в репозиторий не попадают: раннер берёт их из файла настроек
+вне репозитория, из `TESTY_ENV_FILE` или из переменных окружения и отвергает
+файл настроек внутри репозитория (`credential_scope`); сами файлы `.env` и
+`.env.*` уже в `.gitignore`. Без доступного Тейсти он отвечает `gate_failed` и
+`mcp_smoke: blocked`, и релизный коммит не создаётся.
+
+```bash
+uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smoke.py --repo-root .
+uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smoke.py --repo-root . \
+  --case-id <обратимый кейс> --allow-write
+```
+
+Ту же проверку можно запустить удалённо: `.github/workflows/mcp-smoke.yml`
+запускается только вручную (`workflow_dispatch`), креды берёт из repository
+secrets `TESTY_URL`, `TESTY_PROJECT_ID`, `TESTY_USERNAME`, `TESTY_PASSWORD`,
+`TESTY_API_TOKEN`, `TESTY_VERIFY_SSL`, идентификатор обратимого кейса — из входа
+`case_id` или repository variable `TESTY_SMOKE_CASE_ID`, передаёт их только
+переменными окружения и складывает JSON раннера в артефакт. Автозапуска по
+push или расписанию нет: проверка ходит в живой Тейсти, а фаза записи меняет
+состояние кейса.
+
 Выпуск версии:
 
 1. Версии плагина и Python-пакета независимы. Для этого релиза plugin
-   distribution version — `0.2.25` в `.claude-plugin/plugin.json` и в entry
-   `plugins[0].version` каталога; package version — `0.2.19` в
+   distribution version — `0.2.26` в `.claude-plugin/plugin.json` и в entry
+   `plugins[0].version` каталога; package version — `0.2.20` в
    `testy-mcp/pyproject.toml`.
 2. Любое пользовательское изменение плагина — скиллы, документация, манифесты,
    раскладка — повышает версию плагина. Любая правка в `testy-mcp/` повышает
    версию пакета и версию плагина.
 3. Версия плагина задаёт identity установки и кэш OMP:
    `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
-   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.19`, а
-   identity установки и каталога — `0.2.25`.
+   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.20`, а
+   identity установки и каталога — `0.2.26`.
 4. Добавить запись о релизе в `CHANGELOG.md` (тем же коммитом, что и повышение
    версий).
 5. Создать annotated tag `v<plugin version>` на коммите релиза. Опубликованный
    тег не переставляется, не пересоздаётся и не переиспользуется: новая правка —
-   новая версия и новый тег (`v0.2.16` … `v0.2.25` уже опубликованы).
+   новая версия и новый тег (`v0.2.16` … `v0.2.26` уже опубликованы).
 6. Перед публикацией выполнить машинную проверку метаданных, package identity и
    согласованности релиза:
 

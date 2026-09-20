@@ -597,8 +597,28 @@ class DraftGateTests(GateTestCase):
         self.assertEqual(report.errors, [])
         self.assertEqual(
             report.checks,
-            ["name", "frontmatter", "sections", "assets", "scripts", "tool-catalog", "changed-paths"],
+            ["name", "frontmatter", "sections", "arguments", "assets", "scripts", "tool-catalog", "changed-paths"],
         )
+
+    def test_draft_blocks_a_harness_argument_placeholder(self) -> None:
+        self.build("skill-only")
+        self.edit(
+            f"skills/{SKILL_NAME}/SKILL.md",
+            "Accept one case id and refuse the request when it is missing.",
+            "Accept $ARGUMENTS and refuse the request when it is missing.",
+        )
+
+        self.assertIn("forbidden the Claude Code $ARGUMENTS placeholder", self.errors("skill-only"))
+
+    def test_draft_blocks_an_indexed_argument_placeholder(self) -> None:
+        self.build("skill-only")
+        self.edit(
+            f"skills/{SKILL_NAME}/SKILL.md",
+            "Accept one case id and refuse the request when it is missing.",
+            "Accept $0 and refuse the request when it is missing.",
+        )
+
+        self.assertIn("forbidden an indexed $N argument placeholder", self.errors("skill-only"))
 
     def test_draft_blocks_an_unknown_tool_reference(self) -> None:
         self.build("skill-only")
