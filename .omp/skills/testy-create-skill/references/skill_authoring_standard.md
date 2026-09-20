@@ -190,7 +190,7 @@ The authoring gate is itself covered by `unittest` fixtures in `.omp/skills/test
 | `skill-only` | plugin patch +1 | `skills/**`, `README.md`, `CHANGELOG.md`, `AGENTS.md`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.omp/skills/**`, `.github/**` |
 | `mcp-extension` | package patch +1 and plugin patch +1 | the `skill-only` set plus `.mcp.json`, `testy-mcp/pyproject.toml`, `testy-mcp/uv.lock`, `testy-mcp/testy_mcp/**`, `testy-mcp/tests/**` |
 
-`.omp/skills/**` is the repository-local authoring workflow and its gate; `.github/**` is the manual smoke workflow. Neither is installed, but a canon or CI change ships in the same release commit as the skill it governs.
+`.omp/skills/**` is the repository-local authoring workflow and its gate; `.github/**` is CI configuration. Neither is installed, but a canon or CI change ships in the same release commit as the skill it governs.
 
 One release commit carries the version bumps, the `CHANGELOG.md` entry, the current-release values, and the shipped change. It is tagged with an annotated `v<plugin version>`; the tag is never moved, recreated, or reused, and the release is never pushed by this workflow.
 

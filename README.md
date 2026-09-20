@@ -178,21 +178,14 @@ uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smo
   --case-id <обратимый кейс> --allow-write
 ```
 
-Ту же проверку можно запустить удалённо: `.github/workflows/mcp-smoke.yml`
-запускается только вручную (`workflow_dispatch`), креды берёт из repository
-secrets `TESTY_URL`, `TESTY_PROJECT_ID`, `TESTY_USERNAME`, `TESTY_PASSWORD`,
-`TESTY_API_TOKEN`, `TESTY_VERIFY_SSL`, идентификатор обратимого кейса — из входа
-`case_id` или repository variable `TESTY_SMOKE_CASE_ID`, передаёт их только
-переменными окружения и складывает JSON раннера в артефакт. Вход `runs_on`
-выбирает метку раннера: инстанс Тейсти резолвится в приватный адрес, поэтому
-облачный `ubuntu-latest` падает на `upstream_error/login`, а живая проверка
-требует self-hosted раннера в той же сети. Автозапуска по push или расписанию
-нет: проверка ходит в живой Тейсти, а фаза записи меняет состояние кейса.
+Проверка запускается только локально: инстанс Тейсти резолвится в приватный
+адрес, поэтому облачный раннер до него не доходит, и удалённого запуска у
+плагина нет.
 
 Выпуск версии:
 
 1. Версии плагина и Python-пакета независимы. Для этого релиза plugin
-   distribution version — `0.2.27` в `.claude-plugin/plugin.json` и в entry
+   distribution version — `0.2.28` в `.claude-plugin/plugin.json` и в entry
    `plugins[0].version` каталога; package version — `0.2.20` в
    `testy-mcp/pyproject.toml`.
 2. Любое пользовательское изменение плагина — скиллы, документация, манифесты,
@@ -201,12 +194,12 @@ secrets `TESTY_URL`, `TESTY_PROJECT_ID`, `TESTY_USERNAME`, `TESTY_PASSWORD`,
 3. Версия плагина задаёт identity установки и кэш OMP:
    `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
    Python-пакета, поэтому для этого релиза он должен сообщать `0.2.20`, а
-   identity установки и каталога — `0.2.27`.
+   identity установки и каталога — `0.2.28`.
 4. Добавить запись о релизе в `CHANGELOG.md` (тем же коммитом, что и повышение
    версий).
 5. Создать annotated tag `v<plugin version>` на коммите релиза. Опубликованный
    тег не переставляется, не пересоздаётся и не переиспользуется: новая правка —
-   новая версия и новый тег (`v0.2.16` … `v0.2.27` уже опубликованы).
+   новая версия и новый тег (`v0.2.16` … `v0.2.28` уже опубликованы).
 6. Перед публикацией выполнить машинную проверку метаданных, package identity и
    согласованности релиза:
 
