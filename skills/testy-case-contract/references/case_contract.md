@@ -77,4 +77,4 @@ Built from `base_url` (`testy_config`) and the project ID; never a fixed project
 
 `fetched_at` is the real moment the case was read, recorded by the tool. Save the tool's JSON verbatim; never hand-build the envelope and never recompute `fetched_at` (an mtime or a copy time is not the fetch time).
 
-A snapshot is offline evidence only: it does not prove current parity, coverage, or metadata. Interpret the wrapped `case` with this same contract.
+A snapshot is offline evidence only: it does not prove current parity, coverage, or metadata. Interpret the wrapped `case` with this same contract. No second producer exists: a consuming repository cannot generate the envelope, and an unavailable `testy_case_snapshot` is reported as a failure, never replaced by a hand-built file or a stale copy.

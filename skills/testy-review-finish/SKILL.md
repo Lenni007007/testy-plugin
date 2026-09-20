@@ -28,7 +28,9 @@ Refuse instead of guessing:
 
 ## Testy access
 
-Read the connection context with `testy_config` before the first call. If `configured` is `false`, name the returned `settings_template` and tell the user to fill `TESTY_URL` and `TESTY_PROJECT_ID` there, then stop. Never issue direct HTTP requests, and never read `.env`, the home settings file, or environment variables from this skill.
+Read the connection context with `testy_config` before the first call. If `configured` is `false`, name the returned `settings_template` and tell the user to fill `TESTY_URL` and `TESTY_PROJECT_ID` there, then stop. Agent-side Testy access is this plugin only: never issue direct HTTP requests, never read `.env`, the home settings file, or environment variables, and never use a Testy client, script, or cache owned by the consuming repository.
+
+There is no fallback transport. When a tool is unavailable or fails, report that exact failure immediately and stop: never close the review through another tool, another client, or an HTTP call.
 
 Call only these tools:
 

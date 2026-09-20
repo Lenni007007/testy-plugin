@@ -42,7 +42,7 @@ Use `testy_review_bundle` for the whole read-only workflow: the server owns plan
 - `testy_case_get`, `testy_case_history`, `testy_case_list` — case content, history, and project-wide case search;
 - `testy_comment_list` — comments attached to a plan-test record.
 
-Do not call Testy HTTP endpoints directly. Comments belong to the plan-test record, not to the testcase response.
+Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, never read `.env`, the home settings file, or environment variables, and never use a Testy client, script, or cache owned by the consuming repository. There is no fallback transport: when a tool is unavailable or fails, report that exact failure immediately and stop. Comments belong to the plan-test record, not to the testcase response.
 
 ## Workflow
 
@@ -54,7 +54,7 @@ Do not call Testy HTTP endpoints directly. Comments belong to the plan-test reco
 6. Render the review in the mandatory layout, then deliver findings as an interactive fix list and collect the user's selection before any write.
 7. Apply only the selected fixes: present the exact before/after text, update case bodies through `testy_case_update` with the current `expected_version`, keep step ids and attachments, and verify each changed case with a GET.
 8. Delegate every metadata-binding fix — `auto_name` and the status labels — to the `testy-autotest-metadata` skill after the user's explicit authorization; never repair a binding with `testy_case_update` or the low-level label tools. Closing the review itself — replacing `status:new` with `status:rev` and setting the plan-test status — belongs to the `testy-review-finish` skill.
-9. When the bundle cannot be loaded live, state the timestamp of any snapshot you rely on and do not claim a current-state verdict.
+9. When the bundle cannot be loaded, report the exact failure and stop: a locally saved case or snapshot is not a substitute for the live bundle, and no review may be built from one.
 
 When reporting a manual testcase link, build it from the resolved IDs and the configured instance: `<base_url>/projects/<project_id>/plans/<plan_id>?test=<plan_test_id>`, where `base_url` comes from `testy_config` and `project_id` from the loaded `testy_review_bundle` response — never from a fixed project number. When `base_url` is `null`, print the path alone (`/projects/<project_id>/plans/<plan_id>?test=<plan_test_id>`). Never present `/cases/<case_id>/` as the user-facing link; `/api/v2/cases/<case_id>/` is API-only.
 

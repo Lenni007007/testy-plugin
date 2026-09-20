@@ -54,7 +54,7 @@ Read before running:
 
 ## Testy access
 
-Read Testy only through the plugin's MCP tools. Never call Testy HTTP endpoints, and never read `.env`, the home settings file, or environment variables:
+Read Testy only through the plugin's MCP tools. Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, never read `.env`, the home settings file, or environment variables, and never use a Testy client, script, or cache owned by the consuming repository. There is no fallback transport: when a tool is unavailable or fails, report that exact failure immediately and stop instead of completing the run another way.
 
 - `testy_config` — the configured project id, needed when a suite is named rather than identified by id;
 - `testy_suite_list` — resolve a suite name to its id inside that project;
