@@ -10,10 +10,19 @@ name: Testy MCP smoke
 # Фаза записи выполняется только при allow_write=true с явным case_id: это и есть
 # предварительная авторизация, она попадает в вывод раннера. Кейс обязан нести
 # status:new и не нести status:rev, иначе раннер отказывается до первой записи.
+#
+# Инстанс Тейсти обычно резолвится в приватный адрес, поэтому облачный
+# ubuntu-latest до него не дойдёт и упадёт на upstream_error/login. Для живой
+# проверки укажите runs_on с меткой self-hosted раннера внутри той же сети.
 
 on:
   workflow_dispatch:
     inputs:
+      runs_on:
+        description: "Метка раннера (одна): ubuntu-latest или self-hosted в сети с доступом к Тейсти"
+        type: string
+        required: false
+        default: "ubuntu-latest"
       allow_write:
         description: "Выполнить обратимый переход меток и вернуть исходное состояние"
         type: boolean
@@ -39,7 +48,7 @@ concurrency:
 jobs:
   smoke:
     name: Verify the live Testy MCP surface
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs_on }}
     timeout-minutes: 15
     env:
       TESTY_URL: ${{ secrets.TESTY_URL }}
