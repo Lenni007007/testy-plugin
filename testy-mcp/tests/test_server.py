@@ -43,7 +43,7 @@ class FakeService:
     def case_create(self, payload):
         return {"id": 1, **payload}
 
-    def case_update(self, case_id, patch, *, expected_version, dry_run=False):
+    def case_update(self, case_id, patch, *, expected_version, dry_run=False, confirmation=None):
         return {"id": case_id, "verification_status": "dry_run" if dry_run else "verified"}
 
     def case_update_batch(self, updates, *, dry_run=False):
@@ -1637,7 +1637,7 @@ def test_case_list_service_maps_suite_id_to_upstream_suite_query():
     assert client.params == {"project": 13}
 
 
-def test_case_update_step_id_set_allows_append_rejects_removal_and_duplicates():
+def test_case_update_steps_array_requires_complete_id_set_and_rejects_duplicates():
     class StepClient:
         config = type("Config", (), {"project_id": 13})()
 
@@ -1918,7 +1918,8 @@ def test_capabilities_declares_case_update_steps_constraint():
             "dry_run": "read_only_preview",
             "step_patches": "addressed_existing_steps",
             "step_attachments": ["preserve", "clear", "replace"],
-            "steps": "preserve_existing_id_set_allow_append",
+            "steps": "preserve_existing_id_set_allow_append_or_addressed_removal",
+            "step_removal": "addressed_remove_flag_requires_confirmation",
             "batch": "sequential_no_rollback",
         }
     }
@@ -2239,6 +2240,12 @@ def test_case_update_tool_requires_version_and_dispatches_batch():
     description = by_name["testy_case_update"].description
     assert "steps entries without id append new steps" in description
     assert "existing ids must stay" in description
+    assert "remove: true" in description
+    assert "confirmation equal to case_id" in description
+    assert by_name["testy_case_update"].input_schema["properties"]["confirmation"] == {"type": "string"}
+    step_item = by_name["testy_case_update"].input_schema["properties"]["patch"]["properties"]["step_patches"]["items"]
+    assert step_item["properties"]["remove"] == {"type": "boolean", "default": False}
+    assert step_item["required"] == ["step_id"]
     assert by_name["testy_case_update_batch"].input_schema["required"] == ["updates"]
     invalid = invoke(server, "testy_case_update", {"case_id": 7, "patch": {"name": "x"}})
     assert invalid.is_error is True
@@ -2262,6 +2269,9 @@ def test_public_client_maps_case_update_and_batch_arguments(monkeypatch):
     client = object.__new__(McpClient)
     client.case_update(5, {"name": "x"}, expected_version=3, dry_run=True)
     client.case_update_batch([{"case_id": 5, "patch": {"name": "x"}, "expected_version": 3}])
+    client.case_update(
+        5, {"step_patches": [{"step_id": 1, "remove": True}]}, expected_version=3, confirmation="5"
+    )
     assert captured == [
         (
             "testy_case_update",
@@ -2276,14 +2286,375 @@ def test_public_client_maps_case_update_and_batch_arguments(monkeypatch):
             "testy_case_update_batch",
             {"updates": [{"case_id": 5, "patch": {"name": "x"}, "expected_version": 3}], "dry_run": False},
         ),
+        (
+            "testy_case_update",
+            {
+                "case_id": 5,
+                "patch": {"step_patches": [{"step_id": 1, "remove": True}]},
+                "expected_version": 3,
+                "dry_run": False,
+                "confirmation": "5",
+            },
+        ),
     ]
+
+
+def test_case_update_step_removal_deletes_step_and_renumbers_remaining():
+    class StepClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.put_body = None
+            self.gets = 0
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "case_update":
+                self.put_body = json
+                return {"id": 5}
+            self.gets += 1
+            if self.gets == 1:
+                return {
+                    "id": 5,
+                    "name": "case",
+                    "project": 13,
+                    "version": 3,
+                    "is_steps": True,
+                    "steps": [
+                        {"id": 1, "name": "one", "scenario": "s1", "expected": "e1", "sort_order": 1},
+                        {"id": 2, "name": "two", "scenario": "s2", "expected": "e2", "sort_order": 2},
+                        {"id": 3, "name": "three", "scenario": "s3", "expected": "e3", "sort_order": 3},
+                    ],
+                }
+            return {
+                "id": 5,
+                "name": "case",
+                "project": 13,
+                "version": 4,
+                "is_steps": True,
+                "steps": [
+                    {"id": 1, "name": "one", "scenario": "s1", "expected": "e1", "sort_order": 1},
+                    {"id": 3, "name": "renamed", "scenario": "s3", "expected": "e3", "sort_order": 2},
+                ],
+            }
+
+        def close(self):
+            pass
+
+    client = StepClient()
+    service = service_module.TestyService(client)
+
+    result = service.case_update(
+        5,
+        {"step_patches": [{"step_id": 2, "remove": True}, {"step_id": 3, "patch": {"name": "renamed"}}]},
+        expected_version=3,
+        confirmation="5",
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["changed_fields"] == ["steps"]
+    assert [step["id"] for step in client.put_body["steps"]] == [1, 3]
+    assert [step["sort_order"] for step in client.put_body["steps"]] == [1, 2]
+    assert client.put_body["steps"][1]["name"] == "renamed"
+
+
+def test_case_update_step_removal_requires_confirmation_equal_to_case_id():
+    class StepClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            self.calls.append(operation)
+            raise AssertionError("the case must not be read or written without confirmation")
+
+        def close(self):
+            pass
+
+    client = StepClient()
+    service = service_module.TestyService(client)
+    patch = {"step_patches": [{"step_id": 2, "remove": True}]}
+
+    for confirmation in (None, "другой"):
+        with pytest.raises(service_module.TestyError) as exc_info:
+            service.case_update(5, patch, expected_version=3, confirmation=confirmation)
+        assert exc_info.value.code == "validation_error"
+        assert "Confirmation must exactly equal the resource ID" in str(exc_info.value)
+
+    assert client.calls == []
+
+
+def test_case_update_step_removal_dry_run_needs_no_confirmation_and_skips_put():
+    class StepClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            self.calls.append(operation)
+            if operation == "case_get":
+                return {
+                    "id": 5,
+                    "name": "case",
+                    "project": 13,
+                    "version": 3,
+                    "is_steps": True,
+                    "steps": [
+                        {"id": 1, "name": "one", "scenario": "s1", "expected": "e1", "sort_order": 1},
+                        {"id": 2, "name": "two", "scenario": "s2", "expected": "e2", "sort_order": 2},
+                    ],
+                }
+            raise AssertionError("PUT must not be reached")
+
+        def close(self):
+            pass
+
+    client = StepClient()
+    service = service_module.TestyService(client)
+
+    result = service.case_update(
+        5, {"step_patches": [{"step_id": 2, "remove": True}]}, expected_version=3, dry_run=True
+    )
+
+    assert result["verification_status"] == "dry_run"
+    assert client.calls == ["case_get"]
+    assert result["diff"]["steps"]["items"]["2"]["removed"] is True
+
+
+def test_case_update_step_removal_rejects_patch_and_attachments_together():
+    class StepClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            self.calls.append(operation)
+            if operation == "case_get":
+                return {
+                    "id": 5,
+                    "name": "case",
+                    "project": 13,
+                    "version": 3,
+                    "is_steps": True,
+                    "steps": [
+                        {"id": 1, "name": "one", "scenario": "s1", "expected": "e1", "sort_order": 1},
+                        {"id": 2, "name": "two", "scenario": "s2", "expected": "e2", "sort_order": 2},
+                    ],
+                }
+            raise AssertionError("PUT must not be reached")
+
+        def close(self):
+            pass
+
+    client = StepClient()
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError, match="remove cannot be combined with patch or attachments"):
+        service.case_update(
+            5,
+            {"step_patches": [{"step_id": 2, "remove": True, "patch": {"name": "x"}}]},
+            expected_version=3,
+            confirmation="5",
+        )
+    with pytest.raises(service_module.TestyError, match="remove cannot be combined with patch or attachments"):
+        service.case_update(
+            5,
+            {"step_patches": [{"step_id": 2, "remove": True, "attachments": "clear"}]},
+            expected_version=3,
+            confirmation="5",
+        )
+
+    assert client.calls == ["case_get", "case_get"]
+
+
+def test_case_update_step_removal_rejects_unknown_and_duplicate_step_ids():
+    class StepClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            self.calls.append(operation)
+            if operation == "case_get":
+                return {
+                    "id": 5,
+                    "name": "case",
+                    "project": 13,
+                    "version": 3,
+                    "is_steps": True,
+                    "steps": [
+                        {"id": 1, "name": "one", "scenario": "s1", "expected": "e1", "sort_order": 1},
+                        {"id": 2, "name": "two", "scenario": "s2", "expected": "e2", "sort_order": 2},
+                    ],
+                }
+            raise AssertionError("PUT must not be reached")
+
+        def close(self):
+            pass
+
+    client = StepClient()
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError, match="step_patches must reference each existing step once"):
+        service.case_update(
+            5, {"step_patches": [{"step_id": 9, "remove": True}]}, expected_version=3, confirmation="5"
+        )
+    with pytest.raises(service_module.TestyError, match="step_patches must reference each existing step once"):
+        service.case_update(
+            5,
+            {"step_patches": [{"step_id": 1, "remove": True}, {"step_id": 1, "patch": {}}]},
+            expected_version=3,
+            confirmation="5",
+        )
+
+    assert client.calls == ["case_get", "case_get"]
+
+
+def test_case_update_step_removal_rejects_emptying_a_steps_case():
+    class StepClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            self.calls.append(operation)
+            if operation == "case_get":
+                return {
+                    "id": 5,
+                    "name": "case",
+                    "project": 13,
+                    "version": 3,
+                    "is_steps": True,
+                    "steps": [{"id": 1, "name": "one", "scenario": "s1", "expected": "e1", "sort_order": 1}],
+                }
+            raise AssertionError("PUT must not be reached")
+
+        def close(self):
+            pass
+
+    client = StepClient()
+    service = service_module.TestyService(client)
+
+    with pytest.raises(
+        service_module.TestyError,
+        match="Testy requires at least one step while is_steps is true: "
+        "convert the case with is_steps=false to remove every step",
+    ):
+        service.case_update(
+            5, {"step_patches": [{"step_id": 1, "remove": True}]}, expected_version=3, confirmation="5"
+        )
+
+    assert client.calls == ["case_get"]
+
+
+def test_case_update_removal_with_is_steps_false_allows_empty_steps():
+    class StepClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.put_body = None
+            self.gets = 0
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "case_update":
+                self.put_body = json
+                return {"id": 5}
+            self.gets += 1
+            if self.gets == 1:
+                return {
+                    "id": 5,
+                    "name": "case",
+                    "project": 13,
+                    "version": 3,
+                    "is_steps": True,
+                    "scenario": "old",
+                    "steps": [{"id": 1, "name": "one", "scenario": "s1", "expected": "e1", "sort_order": 1}],
+                }
+            return {
+                "id": 5,
+                "name": "case",
+                "project": 13,
+                "version": 4,
+                "is_steps": False,
+                "scenario": "текст",
+                "steps": [],
+            }
+
+        def close(self):
+            pass
+
+    client = StepClient()
+    service = service_module.TestyService(client)
+
+    result = service.case_update(
+        5,
+        {"step_patches": [{"step_id": 1, "remove": True}], "is_steps": False, "scenario": "текст"},
+        expected_version=3,
+        confirmation="5",
+    )
+
+    assert result["verification_status"] == "verified"
+    assert client.put_body["steps"] == []
+    assert client.put_body["is_steps"] is False
+    assert client.put_body["scenario"] == "текст"
+
+
+def test_case_update_batch_forwards_confirmation_for_step_removal():
+    class StepClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.puts = 0
+            self.steps = [
+                {"id": 1, "name": "one", "scenario": "s1", "expected": "e1", "sort_order": 1},
+                {"id": 2, "name": "two", "scenario": "s2", "expected": "e2", "sort_order": 2},
+            ]
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "case_update":
+                self.puts += 1
+                self.steps = json["steps"]
+                return {"id": 5}
+            return {
+                "id": 5,
+                "name": "case",
+                "project": 13,
+                "version": 3,
+                "is_steps": True,
+                "steps": self.steps,
+            }
+
+        def close(self):
+            pass
+
+    client = StepClient()
+    service = service_module.TestyService(client)
+    patch = {"step_patches": [{"step_id": 2, "remove": True}]}
+
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.case_update_batch([{"case_id": 5, "patch": patch, "expected_version": 3}])
+    assert exc_info.value.code == "validation_error"
+    assert "Confirmation must exactly equal the resource ID" in str(exc_info.value)
+    assert client.puts == 0
+
+    result = service.case_update_batch(
+        [{"case_id": 5, "patch": patch, "expected_version": 3, "confirmation": "5"}]
+    )
+
+    assert client.puts == 1
+    assert result["completed_case_ids"] == [5]
+    assert result["results"][0]["verification_status"] == "verified"
 
 
 def test_case_update_batch_stops_on_verification_mismatch():
     service = object.__new__(service_module.TestyService)
     calls = []
 
-    def update(case_id, patch, *, expected_version, dry_run=False):
+    def update(case_id, patch, *, expected_version, dry_run=False, confirmation=None):
         calls.append(case_id)
         return {"id": case_id, "changed_fields": [], "diff": {}, "verification_status": "mismatch"}
 

@@ -28,7 +28,7 @@ INSTRUCTIONS = (
     "reading it again; comments belong to a plan-test record, not a testcase; "
     "do not download attachment binaries; never expose credentials. Use "
     "pagination for large plans. "
-    "Archive, version restore, and label removal require an expected "
+    "Archive, version restore, step removal, and label removal require an expected "
     "version and confirmation equal to the resource ID; the exceptions are "
     "testy_autotest_metadata_sync, which may remove only status:new, gated by the required "
     "replace_status_new boolean and its own immediate fresh-read concurrency check, and "
@@ -236,8 +236,9 @@ def tool_definitions() -> list[types.Tool]:
         _tool(
             "testy_case_update",
             "Apply an allowed patch with read-modify-write preservation; expected_version is required. "
-            "Use step_patches for one-step edits, dry_run to inspect the compact diff without PUT; "
-            "steps entries without id append new steps (existing ids must stay).",
+            "Use step_patches for one-step edits or to delete a step with remove: true — a removal requires "
+            "confirmation equal to case_id and renumbers the remaining steps from 1; dry_run inspects the "
+            "compact diff without PUT; steps entries without id append new steps (existing ids must stay).",
             _schema(
                 {
                     "case_id": ID,
@@ -252,6 +253,7 @@ def tool_definitions() -> list[types.Tool]:
                                     "properties": {
                                         "step_id": ID,
                                         "patch": {"type": "object"},
+                                        "remove": {"type": "boolean", "default": False},
                                         "attachments": {
                                             "oneOf": [
                                                 {"type": "string", "enum": ["preserve", "clear"]},
@@ -267,7 +269,11 @@ def tool_definitions() -> list[types.Tool]:
                                             ]
                                         },
                                     },
-                                    "required": ["step_id", "patch"],
+                                    "required": ["step_id"],
+                                    "anyOf": [
+                                        {"required": ["patch"]},
+                                        {"properties": {"remove": {"const": True}}, "required": ["remove"]},
+                                    ],
                                     "additionalProperties": False,
                                 },
                             }
@@ -275,13 +281,15 @@ def tool_definitions() -> list[types.Tool]:
                     },
                     "expected_version": VERSION,
                     "dry_run": {"type": "boolean", "default": False},
+                    "confirmation": {"type": "string"},
                 },
                 ["case_id", "patch", "expected_version"],
             ),
         ),
         _tool(
             "testy_case_update_batch",
-            "Apply case updates sequentially and return a compact per-case diff; no rollback is attempted.",
+            "Apply case updates sequentially and return a compact per-case diff; no rollback is attempted. "
+            "Step removal inside an update requires confirmation equal to the case id.",
             _schema(
                 {
                     "updates": {
@@ -293,6 +301,7 @@ def tool_definitions() -> list[types.Tool]:
                                 "case_id": ID,
                                 "patch": {"type": "object"},
                                 "expected_version": VERSION,
+                                "confirmation": {"type": "string"},
                             },
                             "required": ["case_id", "patch", "expected_version"],
                             "additionalProperties": False,
@@ -913,6 +922,7 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
                     arguments["patch"],
                     expected_version=arguments["expected_version"],
                     dry_run=arguments.get("dry_run", False),
+                    confirmation=arguments.get("confirmation"),
                 ),
                 "testy_case_update_batch": lambda: service.case_update_batch(
                     arguments["updates"], dry_run=arguments.get("dry_run", False)

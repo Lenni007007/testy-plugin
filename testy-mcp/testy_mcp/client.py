@@ -276,14 +276,25 @@ class TestyMcpClient:
         return self.call_tool("testy_automation_coverage", arguments)
 
     def case_update(
-        self, case_id: int, patch: dict[str, Any], *, expected_version: Any, dry_run: bool = False
+        self,
+        case_id: int,
+        patch: dict[str, Any],
+        *,
+        expected_version: Any,
+        dry_run: bool = False,
+        confirmation: str | None = None,
     ) -> dict[str, Any]:
         """Обновляет кейс с обязательной версией или возвращает предварительный diff"""
 
-        return self.call_tool(
-            "testy_case_update",
-            {"case_id": case_id, "patch": patch, "expected_version": expected_version, "dry_run": dry_run},
-        )
+        arguments: dict[str, Any] = {
+            "case_id": case_id,
+            "patch": patch,
+            "expected_version": expected_version,
+            "dry_run": dry_run,
+        }
+        if confirmation is not None:
+            arguments["confirmation"] = confirmation
+        return self.call_tool("testy_case_update", arguments)
 
     def case_update_batch(self, updates: list[dict[str, Any]], *, dry_run: bool = False) -> dict[str, Any]:
         """Последовательно обновляет кейсы через Testy MCP"""

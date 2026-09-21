@@ -297,6 +297,8 @@ class TestyService:
             if not changed_fields:
                 continue
             item: dict[str, Any] = {"changed_fields": changed_fields}
+            if previous and not current:
+                item["removed"] = True
             for field in changed_fields:
                 item[field] = {
                     "before": cls._compact_value(field, previous.get(field)),
@@ -636,6 +638,7 @@ class TestyService:
                 "history",
                 "create",
                 "update",
+                "steps_remove",
                 "delete",
                 "archive",
                 "restore",
@@ -679,7 +682,8 @@ class TestyService:
                     "dry_run": "read_only_preview",
                     "step_patches": "addressed_existing_steps",
                     "step_attachments": ["preserve", "clear", "replace"],
-                    "steps": "preserve_existing_id_set_allow_append",
+                    "steps": "preserve_existing_id_set_allow_append_or_addressed_removal",
+                    "step_removal": "addressed_remove_flag_requires_confirmation",
                     "batch": "sequential_no_rollback",
                 }
             },
@@ -934,17 +938,29 @@ class TestyService:
             merged.append(requested_step)
         return merged
 
+    @staticmethod
+    def _requests_step_removal(patch: Any) -> bool:
+        """Проверяет, запрашивает ли патч удаление хотя бы одного шага"""
+
+        if not isinstance(patch, dict):
+            return False
+        patches = patch.get("step_patches")
+        if not isinstance(patches, list):
+            return False
+        return any(isinstance(item, dict) and item.get("remove") is True for item in patches)
+
     @classmethod
     def _apply_step_patches(cls, current_steps: list[dict[str, Any]], step_patches: Any) -> list[dict[str, Any]]:
-        """Применяет адресные изменения шагов без удаления остальных шагов"""
+        """Применяет адресные правки и удаления шагов, перенумеровывая остаток"""
 
         if not isinstance(step_patches, list) or not step_patches:
             raise TestyError("validation_error", "step_patches must be a non-empty list", operation="case_update")
         current_by_id = cls._step_map(current_steps)
         patched_ids: set[Any] = set()
         updates: dict[Any, dict[str, Any]] = {}
+        removed_ids: set[Any] = set()
         for item in step_patches:
-            if not isinstance(item, dict) or set(item) - {"step_id", "patch", "attachments"}:
+            if not isinstance(item, dict) or set(item) - {"step_id", "patch", "attachments", "remove"}:
                 raise TestyError("validation_error", "Invalid step patch", operation="case_update")
             step_id = item.get("step_id")
             if step_id not in current_by_id or step_id in patched_ids:
@@ -953,6 +969,19 @@ class TestyService:
                     "step_patches must reference each existing step once",
                     operation="case_update",
                 )
+            patched_ids.add(step_id)
+            remove = item.get("remove", False)
+            if not isinstance(remove, bool):
+                raise TestyError("validation_error", "remove must be a boolean", operation="case_update")
+            if remove:
+                if set(item) - {"step_id", "remove"}:
+                    raise TestyError(
+                        "validation_error",
+                        "remove cannot be combined with patch or attachments",
+                        operation="case_update",
+                    )
+                removed_ids.add(step_id)
+                continue
             patch = item.get("patch")
             if not isinstance(patch, dict) or set(patch) - STEP_MUTABLE_FIELDS:
                 raise TestyError("validation_error", "Invalid step patch fields", operation="case_update")
@@ -963,8 +992,17 @@ class TestyService:
                 if attachment_ids is not None:
                     patch = {**patch, "attachments": attachment_ids}
             updates[step_id] = {**current_by_id[step_id], **patch}
-            patched_ids.add(step_id)
-        return [updates.get(step.get("id"), step) for step in current_steps]
+        remaining = [updates.get(step.get("id"), step) for step in current_steps if step.get("id") not in removed_ids]
+        if not removed_ids:
+            return remaining
+        ordered = sorted(
+            remaining,
+            key=lambda step: (
+                step.get("sort_order") if isinstance(step.get("sort_order"), int) else 0,
+                step.get("id") or 0,
+            ),
+        )
+        return [{**step, "sort_order": index} for index, step in enumerate(ordered, start=1)]
 
     def _prepare_case_update(
         self, case_id: int, patch: dict[str, Any], *, expected_version: Any
@@ -994,13 +1032,29 @@ class TestyService:
             attributes = {**(before.get("attributes") or {}), **(normalized.get("attributes") or {})}
             attributes["auto_name"] = normalized["auto_name"]
             normalized["attributes"] = attributes
-        return before, {**before, **normalized}, requested_fields
+        merged_case = {**before, **normalized}
+        if merged_case.get("is_steps") and not merged_case.get("steps"):
+            raise TestyError(
+                "validation_error",
+                "Testy requires at least one step while is_steps is true: "
+                "convert the case with is_steps=false to remove every step",
+                operation="case_update",
+            )
+        return before, merged_case, requested_fields
 
     def case_update(
-        self, case_id: int, patch: dict[str, Any], *, expected_version: Any, dry_run: bool = False
+        self,
+        case_id: int,
+        patch: dict[str, Any],
+        *,
+        expected_version: Any,
+        dry_run: bool = False,
+        confirmation: str | None = None,
     ) -> dict[str, Any]:
         """Обновляет кейс с обязательной проверкой версии или возвращает предварительный diff"""
 
+        if not dry_run and self._requests_step_removal(patch):
+            self._confirm(case_id, confirmation or "")
         before, merged, requested_fields = self._prepare_case_update(case_id, patch, expected_version=expected_version)
         if dry_run:
             return {
@@ -1061,6 +1115,7 @@ class TestyService:
                     case_id,
                     item["patch"],
                     expected_version=item["expected_version"],
+                    confirmation=item.get("confirmation"),
                     dry_run=dry_run,
                 )
                 if result["verification_status"] != ("dry_run" if dry_run else "verified"):

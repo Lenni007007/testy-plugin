@@ -23,9 +23,12 @@ from mcp.client.stdio import StdioServerParameters, stdio_client  # noqa: E402
 
 
 SMOKE_CASE_ID_ENV = "TESTY_SMOKE_CASE_ID"
+STEPS_CASE_ID_ENV = "TESTY_SMOKE_STEPS_CASE_ID"
 ENV_FILE_NAME = "TESTY_ENV_FILE"
 READ_TOOL = "testy_status_list"
 REVIEW_TOOL = "testy_case_review_finish"
+UPDATE_TOOL = "testy_case_update"
+VERSION_RESTORE_TOOL = "testy_case_version_restore"
 NEW_LABEL = "status:new"
 REV_LABEL = "status:rev"
 CONFIGURATION_FIELDS = ("TESTY_URL", "TESTY_PROJECT_ID", "TESTY_USERNAME", "TESTY_PASSWORD", "TESTY_API_TOKEN")
@@ -154,6 +157,32 @@ def restore_actions(before_names: list[str]) -> list[str]:
     return actions
 
 
+def steps_precondition(case: dict[str, Any]) -> str | None:
+    """Требует кейс с шагами, в котором удаление одного шага остаётся допустимым"""
+
+    if case.get("is_steps") is not True:
+        return f"the target case must be a steps case before the {UPDATE_TOOL} round trip"
+    steps = case.get("steps")
+    if not isinstance(steps, list) or len(steps) < 2:
+        return f"the target case must carry at least two steps before the {UPDATE_TOOL} round trip"
+    return None
+
+
+def step_snapshot(steps: Any) -> list[tuple[Any, Any]]:
+    """Возвращает пары sort_order и id шагов в порядке следования"""
+
+    if not isinstance(steps, list):
+        return []
+    ordered = sorted(
+        (step for step in steps if isinstance(step, dict)),
+        key=lambda step: (
+            step.get("sort_order") if isinstance(step.get("sort_order"), int) else 0,
+            step.get("id") or 0,
+        ),
+    )
+    return [(step.get("sort_order"), step.get("id")) for step in ordered]
+
+
 def catalog_errors(declared: list[str], listed: list[str]) -> list[str]:
     """Сравнивает объявленный каталог checkout с ответом tools/list живого сервера"""
 
@@ -256,6 +285,101 @@ async def _review_round_trip(
     }
 
 
+async def _steps_round_trip(
+    session: ClientSession, case_id: int, *, project_id: Any, timeout: float
+) -> dict[str, Any]:
+    """Проводит обратимое удаление шага и возвращает исходное состояние кейса"""
+
+    case = await _call(session, "testy_case_get", {"case_id": case_id}, timeout=timeout)
+    if project_id is not None and str(case.get("project")) != str(project_id):
+        raise SmokeError(
+            "precondition_failed",
+            f"case {case_id} belongs to project {case.get('project')}, not the configured {project_id}",
+        )
+    problem = steps_precondition(case)
+    if problem is not None:
+        raise SmokeError("precondition_failed", problem)
+    token = version_token(case)
+    if token is None:
+        raise SmokeError("precondition_failed", f"case {case_id} returned no version token")
+    current_version = case.get("version")
+    if current_version is None:
+        current_version = case.get("current_version")
+    if not isinstance(current_version, int) or isinstance(current_version, bool):
+        raise SmokeError("precondition_failed", f"case {case_id} returned no integer version to restore")
+    before = step_snapshot(case.get("steps"))
+    removed_id = before[-1][1]
+    patch = {"step_patches": [{"step_id": removed_id, "remove": True}]}
+    preview = await _call(
+        session,
+        UPDATE_TOOL,
+        {"case_id": case_id, "patch": patch, "expected_version": token, "dry_run": True},
+        timeout=timeout,
+    )
+    if preview.get("verification_status") != "dry_run":
+        raise SmokeError(
+            "gate_failed", f"{UPDATE_TOOL} dry_run answered {preview.get('verification_status')!r}"
+        )
+    marked = ((preview.get("diff") or {}).get("steps") or {}).get("items", {}).get(str(removed_id), {})
+    if marked.get("removed") is not True:
+        raise SmokeError("gate_failed", f"{UPDATE_TOOL} dry_run did not mark step {removed_id} as removed")
+    applied = await _call(
+        session,
+        UPDATE_TOOL,
+        {"case_id": case_id, "patch": patch, "expected_version": token, "confirmation": str(case_id)},
+        timeout=timeout,
+    )
+    if applied.get("verification_status") != "verified":
+        raise SmokeError("gate_failed", f"{UPDATE_TOOL} did not verify the removal for case {case_id}")
+    removed_case = await _call(session, "testy_case_get", {"case_id": case_id}, timeout=timeout)
+    expected_after = [item for item in before if item[1] != removed_id]
+    after_removal = step_snapshot(removed_case.get("steps"))
+    if after_removal != expected_after or [item[0] for item in after_removal] != list(
+        range(1, len(after_removal) + 1)
+    ):
+        raise SmokeError(
+            "gate_failed",
+            f"case {case_id} kept steps {after_removal} after removing {removed_id}, expected {expected_after}",
+        )
+    restored = await _call(
+        session,
+        VERSION_RESTORE_TOOL,
+        {
+            "case_id": case_id,
+            "version": current_version,
+            "expected_version": applied.get("version"),
+            "confirmation": str(case_id),
+        },
+        timeout=timeout,
+    )
+    if restored.get("verification_status") != "verified":
+        raise SmokeError(
+            "restore_failed",
+            f"case {case_id} was not restored to version {current_version}; restore it manually before any "
+            "other change",
+        )
+    final = await _call(session, "testy_case_get", {"case_id": case_id}, timeout=timeout)
+    after_restore = step_snapshot(final.get("steps"))
+    if after_restore != before:
+        raise SmokeError(
+            "restore_failed",
+            f"case {case_id} was left with steps {after_restore} instead of {before}; restore it manually "
+            "before any other change",
+            errors=[f"case {case_id}: steps {after_restore}, expected {before}"],
+        )
+    return {
+        "tool": UPDATE_TOOL,
+        "case_id": case_id,
+        "steps_before": before,
+        "removed_step_id": removed_id,
+        "steps_after_removal": after_removal,
+        "steps_after_restore": after_restore,
+        "dry_run": preview.get("verification_status"),
+        "applied": applied.get("verification_status"),
+        "restored": True,
+    }
+
+
 async def _probe(session: ClientSession, options: argparse.Namespace, result: dict[str, Any], declared: list[str]) -> None:
     """Выполняет фазы проверки внутри живой MCP-сессии"""
 
@@ -299,21 +423,39 @@ async def _probe(session: ClientSession, options: argparse.Namespace, result: di
             f"case {case_id} was named for the write check; pass --allow-write to authorize "
             "the reversible transition and its restore",
         )
+    steps_case_id = options.steps_case_id
+    if steps_case_id is not None and not options.allow_write:
+        raise SmokeError(
+            "needs_authorization",
+            f"case {steps_case_id} was named for the step removal check; pass --allow-write to authorize "
+            "the reversible removal and its restore",
+        )
     if options.allow_write:
-        if case_id is None:
+        if case_id is None and steps_case_id is None:
             raise SmokeError(
                 "validation_error",
-                f"--allow-write needs --case-id or {SMOKE_CASE_ID_ENV} naming a reversible case",
+                "--allow-write needs --case-id or --steps-case-id naming a reversible case",
             )
-        result["write"] = await _review_round_trip(
-            session, case_id, project_id=config.get("project_id"), timeout=options.timeout
-        )
-        result["write"]["authorization"] = f"--allow-write --case-id {case_id}"
-        result["checks"].append("write")
-        result["proof"].append(
-            f"reversible write: {REVIEW_TOOL} case={case_id} dry_run/applied/repeat = "
-            f"{result['write']['dry_run']}/{result['write']['applied']}/{result['write']['repeat']}, restored"
-        )
+        if case_id is not None:
+            result["write"] = await _review_round_trip(
+                session, case_id, project_id=config.get("project_id"), timeout=options.timeout
+            )
+            result["write"]["authorization"] = f"--allow-write --case-id {case_id}"
+            result["checks"].append("write")
+            result["proof"].append(
+                f"reversible write: {REVIEW_TOOL} case={case_id} dry_run/applied/repeat = "
+                f"{result['write']['dry_run']}/{result['write']['applied']}/{result['write']['repeat']}, restored"
+            )
+        if steps_case_id is not None:
+            result["steps_write"] = await _steps_round_trip(
+                session, steps_case_id, project_id=config.get("project_id"), timeout=options.timeout
+            )
+            result["steps_write"]["authorization"] = f"--allow-write --steps-case-id {steps_case_id}"
+            result["checks"].append("steps_write")
+            result["proof"].append(
+                f"reversible step removal: {UPDATE_TOOL} case={steps_case_id} dry_run/applied = "
+                f"{result['steps_write']['dry_run']}/{result['steps_write']['applied']}, restored"
+            )
 
 
 def _flatten(error: BaseException) -> str:
@@ -339,6 +481,7 @@ async def run_smoke(options: argparse.Namespace) -> dict[str, Any]:
         "credentials": {"source": None, "settings_file": None},
         "read": None,
         "write": None,
+        "steps_write": None,
         "proof": [],
         "errors": [],
     }
@@ -398,6 +541,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repo-root", default=".")
     parser.add_argument("--env-file", default=None, help="settings file outside the repository")
     parser.add_argument("--case-id", type=int, default=None)
+    parser.add_argument("--steps-case-id", type=int, default=None)
     parser.add_argument("--allow-write", action="store_true")
     parser.add_argument("--timeout", type=float, default=60.0)
     return parser
@@ -415,6 +559,10 @@ def main(argv: list[str] | None = None) -> int:
         raw_case_id = os.environ.get(SMOKE_CASE_ID_ENV)
         if raw_case_id and raw_case_id.isdigit():
             options.case_id = int(raw_case_id)
+    if options.steps_case_id is None:
+        raw_steps_case_id = os.environ.get(STEPS_CASE_ID_ENV)
+        if raw_steps_case_id and raw_steps_case_id.isdigit():
+            options.steps_case_id = int(raw_steps_case_id)
     if options.timeout <= 0:
         print(json.dumps({"status": "blocked", "code": "validation_error", "message": "--timeout must be positive"}))
         return 1
