@@ -23,6 +23,7 @@ The status words above name canonical roles, not fixed label names: the project 
 | Parameter | Modes | Effect |
 | --- | --- | --- |
 | mode word (`manual`, `auto`, `label`, or `--mode <mode>`) | all | selects the criterion from the table above; the only parameter that changes the whole procedure |
+| `--project <id>` or the project named in the request | all | the project the run is scoped to, passed explicitly as `project_id` to every tool call; without it every tool answers for the project `testy_config` reports, which need not be the one the user named |
 | `--label <name>` | project label | the label name as the project dictionary spells it; no prefix is implied and none is added |
 | `--suite-id <id>` or `--suite <name substring>` | all | restrict to one suite; the two forms are mutually exclusive |
 | `--author <login>` | `manual` | the current user's Testy login used by the author filter |
@@ -69,7 +70,7 @@ A name the project dictionary does not contain is not a filter to drop: `testy_c
 
 ## Workflow
 
-1. Resolve the mode per the rules above.
+1. Resolve the mode per the rules above and the project the run is scoped to; when the request names a project, pass its id as `project_id` to every tool call instead of letting the configured default decide.
 2. In the project-label mode, resolve the requested name through `testy_label_list` first and stop on a name the dictionary does not contain.
 3. Read the candidates through `testy_case_list`: the probe label (the project's `status:new` label for `manual`, its `status:rev` label for `auto`, the resolved label for the project-label mode), the suite filter when one is given, `page_size` up to 200, and the next page until `next_page` is empty. Keep the count of cases read with the probe label.
 4. Filter locally, because a label filter is a union: drop archived cases and every case whose `labels` fail the mode criterion.
@@ -88,6 +89,7 @@ Report in Russian, shaped by `references/case_search_standard.md`: the mode crit
 - Never invent a label name and never guess a prefix: resolve the name through `testy_label_list`, and report the exact `not_found` code and message when the project does not define it.
 - Never call a case unautomated from the label alone when the codebase cross-check found its binding ID; report both facts.
 - Never report an empty result without the count of cases read and the label distribution behind it, and never page the whole project to obtain that distribution: `testy_case_stats` answers it in one call.
+- Never let a run answer for the configured project when the request names another one: pass `project_id` explicitly, and report the project the answer is about.
 - Never retry a failed call automatically, and never finish the run through another transport, client, or cache.
 
 ## Related Sources
