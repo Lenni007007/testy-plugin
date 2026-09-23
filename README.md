@@ -200,7 +200,7 @@ uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smo
 Выпуск версии:
 
 1. Версии плагина и Python-пакета независимы. Для этого релиза plugin
-   distribution version — `0.2.33` в `.claude-plugin/plugin.json` и в entry
+   distribution version — `0.2.34` в `.claude-plugin/plugin.json` и в entry
    `plugins[0].version` каталога; package version — `0.2.23` в
    `testy-mcp/pyproject.toml`.
 2. Любое пользовательское изменение плагина — скиллы, документация, манифесты,
@@ -209,12 +209,12 @@ uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smo
 3. Версия плагина задаёт identity установки и кэш OMP:
    `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
    Python-пакета, поэтому для этого релиза он должен сообщать `0.2.23`, а
-   identity установки и каталога — `0.2.33`.
+   identity установки и каталога — `0.2.34`.
 4. Добавить запись о релизе в `CHANGELOG.md` (тем же коммитом, что и повышение
    версий).
 5. Создать annotated tag `v<plugin version>` на коммите релиза. Опубликованный
    тег не переставляется, не пересоздаётся и не переиспользуется: новая правка —
-   новая версия и новый тег (`v0.2.16` … `v0.2.33` уже опубликованы).
+   новая версия и новый тег (`v0.2.16` … `v0.2.34` уже опубликованы).
 6. Перед публикацией выполнить машинную проверку метаданных, package identity и
    согласованности релиза:
 

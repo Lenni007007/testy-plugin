@@ -76,7 +76,6 @@ COMMON_RELEASE_PATHS = (
     ".claude-plugin/plugin.json",
     ".claude-plugin/marketplace.json",
     ".omp/skills/",
-    ".github/",
 )
 ALLOWED_RELEASE_PATHS = {
     "skill-only": COMMON_RELEASE_PATHS,
@@ -894,13 +893,13 @@ def validate_release(
         lock_version = _lock_version(repo_root)
         if lock_version != package_version:
             report.fail("versions", f"uv.lock pins {lock_version} but pyproject declares {package_version}")
-        expected = len(catalog)
-        pyproject_count = _tool_count(re.compile(r"(\d+)\s+tools"), _pyproject_description(repo_root))
-        if pyproject_count != expected:
-            report.fail("versions", f"pyproject.toml declares {pyproject_count} tools; the catalog has {expected}")
-        readme_count = _tool_count(re.compile(r"(\d+)\s+инструмент"), readme)
-        if readme_count != expected:
-            report.fail("versions", f"README.md declares {readme_count} tools; the catalog has {expected}")
+    expected = len(catalog)
+    pyproject_count = _tool_count(re.compile(r"(\d+)\s+tools"), _pyproject_description(repo_root))
+    if pyproject_count != expected:
+        report.fail("versions", f"pyproject.toml declares {pyproject_count} tools; the catalog has {expected}")
+    readme_count = _tool_count(re.compile(r"(\d+)\s+инструмент"), readme)
+    if readme_count != expected:
+        report.fail("versions", f"README.md declares {readme_count} tools; the catalog has {expected}")
     agents = " ".join((repo_root / "AGENTS.md").read_text(encoding="utf-8").split())
     if f"plugin `{plugin_version}`" not in agents or f"package `{package_version}`" not in agents:
         report.fail("versions", f"AGENTS.md current release must state plugin `{plugin_version}` and package `{package_version}`")

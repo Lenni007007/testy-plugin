@@ -741,6 +741,12 @@ class SkillOnlyReleaseTests(GateTestCase):
 
         self.assertIn("the latest CHANGELOG heading must be", self.errors("skill-only", phase="release"))
 
+    def test_skill_only_release_blocks_a_stale_readme_tool_count(self) -> None:
+        self.build("skill-only")
+        self.edit("README.md", "сервер с 2 инструментами", "сервер с 4 инструментами")
+
+        self.assertIn("README.md declares 4 tools; the catalog has 2", self.errors("skill-only", phase="release"))
+
     def test_skill_only_release_blocks_a_version_outside_the_scope(self) -> None:
         self.build("skill-only")
         _write(self.root, "testy-mcp/notes.md", "notes\n")

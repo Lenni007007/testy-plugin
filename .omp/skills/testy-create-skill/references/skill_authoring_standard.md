@@ -176,7 +176,7 @@ Checks reported under each name:
 | `mcp-surfaces` | for each `--tool`: declared and new or changed against `--base-ref`, closed schema, annotations set with `openWorldHint=false`, exactly one `call_tool` key mapping to exactly one existing `TestyService` method, exactly one public `TestyMcpClient` caller (new tool: the derived name; changed tool: the preserved name), the `--capability` pair in `capabilities()`, updated `tests/test_server.py` contracts, `.mcp.json` still single-keyed on `api`, removed tools unreferenced, no alias or deprecated surface |
 | `changed-paths` | `skill-only` never touches `testy-mcp/**` or `.mcp.json`; the release phase stays inside the scope's allowed paths |
 | `docs` | the README skill table row and the `$testy-<name>` autocomplete mention |
-| `versions` | plugin patch raised by exactly 1, plugin and marketplace identity equal, `skill-only` package version and `uv.lock` unchanged, `mcp-extension` package patch raised by exactly 1 with a matching `uv.lock`, README and `pyproject.toml` tool counts equal to the catalog, and the current-release values of `AGENTS.md` and `README.md` |
+| `versions` | plugin patch raised by exactly 1, plugin and marketplace identity equal, `skill-only` package version and `uv.lock` unchanged, `mcp-extension` package patch raised by exactly 1 with a matching `uv.lock`, README and `pyproject.toml` tool counts equal to the catalog in **both** scopes, and the current-release values of `AGENTS.md` and `README.md` |
 | `changelog` | the latest heading is the new plugin version, the entry states the plugin and package versions, and the tag `v<plugin version>` does not exist yet |
 
 `--tool` and `--capability` are repeatable, must be given in pairs, and are required for `mcp-extension`; `skill-only` rejects them.
@@ -187,10 +187,10 @@ The authoring gate is itself covered by `unittest` fixtures in `.omp/skills/test
 
 | Scope | Version changes | Allowed diff |
 | --- | --- | --- |
-| `skill-only` | plugin patch +1 | `skills/**`, `README.md`, `CHANGELOG.md`, `AGENTS.md`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.omp/skills/**`, `.github/**` |
+| `skill-only` | plugin patch +1 | `skills/**`, `README.md`, `CHANGELOG.md`, `AGENTS.md`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.omp/skills/**` |
 | `mcp-extension` | package patch +1 and plugin patch +1 | the `skill-only` set plus `.mcp.json`, `testy-mcp/pyproject.toml`, `testy-mcp/uv.lock`, `testy-mcp/testy_mcp/**`, `testy-mcp/tests/**` |
 
-`.omp/skills/**` is the repository-local authoring workflow and its gate; `.github/**` is CI configuration. Neither is installed, but a canon or CI change ships in the same release commit as the skill it governs.
+`.omp/skills/**` is the repository-local authoring workflow and its gate. It is not installed, but a canon change ships in the same release commit as the skill it governs.
 
 One release commit carries the version bumps, the `CHANGELOG.md` entry, the current-release values, and the shipped change. It is tagged with an annotated `v<plugin version>`; the tag is never moved, recreated, or reused, and the release is never pushed by this workflow.
 
