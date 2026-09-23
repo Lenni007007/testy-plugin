@@ -1569,7 +1569,16 @@ def test_public_client_maps_case_list_filters(monkeypatch):
     monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
     client = object.__new__(McpClient)
 
-    client.case_list(project_id=13, suite_id=515, search="geo", labels="status:new", page=2, page_size=50)
+    client.case_list(
+        project_id=13,
+        suite_id=515,
+        search="geo",
+        labels="status:new",
+        is_archive=True,
+        fields=["id", "name"],
+        page=2,
+        page_size=50,
+    )
     assert captured == {
         "name": "testy_case_list",
         "arguments": {
@@ -1577,6 +1586,8 @@ def test_public_client_maps_case_list_filters(monkeypatch):
             "suite_id": 515,
             "search": "geo",
             "labels": "status:new",
+            "is_archive": True,
+            "fields": ["id", "name"],
             "page": 2,
             "page_size": 50,
         },
@@ -1601,16 +1612,53 @@ def test_case_list_schema_accepts_suite_id_and_rejects_legacy_suite():
     server = server_module.build_server(lambda: service)
     tools = asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools
     case_list = next(tool for tool in tools if tool.name == "testy_case_list")
-    assert "suite_id" in case_list.input_schema["properties"]
-    assert "suite" not in case_list.input_schema["properties"]
+    properties = case_list.input_schema["properties"]
+    assert "suite_id" in properties
+    assert "suite" not in properties
+    assert properties["fields"]["items"]["enum"] == ["id", "name", "suite", "labels", "is_archive"]
+    assert properties["is_archive"]["type"] == "boolean"
+    assert case_list.input_schema["additionalProperties"] is False
+    assert case_list.annotations.read_only_hint is True
+    assert case_list.annotations.open_world_hint is False
 
     accepted = invoke(server, "testy_case_list", {"suite_id": 515, "search": "geo", "labels": "status:new"})
     assert accepted.is_error is False
     assert service.arguments == {"suite_id": 515, "search": "geo", "labels": "status:new"}
 
+    projected = invoke(server, "testy_case_list", {"fields": ["id", "name"], "is_archive": True})
+    assert projected.is_error is False
+    assert service.arguments == {"fields": ["id", "name"], "is_archive": True}
+
     legacy = invoke(server, "testy_case_list", {"suite": 515})
     assert legacy.is_error is True
     assert legacy.structured_content["code"] == "validation_error"
+
+    unknown_field = invoke(server, "testy_case_list", {"fields": ["scenario"]})
+    assert unknown_field.is_error is True
+    assert unknown_field.structured_content["code"] == "validation_error"
+
+
+def test_case_list_meta_carries_total_and_resolved_labels():
+    class MetaService:
+        client = type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+
+        def case_list(self, **_arguments):
+            return {
+                "results": [],
+                "next_page": None,
+                "total": 0,
+                "labels_resolved": [{"id": 2, "name": "smoke"}],
+            }
+
+        def close(self):
+            pass
+
+    server = server_module.build_server(MetaService)
+    result = invoke(server, "testy_case_list", {"labels": "smoke"})
+
+    assert result.is_error is False
+    assert result.structured_content["meta"]["total"] == 0
+    assert result.structured_content["meta"]["labels_resolved"] == [{"id": 2, "name": "smoke"}]
 
 
 def test_case_list_service_maps_suite_id_to_upstream_suite_query():
@@ -1620,7 +1668,8 @@ def test_case_list_service_maps_suite_id_to_upstream_suite_query():
         def __init__(self):
             self.params = None
 
-        def paginate(self, _path, *, params, page, page_size, operation):
+        def paginate(self, _path, *, params, page, page_size, operation, include_total=False):
+            del page, page_size, operation, include_total
             self.params = params
             return {"results": [], "next_page": None}
 
@@ -1631,10 +1680,10 @@ def test_case_list_service_maps_suite_id_to_upstream_suite_query():
     service = service_module.TestyService(client)
 
     service.case_list(suite_id=515, search="geo", labels="83")
-    assert client.params == {"project": 13, "suite": 515, "search": "geo", "labels": "83"}
+    assert client.params == {"project": 13, "ordering": "id", "suite": 515, "search": "geo", "labels": "83"}
 
     service.case_list()
-    assert client.params == {"project": 13}
+    assert client.params == {"project": 13, "ordering": "id"}
 
 
 def test_case_update_steps_array_requires_complete_id_set_and_rejects_duplicates():
@@ -2693,7 +2742,8 @@ class _LabelListClient:
         self.labels = labels
         self.calls = []
 
-    def paginate(self, _path, *, params, page, page_size, operation):
+    def paginate(self, _path, *, params, page, page_size, operation, include_total=False):
+        del include_total
         self.calls.append({"params": dict(params), "operation": operation})
         if operation == "label_list":
             return {"results": self.labels, "next_page": None}
@@ -2725,6 +2775,129 @@ def test_case_list_rejects_unknown_label_name():
         service.case_list(project_id=13, labels="nonexistent-label")
     assert exc_info.value.code == "not_found"
     assert exc_info.value.operation == "case_list"
+
+
+class _CaseListClient:
+    """Имитирует постраничный список кейсов с общим числом и словарём меток проекта"""
+
+    config = type("Config", (), {"project_id": 13, "page_size": 100})()
+
+    def __init__(self, cases, *, total=None, labels=None, last_page=1):
+        self.cases = cases
+        self.total = len(cases) if total is None else total
+        self.labels = PROJECT_LABELS if labels is None else labels
+        self.last_page = last_page
+        self.params = None
+
+    def paginate(self, _path, *, params, page, page_size, operation, include_total=False):
+        del page_size, include_total
+        if operation == "label_list":
+            return {"results": [dict(item) for item in self.labels], "next_page": None}
+        self.params = params
+        if page > self.last_page:
+            raise service_module.TestyError(
+                "not_found", 'Testy resource was not found: {"detail": "Invalid page."}', operation="case_list"
+            )
+        return {"results": [dict(case) for case in self.cases], "next_page": None, "total": self.total}
+
+
+def test_case_list_projects_the_requested_fields():
+    cases = [{"id": 5189, "name": "Case", "suite": {"id": 5, "name": "Suite"}, "scenario": "long text"}]
+    service = service_module.TestyService(_CaseListClient(cases))
+
+    assert service.case_list(fields=["id", "name"])["results"] == [{"id": 5189, "name": "Case"}]
+    assert service.case_list()["results"] == cases
+
+
+def test_case_list_rejects_unknown_projection_field():
+    service = service_module.TestyService(_CaseListClient([]))
+
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.case_list(fields=["id", "scenario"])
+
+    assert exc_info.value.code == "validation_error"
+    assert exc_info.value.operation == "case_list"
+    assert "scenario" in str(exc_info.value)
+
+
+def test_case_list_reports_total_and_resolved_labels():
+    service = service_module.TestyService(_CaseListClient([], total=621))
+
+    result = service.case_list(labels="smoke")
+
+    assert result["total"] == 621
+    assert result["labels_resolved"] == [{"id": 2, "name": "smoke"}]
+    assert service.client.params["labels"] == "2"
+
+
+def test_case_list_includes_archived_cases_only_on_request():
+    service = service_module.TestyService(_CaseListClient([]))
+
+    service.case_list(is_archive=True)
+    assert service.client.params["is_archive"] == "true"
+
+    service.case_list()
+    assert "is_archive" not in service.client.params
+
+
+def test_case_list_page_past_the_end_returns_empty_page_with_total():
+    service = service_module.TestyService(_CaseListClient([{"id": 1}], total=250, last_page=3))
+
+    result = service.case_list(page=4, page_size=100)
+
+    assert result == {"results": [], "next_page": None, "total": 250}
+
+
+def test_case_list_not_found_inside_the_range_is_not_swallowed():
+    service = service_module.TestyService(_CaseListClient([{"id": 1}], total=250, last_page=2))
+
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.case_list(page=3, page_size=100)
+
+    assert exc_info.value.code == "not_found"
+
+
+def test_case_list_first_page_not_found_is_not_swallowed():
+    service = service_module.TestyService(_CaseListClient([], last_page=0))
+
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.case_list(page=1)
+
+    assert exc_info.value.code == "not_found"
+
+
+def test_case_list_pages_cover_every_case_when_the_service_fixes_the_order():
+    """Обход страниц возвращает каждый кейс ровно один раз: порядок задаёт сервис, а не выдача API"""
+
+    class DriftingClient:
+        config = type("Config", (), {"project_id": 13, "page_size": 100})()
+        ids = list(range(1, 205))
+
+        def __init__(self):
+            self.calls = 0
+
+        def paginate(self, _path, *, params, page, page_size, operation, include_total=False):
+            del page_size, operation, include_total
+            self.calls += 1
+            ordered = self.ids if params.get("ordering") == "id" else self.ids[self.calls :] + self.ids[: self.calls]
+            chunk = ordered[(page - 1) * 100 : page * 100]
+            return {
+                "results": [{"id": case_id} for case_id in chunk],
+                "next_page": None if len(chunk) < 100 else "next",
+                "total": len(ordered),
+            }
+
+    service = service_module.TestyService(DriftingClient())
+    seen: list[int] = []
+    page = 1
+    while True:
+        result = service.case_list(page=page, page_size=100)
+        seen += [case["id"] for case in result["results"]]
+        if result["next_page"] is None:
+            break
+        page += 1
+
+    assert sorted(seen) == list(range(1, 205))
 
 
 def test_case_list_retries_search_with_yo_replacement():

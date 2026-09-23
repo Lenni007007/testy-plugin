@@ -14,7 +14,7 @@ from jsonschema import Draft202012Validator
 from mcp import types
 from mcp.server import Server, stdio
 
-from testy_mcp._service import TestyService
+from testy_mcp._service import CASE_LIST_FIELDS, TestyService
 from testy_mcp._transport import TestyError, load_project_env
 
 
@@ -131,13 +131,36 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_list",
-            "List Testy cases filtered by suite_id, search, and labels.",
+            "List one page of Testy cases. `suite_id` restricts the page to one suite; `search` is a "
+            "case-sensitive substring of the case name only, and on an empty first page it is retried once "
+            "with ё replaced by е; `labels` takes comma-separated names or IDs from the project label "
+            "dictionary and several labels are combined as a union, while an unknown name fails with "
+            "`not_found`; `is_archive` set to true also returns archived cases, which are excluded by "
+            "default. `page_size` is capped at 200 and the page is always ordered by case id, so paging "
+            "through `page` returns every matching case exactly once. `meta.next_page` is a full URL and "
+            "empty on the last page; a `page` beyond the last one returns an empty list with `meta.total` "
+            "instead of an error. "
+            "`meta.total` is the number of cases matching the filters, `meta.labels_resolved` names each "
+            "requested label, and `fields` projects every case onto the listed keys.",
             _schema(
                 {
                     **list_schema["properties"],
                     "suite_id": ID,
                     "search": {"type": "string"},
-                    "labels": {"type": "string", "description": "Label IDs or names, comma-separated"},
+                    "labels": {
+                        "type": "string",
+                        "description": "Project label names or IDs, comma-separated; unknown names fail with not_found",
+                    },
+                    "is_archive": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "true also returns archived cases, which are excluded by default",
+                    },
+                    "fields": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": list(CASE_LIST_FIELDS)},
+                        "description": "Project each returned case onto these keys",
+                    },
                 }
             ),
             read_only=True,
@@ -817,6 +840,10 @@ def _success(
         "source": "live",
         "next_page": data.get("next_page") if isinstance(data, dict) else None,
     }
+    if isinstance(data, dict):
+        for key in ("total", "labels_resolved"):
+            if key in data:
+                meta[key] = data[key]
     if isinstance(data, dict) and data.get("verification_status") == "mismatch":
         body = {
             "ok": False,

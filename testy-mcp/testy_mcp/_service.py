@@ -32,6 +32,8 @@ CASE_MUTABLE_FIELDS = {
 
 STEP_MUTABLE_FIELDS = {"name", "scenario", "expected", "sort_order", "attachments"}
 
+CASE_LIST_FIELDS = ("id", "name", "suite", "labels", "is_archive")
+
 RESULT_MUTABLE_FIELDS = {"comment", "steps_results", "status"}
 SUITE_MUTABLE_FIELDS = {"name", "description", "parent", "attributes"}
 LABEL_MUTABLE_FIELDS = {"name", "color"}
@@ -123,6 +125,21 @@ def _error_message(error: TestyError) -> str:
     """Возвращает исходное сообщение ошибки без служебного префикса"""
 
     return str(error.args[0]) if error.args else str(error)
+
+
+def _case_projection(fields: list[str] | None) -> tuple[str, ...] | None:
+    """Проверяет список запрошенных полей кейса и возвращает проекцию в порядке запроса"""
+
+    if fields is None:
+        return None
+    unknown = sorted({field for field in fields if field not in CASE_LIST_FIELDS})
+    if unknown:
+        raise TestyError(
+            "validation_error",
+            f"Unsupported case fields: {', '.join(unknown)}; allowed: {', '.join(CASE_LIST_FIELDS)}",
+            operation="case_list",
+        )
+    return tuple(fields)
 
 
 def _case_labels(value: dict[str, Any]) -> list[dict[str, Any]]:
@@ -708,48 +725,87 @@ class TestyService:
         suite_id: int | None = None,
         search: str | None = None,
         labels: str | None = None,
+        is_archive: bool = False,
+        fields: list[str] | None = None,
         page: int = 1,
         page_size: int | None = None,
     ) -> dict[str, Any]:
-        """Возвращает страницу кейсов выбранного проекта с фильтрами сьюта, поиска и меток"""
+        """Возвращает страницу кейсов проекта с фильтрами сьюта, поиска, меток и архива"""
 
-        params: dict[str, Any] = {"project": self._project(project_id)}
+        projection = _case_projection(fields)
+        params: dict[str, Any] = {"project": self._project(project_id), "ordering": "id"}
         if suite_id is not None:
             params["suite"] = suite_id
         if search is not None:
             params["search"] = search
+        if is_archive:
+            params["is_archive"] = "true"
+        resolved: list[dict[str, Any]] = []
         if labels is not None:
             tokens = [token.strip() for token in labels.split(",") if token.strip()]
-            names = [token for token in tokens if not token.isdigit()]
-            resolved: list[str] = []
-            if names:
-                all_labels = self._all_results(
-                    lambda page: self.label_list(project_id=self._project(project_id), page=page, page_size=200)
+            dictionary = self._all_results(
+                lambda page: self.label_list(project_id=self._project(project_id), page=page, page_size=200)
+            )
+            by_name = {item.get("name"): item for item in dictionary}
+            by_id = {item.get("id"): item for item in dictionary}
+            missing = [token for token in tokens if not token.isdigit() and token not in by_name]
+            if missing:
+                raise TestyError("not_found", f"Labels not found: {', '.join(missing)}", operation="case_list")
+            params["labels"] = ",".join(
+                token if token.isdigit() else str(by_name[token]["id"]) for token in tokens
+            )
+            resolved = [
+                {"id": entry.get("id"), "name": entry.get("name")}
+                for entry in (
+                    by_id.get(int(token)) if token.isdigit() else by_name.get(token) for token in tokens
                 )
-                indexed = {item.get("name"): item for item in all_labels}
-                missing = [name for name in names if name not in indexed]
-                if missing:
-                    raise TestyError("not_found", f"Labels not found: {', '.join(missing)}", operation="case_list")
-                resolved = [str(indexed[token]["id"]) if not token.isdigit() else token for token in tokens]
-                params["labels"] = ",".join(resolved)
-            else:
-                params["labels"] = labels
-        result = self.client.paginate(
-            EPs.test_cases, params=params, page=page, page_size=page_size, operation="case_list"
-        )
+                if entry is not None
+            ]
+        result = self._case_page(params=params, page=page, page_size=page_size)
         if search is not None and page == 1 and ("ё" in search or "Ё" in search) and not result.get("results"):
             retried_search = search.replace("ё", "е").replace("Ё", "Е")
-            retried = self.client.paginate(
+            retried = self._case_page(params={**params, "search": retried_search}, page=1, page_size=page_size)
+            if retried.get("results"):
+                retried["search_effective"] = retried_search
+                result = retried
+        if projection is not None:
+            result["results"] = [
+                {key: case.get(key) for key in projection} for case in result["results"] if isinstance(case, dict)
+            ]
+        if labels is not None:
+            result["labels_resolved"] = resolved
+        return result
+
+    def _case_page(
+        self, *, params: dict[str, Any], page: int, page_size: int | None
+    ) -> dict[str, Any]:
+        """Читает одну страницу кейсов, отдавая пустой список за пределами последней страницы"""
+
+        try:
+            return self.client.paginate(
                 EPs.test_cases,
-                params={**params, "search": retried_search},
+                params=params,
+                page=page,
+                page_size=page_size,
+                operation="case_list",
+                include_total=True,
+            )
+        except TestyError as exc:
+            if exc.code != "not_found" or page <= 1:
+                raise
+            first = self.client.paginate(
+                EPs.test_cases,
+                params=params,
                 page=1,
                 page_size=page_size,
                 operation="case_list",
+                include_total=True,
             )
-            if retried.get("results"):
-                retried["search_effective"] = retried_search
-                return retried
-        return result
+            total = first.get("total")
+            effective = min(page_size or self.client.config.page_size, 200)
+            if not isinstance(total, int) or page <= max(1, (total + effective - 1) // effective):
+                raise
+            return {"results": [], "next_page": None, "total": total}
 
     def automation_coverage(
         self, functional_coverage: float, *, project_id: int | None = None

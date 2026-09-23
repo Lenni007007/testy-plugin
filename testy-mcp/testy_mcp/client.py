@@ -249,12 +249,14 @@ class TestyMcpClient:
         suite_id: int | None = None,
         search: str | None = None,
         labels: str | None = None,
+        is_archive: bool = False,
+        fields: list[str] | None = None,
         page: int = 1,
         page_size: int = 100,
     ) -> dict[str, Any]:
-        """Возвращает одну страницу кейсов Testy с явными фильтрами сьюта, поиска и меток"""
+        """Возвращает одну страницу кейсов Testy с явными фильтрами сьюта, поиска, меток и архива"""
 
-        arguments: dict[str, Any] = {"page": page, "page_size": page_size}
+        arguments: dict[str, Any] = {"page": page, "page_size": page_size, "is_archive": is_archive}
         if project_id is not None:
             arguments["project_id"] = project_id
         if suite_id is not None:
@@ -263,6 +265,8 @@ class TestyMcpClient:
             arguments["search"] = search
         if labels is not None:
             arguments["labels"] = labels
+        if fields is not None:
+            arguments["fields"] = fields
         return self.call_tool("testy_case_list", arguments)
 
     def automation_coverage(

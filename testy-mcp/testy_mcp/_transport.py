@@ -273,6 +273,14 @@ class TestyConfig:
         )
 
 
+def _counted(total: Any, include_total: bool) -> dict[str, Any]:
+    """Добавляет общее число записей в страницу только по явному запросу"""
+
+    if not include_total:
+        return {}
+    return {"total": total if isinstance(total, int) else None}
+
+
 class TestyClient:
     """Управляет HTTP-сессией, авторизацией и обработкой ответов Testy"""
 
@@ -507,6 +515,7 @@ class TestyClient:
         page: int = 1,
         page_size: int | None = None,
         operation: str | None = None,
+        include_total: bool = False,
     ) -> dict[str, Any]:
         """Загружает одну ограниченную страницу списка в формате DRF"""
 
@@ -514,10 +523,10 @@ class TestyClient:
         query.update({"page": max(1, page), "page_size": min(page_size or self.config.page_size, 200)})
         payload = self.request("GET", path, params=query, operation=operation)
         if isinstance(payload, list):
-            return {"results": payload, "next_page": None}
+            return {"results": payload, "next_page": None, **_counted(None, include_total)}
         if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
             raise TestyError("upstream_error", "Testy returned an invalid list response", operation=operation)
         links = payload.get("links")
         next_link = links.get("next") if isinstance(links, dict) else None
         next_link = next_link or payload.get("next")
-        return {"results": payload["results"], "next_page": next_link}
+        return {"results": payload["results"], "next_page": next_link, **_counted(payload.get("count"), include_total)}
