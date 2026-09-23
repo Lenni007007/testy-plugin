@@ -1661,6 +1661,111 @@ def test_case_list_meta_carries_total_and_resolved_labels():
     assert result.structured_content["meta"]["labels_resolved"] == [{"id": 2, "name": "smoke"}]
 
 
+def test_case_stats_meta_carries_the_scanned_total():
+    class StatsService:
+        client = type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+
+        def case_stats(self, **_arguments):
+            return {"group_by": "label", "results": [{"key": 2, "name": "smoke", "cases_count": 0}], "total": 621}
+
+        def close(self):
+            pass
+
+    server = server_module.build_server(StatsService)
+    result = invoke(server, "testy_case_stats", {"group_by": "label"})
+
+    assert result.is_error is False
+    assert result.structured_content["meta"]["total"] == 621
+    assert result.structured_content["data"]["results"] == [{"key": 2, "name": "smoke", "cases_count": 0}]
+
+
+def test_case_stats_schema_annotations_and_dispatch():
+    class StatsService:
+        client = type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+
+        def __init__(self):
+            self.arguments = None
+
+        def case_stats(self, **arguments):
+            self.arguments = arguments
+            return {"group_by": "label", "results": [], "total": 0}
+
+        def close(self):
+            pass
+
+    service = StatsService()
+    server = server_module.build_server(lambda: service)
+    tools = asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools
+    stats = next(tool for tool in tools if tool.name == "testy_case_stats")
+    properties = stats.input_schema["properties"]
+
+    assert properties["group_by"]["enum"] == ["label", "suite", "is_archive"]
+    assert stats.input_schema["additionalProperties"] is False
+    assert stats.annotations.read_only_hint is True
+    assert stats.annotations.open_world_hint is False
+
+    accepted = invoke(server, "testy_case_stats", {"group_by": "suite", "suite_id": 487})
+    assert accepted.is_error is False
+    assert service.arguments == {"group_by": "suite", "suite_id": 487}
+
+    unknown = invoke(server, "testy_case_stats", {"group_by": "author"})
+    assert unknown.is_error is True
+    assert unknown.structured_content["code"] == "validation_error"
+
+
+def test_case_stats_surface_carries_no_upstream_secret_detail():
+    class Response:
+        ok = False
+        status_code = 500
+
+        def json(self):
+            return {"password": "hunter2", "api_token": "sekrit", "detail": "boom"}
+
+    class Session:
+        cookies: ClassVar[dict] = {}
+
+        def request(self, *args, **kwargs):
+            return Response()
+
+        def close(self):
+            pass
+
+    config = transport_module.TestyConfig("https://testy", 13, "token", "Bearer", None, None, True, 1, 100)
+    server = server_module.build_server(
+        lambda: service_module.TestyService(transport_module.TestyClient(config, Session()))
+    )
+
+    result = invoke(server, "testy_case_stats", {"group_by": "label"})
+
+    assert result.is_error is True
+    body = result.structured_content
+    assert body["code"] == "upstream_error"
+    assert "hunter2" not in json.dumps(body, ensure_ascii=False)
+    assert "sekrit" not in json.dumps(body, ensure_ascii=False)
+    assert "hunter2" not in result.content[0].text
+
+
+def test_public_client_maps_case_stats_arguments(monkeypatch):
+    captured = {}
+
+    def fake_call_tool(_self, name, arguments):
+        captured.update(name=name, arguments=arguments)
+        return {"group_by": "label", "results": [], "total": 0}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.case_stats(project_id=9, group_by="suite", suite_id=487)
+    assert captured == {
+        "name": "testy_case_stats",
+        "arguments": {"group_by": "suite", "project_id": 9, "suite_id": 487},
+    }
+
+    captured.clear()
+    client.case_stats()
+    assert captured == {"name": "testy_case_stats", "arguments": {"group_by": "label"}}
+
+
 def test_case_list_service_maps_suite_id_to_upstream_suite_query():
     class ListClient:
         config = type("Config", (), {"project_id": 13})()
@@ -2864,6 +2969,95 @@ def test_case_list_first_page_not_found_is_not_swallowed():
         service.case_list(page=1)
 
     assert exc_info.value.code == "not_found"
+
+
+class _CaseStatsClient:
+    """Отдаёт страницы кейсов и словарь меток проекта для проверки агрегата"""
+
+    config = type("Config", (), {"project_id": 13, "page_size": 100})()
+
+    def __init__(self, cases, *, labels=None, page_size=2):
+        self.cases = cases
+        self.labels = PROJECT_LABELS if labels is None else labels
+        self.page_size = page_size
+        self.params = []
+
+    def paginate(self, _path, *, params, page, page_size, operation, include_total=False):
+        del page_size, include_total
+        if operation == "label_list":
+            return {"results": [dict(item) for item in self.labels], "next_page": None}
+        self.params.append(dict(params))
+        start = (page - 1) * self.page_size
+        chunk = self.cases[start : start + self.page_size]
+        return {
+            "results": [dict(case) for case in chunk],
+            "next_page": f"page-{page + 1}" if start + self.page_size < len(self.cases) else None,
+            "total": len(self.cases),
+        }
+
+
+def test_case_stats_counts_labels_including_the_empty_ones():
+    cases = [
+        {"labels": [{"id": 1, "name": "status:new"}, {"id": 2, "name": "smoke"}]},
+        {"labels": [{"id": 1, "name": "status:new"}]},
+        {"labels": []},
+    ]
+    client = _CaseStatsClient(cases)
+
+    result = service_module.TestyService(client).case_stats(group_by="label")
+
+    assert result["group_by"] == "label"
+    assert result["total"] == 3
+    assert result["results"] == [
+        {"key": 1, "name": "status:new", "cases_count": 2},
+        {"key": 2, "name": "smoke", "cases_count": 1},
+        {"key": 3, "name": "status:auto", "cases_count": 0},
+        {"key": 4, "name": "status:rev", "cases_count": 0},
+    ]
+    assert len(client.params) == 2
+
+
+def test_case_stats_groups_suites_and_honours_the_suite_filter():
+    cases = [
+        {"suite": {"id": 487, "name": "Аналитика"}},
+        {"suite": {"id": 487, "name": "Аналитика"}},
+        {"suite": {"id": 515, "name": "География"}},
+    ]
+    client = _CaseStatsClient(cases)
+
+    result = service_module.TestyService(client).case_stats(group_by="suite", suite_id=487)
+
+    assert result["total"] == 3
+    assert result["results"] == [
+        {"key": 487, "name": "Аналитика", "cases_count": 2},
+        {"key": 515, "name": "География", "cases_count": 1},
+    ]
+    assert all(params["suite"] == 487 for params in client.params)
+
+
+def test_case_stats_splits_active_and_archived_cases():
+    cases = [{"is_archive": False}, {"is_archive": True}, {"is_archive": True}]
+    client = _CaseStatsClient(cases)
+
+    result = service_module.TestyService(client).case_stats(group_by="is_archive")
+
+    assert result["total"] == 3
+    assert result["results"] == [
+        {"key": True, "name": "archived", "cases_count": 2},
+        {"key": False, "name": "active", "cases_count": 1},
+    ]
+    assert all(params["is_archive"] == "true" for params in client.params)
+
+
+def test_case_stats_rejects_unknown_group_by():
+    service = service_module.TestyService(_CaseStatsClient([]))
+
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.case_stats(group_by="author")
+
+    assert exc_info.value.code == "validation_error"
+    assert exc_info.value.operation == "case_stats"
+    assert "author" in str(exc_info.value)
 
 
 def test_case_list_pages_cover_every_case_when_the_service_fixes_the_order():

@@ -269,6 +269,22 @@ class TestyMcpClient:
             arguments["fields"] = fields
         return self.call_tool("testy_case_list", arguments)
 
+    def case_stats(
+        self,
+        *,
+        project_id: int | None = None,
+        group_by: str = "label",
+        suite_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Возвращает счёт кейсов проекта в разрезе одной оси"""
+
+        arguments: dict[str, Any] = {"group_by": group_by}
+        if project_id is not None:
+            arguments["project_id"] = project_id
+        if suite_id is not None:
+            arguments["suite_id"] = suite_id
+        return self.call_tool("testy_case_stats", arguments)
+
     def automation_coverage(
         self, functional_coverage: float, *, project_id: int | None = None
     ) -> dict[str, float | int]:

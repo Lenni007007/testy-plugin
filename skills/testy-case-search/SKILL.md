@@ -62,7 +62,8 @@ Read the connection context with `testy_config` before the first call. If `confi
 - `testy_suite_list` — resolve a suite name to its id inside that project;
 - `testy_case_list` — one page of cases filtered by `labels` and `search`; page through it by incrementing `page` until `next_page` is empty;
 - `testy_case_history` — the creator of a case, from the entry with `action == "Created"`;
-- `testy_automation_coverage` — the aggregate share of cases carrying `auto_name`; it answers a different question than the binding cross-check and the two can disagree.
+- `testy_automation_coverage` — the aggregate share of cases carrying `auto_name`; it answers a different question than the binding cross-check and the two can disagree;
+- `testy_case_stats` — the project-wide count by `label`, `suite`, or `is_archive` in one call; it is how an empty result is backed by the project's label distribution instead of a sweep of the whole project.
 
 A name the project dictionary does not contain is not a filter to drop: `testy_case_list` rejects it with the exact `not_found` code and a `Labels not found: <name>` message. Report that code and message and stop; an unknown label never turns into an empty result.
 
@@ -74,7 +75,7 @@ A name the project dictionary does not contain is not a filter to drop: `testy_c
 4. Filter locally, because a label filter is a union: drop archived cases and every case whose `labels` fail the mode criterion.
 5. In `manual` without `--include-mine`, resolve each surviving candidate's creator through `testy_case_history` and drop the cases created by the current user, keeping their IDs for the report.
 6. Cross-check the codebase with the bundled script: a candidate whose ID is already bound there is not a candidate. Report those separately as label lag, because the plugin's `testy-autotest-metadata` skill owns Testy metadata synchronization; this skill never relabels a case. When the codebase has no `tests/` tree, report the cross-check as skipped.
-7. Render the report exactly as the standard in `references/case_search_standard.md` requires; the standard also defines the gates a result must pass before it is reported.
+7. Render the report exactly as the standard in `references/case_search_standard.md` requires; the standard also defines the gates a result must pass before it is reported. Back an empty result with `testy_case_stats` (`group_by="label"`) in one call, never with a sweep of the whole project.
 8. When the user chooses a case, hand its ID to the plugin's `testy-autotest-metadata` skill for the metadata binding; this skill never starts authoring and never writes to Testy.
 
 ## Output
@@ -86,7 +87,7 @@ Report in Russian, shaped by `references/case_search_standard.md`: the mode crit
 - Never write to Testy: no label, case, or plan is added, removed, or rewritten, and the metadata binding belongs to `testy-autotest-metadata`.
 - Never invent a label name and never guess a prefix: resolve the name through `testy_label_list`, and report the exact `not_found` code and message when the project does not define it.
 - Never call a case unautomated from the label alone when the codebase cross-check found its binding ID; report both facts.
-- Never report an empty result without the count of cases read and the label distribution behind it.
+- Never report an empty result without the count of cases read and the label distribution behind it, and never page the whole project to obtain that distribution: `testy_case_stats` answers it in one call.
 - Never retry a failed call automatically, and never finish the run through another transport, client, or cache.
 
 ## Related Sources

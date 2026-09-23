@@ -14,7 +14,7 @@ from jsonschema import Draft202012Validator
 from mcp import types
 from mcp.server import Server, stdio
 
-from testy_mcp._service import CASE_LIST_FIELDS, TestyService
+from testy_mcp._service import CASE_LIST_FIELDS, CASE_STATS_GROUPS, TestyService
 from testy_mcp._transport import TestyError, load_project_env
 
 
@@ -161,6 +161,23 @@ def tool_definitions() -> list[types.Tool]:
                         "items": {"type": "string", "enum": list(CASE_LIST_FIELDS)},
                         "description": "Project each returned case onto these keys",
                     },
+                }
+            ),
+            read_only=True,
+        ),
+        _tool(
+            "testy_case_stats",
+            "Count the cases of a project grouped by one dimension: `label` counts every label of the "
+            "project dictionary, including the labels no case carries, `suite` counts the suites that hold "
+            "cases, and `is_archive` splits the cases into `archived` and `active`. `suite_id` restricts the "
+            "count to one suite. `total` is the number of cases scanned, and a case carrying several labels "
+            "is counted once per label, so the label buckets need not add up to `total`. Buckets are ordered "
+            "by count descending, then by name.",
+            _schema(
+                {
+                    "project_id": ID,
+                    "group_by": {"type": "string", "enum": list(CASE_STATS_GROUPS), "default": "label"},
+                    "suite_id": ID,
                 }
             ),
             read_only=True,
@@ -918,6 +935,7 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
                 "testy_capabilities": lambda: service.capabilities(),
                 "testy_config": lambda: service.config(),
                 "testy_case_list": lambda: service.case_list(**arguments),
+                "testy_case_stats": lambda: service.case_stats(**arguments),
                 "testy_automation_coverage": lambda: service.automation_coverage(
                     arguments["functional_coverage"], project_id=arguments.get("project_id")
                 ),

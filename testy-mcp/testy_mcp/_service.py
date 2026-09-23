@@ -34,6 +34,9 @@ STEP_MUTABLE_FIELDS = {"name", "scenario", "expected", "sort_order", "attachment
 
 CASE_LIST_FIELDS = ("id", "name", "suite", "labels", "is_archive")
 
+CASE_STATS_GROUPS = ("label", "suite", "is_archive")
+CASE_STATS_FIELDS = {"label": ("labels",), "suite": ("suite",), "is_archive": ("is_archive",)}
+
 RESULT_MUTABLE_FIELDS = {"comment", "steps_results", "status"}
 SUITE_MUTABLE_FIELDS = {"name", "description", "parent", "attributes"}
 LABEL_MUTABLE_FIELDS = {"name", "color"}
@@ -651,6 +654,7 @@ class TestyService:
         return {
             "case": [
                 "list",
+                "stats",
                 "get",
                 "history",
                 "create",
@@ -806,6 +810,71 @@ class TestyService:
             if not isinstance(total, int) or page <= max(1, (total + effective - 1) // effective):
                 raise
             return {"results": [], "next_page": None, "total": total}
+
+    def case_stats(
+        self,
+        *,
+        project_id: int | None = None,
+        group_by: str = "label",
+        suite_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Считает кейсы проекта в разрезе одной оси: метка, сьют или архивность"""
+
+        if group_by not in CASE_STATS_GROUPS:
+            raise TestyError(
+                "validation_error",
+                f"Unsupported group_by: {group_by}; allowed: {', '.join(CASE_STATS_GROUPS)}",
+                operation="case_stats",
+            )
+        cases = self._all_results(
+            lambda page: self.case_list(
+                project_id=project_id,
+                suite_id=suite_id,
+                is_archive=group_by == "is_archive",
+                fields=list(CASE_STATS_FIELDS[group_by]),
+                page=page,
+                page_size=200,
+            )
+        )
+        if group_by == "is_archive":
+            archived = sum(1 for case in cases if case.get("is_archive"))
+            buckets = [
+                {"key": True, "name": "archived", "cases_count": archived},
+                {"key": False, "name": "active", "cases_count": len(cases) - archived},
+            ]
+        else:
+            buckets = self._case_buckets(cases, group_by=group_by, project_id=project_id)
+        return {"group_by": group_by, "results": buckets, "total": len(cases)}
+
+    def _case_buckets(
+        self, cases: list[dict[str, Any]], *, group_by: str, project_id: int | None
+    ) -> list[dict[str, Any]]:
+        """Считает кейсы по меткам проекта или по сьютам, которые эти кейсы занимают"""
+
+        counter: dict[Any, dict[str, Any]] = {}
+        if group_by == "label":
+            for label in self._all_results(
+                lambda page: self.label_list(project_id=self._project(project_id), page=page, page_size=200)
+            ):
+                counter[label.get("id")] = {
+                    "key": label.get("id"),
+                    "name": label.get("name"),
+                    "cases_count": 0,
+                }
+            for case in cases:
+                for label in _case_labels(case):
+                    if label.get("id") in counter:
+                        counter[label["id"]]["cases_count"] += 1
+        else:
+            for case in cases:
+                suite = case.get("suite") or {}
+                if suite.get("id") is None:
+                    continue
+                entry = counter.setdefault(
+                    suite["id"], {"key": suite["id"], "name": suite.get("name"), "cases_count": 0}
+                )
+                entry["cases_count"] += 1
+        return sorted(counter.values(), key=lambda entry: (-entry["cases_count"], str(entry["name"])))
 
     def automation_coverage(
         self, functional_coverage: float, *, project_id: int | None = None
