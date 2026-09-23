@@ -7,6 +7,8 @@ Normative facts and report requirements for the `testy-case-search` skill. The p
 These facts define the implementation; do not re-derive them from inference:
 
 - `testy_case_list` accepts `labels` as comma-separated names or IDs; names resolve to project label IDs and unknown names fail with `not_found`;
+- label names belong to the project and are read from `testy_label_list`: no `status:` prefix is part of the contract, and the same role can carry a different name in another project. Resolve every name against the project dictionary before filtering;
+- a label request that matches no name is an error, not an empty result: report the exact `not_found` code and its message instead of a zero count;
 - several labels are combined as a **union (OR)**, so the filter cannot express "has this label and not that label"; select by one label and filter the returned `labels` of each case;
 - `next_page` is a full URL, not a page number: increment the `page` argument and stop when `next_page` is empty;
 - `page_size` is capped at `200`;
@@ -17,16 +19,16 @@ These facts define the implementation; do not re-derive them from inference:
 
 Report in Russian:
 
-- the mode criterion actually applied, the project and suite scope queried, and the number of cases read with the probe label;
+- the mode criterion actually applied — in the project-label mode the requested name and the label ID it resolved to — the project and suite scope queried, and the number of cases read with the probe label;
 - matches as `TC-<id> | <suite id and name> | <case title>`, ordered by suite then ID, with the creator in `manual`;
 - cases dropped because the current user created them, or an explicit statement that none were dropped;
-- when the result is empty, the distribution of status labels among non-automated cases, so an empty answer is not confused with "nothing left".
+- when the result is empty, the distribution of the project's labels among the cases read, so an empty answer is not confused with "nothing left".
 
 Do not rank by guessed effort or business value. Present an automation order only as a suggestion and name its basis; when the project defines automation parity rules, consult its own guidance before proposing an order.
 
 ## Verification gates
 
-- The output must show how many cases were read with the probe label and how many matched; a zero result is valid only with those counts.
+- The output must show how many cases were read with the probe label and how many matched; a zero result is valid only with those counts and, in the project-label mode, the label ID the requested name resolved to.
 - If Testy is unreachable or a label name is unknown, report the exact `TestyMcpError` code and message instead of an empty list.
 - In `manual` without `--include-mine`, a missing current-user login stops the run with an explicit request for it; never skip the author filter silently.
 - An ambiguous request — no mode, both suite forms, an author or `--include-mine` in `auto` — is refused with the exact missing input named; never substitute a default and never guess.

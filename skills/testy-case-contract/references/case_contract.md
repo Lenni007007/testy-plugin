@@ -45,6 +45,8 @@ Never invent steps, expected results, parameters, or preconditions the payload d
 
 ## Label lifecycle
 
+The three names below are canonical roles, not fixed label names: each names the part a project label plays, and the project defines which label plays it. Resolve label names against the project through `testy_label_list` before matching, filtering, or reporting one; never assume a prefix, and never treat a name the project does not define as a label.
+
 | Label | State |
 | --- | --- |
 | `status:new` | manual case, not reviewed |

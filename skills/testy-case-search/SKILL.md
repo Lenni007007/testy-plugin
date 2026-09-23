@@ -1,49 +1,51 @@
 ---
 name: testy-case-search
-description: Shipped by the testy plugin and needs its MCP server. Search Testy cases for one mode: `manual` or `auto`. Use when a user asks which Testy cases to automate next, which reviewed cases should get an autotest, or wants a Testy case list by status. Reports case IDs, suites, titles, creators, and a cross-check with the automation codebase when it is present. Read-only.
-compatibility: Requires the testy plugin: its MCP server provides the case, history, and coverage tools this skill calls.
+description: Shipped by the testy plugin and needs its MCP server. Search Testy cases for one mode: `manual`, `auto`, or a project label named in the request. Use when a user asks which Testy cases to automate next, which reviewed cases should get an autotest, or wants a Testy case list by status or by any label of the project. Reports case IDs, suites, titles, creators, and a cross-check with the automation codebase when it is present. Read-only.
+compatibility: Requires the testy plugin: its MCP server provides the case, label, suite, history, and coverage tools this skill calls.
 ---
 
 # Testy Case Search
 
-Return Testy cases for one of two modes. This skill only reads Testy: never add, remove, or rewrite labels, cases, or plans.
+Return Testy cases for one of three modes. This skill only reads Testy: never add, remove, or rewrite labels, cases, or plans.
 
-## Modes
-
-| Mode | Labels | Author |
-| --- | --- | --- |
-| `manual` | has `status:new`, no `status:rev`, no `status:auto` | must not be the current user |
-| `auto` | has `status:rev`, no `status:auto` | not filtered |
-
-Archived cases (`is_archive`) are excluded in both modes.
-
-## Request parameters
+## Input
 
 Accept exactly one mode; every other parameter is optional and mode-scoped:
 
-| Parameter | `manual` | `auto` | Effect |
-| --- | --- | --- | --- |
-| mode word (`manual`, `auto`, or `--mode <mode>`) | required | required | selects the criterion from the table above; the only parameter that changes the whole procedure |
-| `--suite-id <id>` or `--suite <name substring>` | yes | yes | restrict to one suite; the two forms are mutually exclusive |
-| `--author <login>` | yes | no | the current user's Testy login used by the author filter |
-| `--include-mine` | yes | no | disable that filter for `manual` |
-| `--limit <n>` | yes | yes | cap the printed list; counting still covers the whole result |
-| `--codebase <path>` | yes | yes | automation-codebase root for the binding cross-check; default is the working directory |
-| `--decorator <name>` | yes | yes | decorator that binds a case to its autotest in that codebase; default `apply_decorator` |
+| Mode | Criterion | Author filter |
+| --- | --- | --- |
+| `manual` | has the project's `status:new` label, neither the `status:rev` nor the `status:auto` one | must not be the current user |
+| `auto` | has the project's `status:rev` label, not the `status:auto` one | not filtered |
+| project label (`--label <name>`, or `--mode label --label <name>`) | has the label `<name>` exactly as the project spells it | not filtered |
 
-Refuse an ambiguous request instead of guessing: no mode or both mode words, an unknown mode, both suite forms at once, an author or `--include-mine` in `auto`, or a `manual` run with neither the current user's login nor `--include-mine`. Name the exact missing input and ask for it: never drop a parameter, substitute a mode, or guess a suite to make the run succeed.
+The status words above name canonical roles, not fixed label names: the project defines which label plays each role, and `--label` takes a name from that same project dictionary. Archived cases (`is_archive`) are excluded in every mode.
+
+| Parameter | Modes | Effect |
+| --- | --- | --- |
+| mode word (`manual`, `auto`, `label`, or `--mode <mode>`) | all | selects the criterion from the table above; the only parameter that changes the whole procedure |
+| `--label <name>` | project label | the label name as the project dictionary spells it; no prefix is implied and none is added |
+| `--suite-id <id>` or `--suite <name substring>` | all | restrict to one suite; the two forms are mutually exclusive |
+| `--author <login>` | `manual` | the current user's Testy login used by the author filter |
+| `--include-mine` | `manual` | disable that filter for `manual` |
+| `--limit <n>` | all | cap the printed list; counting still covers the whole result |
+| `--codebase <path>` | all | automation-codebase root for the binding cross-check; default is the working directory |
+| `--decorator <name>` | all | decorator that binds a case to its autotest in that codebase; default `apply_decorator` |
+
+Refuse an ambiguous request instead of guessing: no mode or more than one mode word, an unknown mode, the project-label mode without a label name or with a `manual`-only parameter, both suite forms at once, an author or `--include-mine` outside `manual`, or a `manual` run with neither the current user's login nor `--include-mine`. Name the exact missing input and ask for it: never drop a parameter, substitute a mode, or guess a suite or a label to make the run succeed.
 
 ### Resolving the mode
 
 Resolve the mode from the request before running anything, in this order:
 
-1. an explicit mode word — `manual`, `auto`, `--mode manual`, `--mode auto`;
-2. the intent, when no mode word is present:
+1. a label request — `--label <name>` or `--mode label` — selects the project-label mode; the name is taken from the project dictionary and is never prefixed or normalized;
+2. an explicit mode word — `manual`, `auto`, `--mode manual`, `--mode auto`;
+3. the intent, when no mode word is present:
    - "which cases to automate next", "automation candidates", `status:new` → `manual`;
    - "which cases are waiting for an autotest", "reviewed cases", `status:rev` → `auto`;
-3. otherwise ask which of the two modes to run and name both criteria. Never run both modes in one response and never pick a mode silently.
+   - "cases with the label <name>", "cases labelled <name>" → the project-label mode with that name;
+4. otherwise ask which of the three modes to run and name all three criteria. Never run more than one mode in one response and never pick a mode silently.
 
-Arguments reach the skill as free text: `/skill:testy-case-search manual --suite-id 41` and the same words in ordinary prose are equivalent inputs, because the harness appends them to the skill body verbatim. Read the mode, the suite restriction, the author, and the limit out of that text yourself; no parameter is positional.
+Arguments reach the skill as free text: `/skill:testy-case-search manual --suite-id 41` and the same words in ordinary prose are equivalent inputs, because the harness appends them to the skill body verbatim. Read the mode, the label, the suite restriction, the author, and the limit out of that text yourself; no parameter is positional.
 
 ## Required Context
 
@@ -54,33 +56,38 @@ Read before running:
 
 ## Testy access
 
-Read Testy only through the plugin's MCP tools. Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, never read `.env`, the home settings file, or environment variables, and never use a Testy client, script, or cache owned by the consuming repository. There is no fallback transport: when a tool is unavailable or fails, report that exact failure immediately and stop instead of completing the run another way.
+Read the connection context with `testy_config` before the first call. If `configured` is `false`, name the returned `settings_template` and tell the user to fill `TESTY_URL` and `TESTY_PROJECT_ID` there, then stop. Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, never read `.env`, the home settings file, or environment variables, and never use a Testy client, script, or cache owned by the consuming repository. There is no fallback transport: when a tool is unavailable or fails, report that exact failure immediately and stop instead of completing the run another way.
 
-- `testy_config` — the configured project id, needed when a suite is named rather than identified by id;
+- `testy_label_list` — the project label dictionary; resolve every label name in the request against it before calling `testy_case_list`, because the names are defined by the project and carry no prefix contract;
 - `testy_suite_list` — resolve a suite name to its id inside that project;
 - `testy_case_list` — one page of cases filtered by `labels` and `search`; page through it by incrementing `page` until `next_page` is empty;
 - `testy_case_history` — the creator of a case, from the entry with `action == "Created"`;
 - `testy_automation_coverage` — the aggregate share of cases carrying `auto_name`; it answers a different question than the binding cross-check and the two can disagree.
 
-## Codebase bindings
-
-The binding cross-check runs through the bundled `scripts/case_bindings.py` (resolve it against this skill's directory). It uses only the standard library, so any Python 3 interpreter runs it:
-
-```
-python3 "<skill root>/scripts/case_bindings.py" --codebase <project root> [--decorator <name>]
-```
-
-It prints JSON: the Testy case IDs bound in that codebase's `tests/` tree, and `"tests_dir": false` when the tree is absent. Run it from the automation project root so the default `--codebase` sees that project's tests.
+A name the project dictionary does not contain is not a filter to drop: `testy_case_list` rejects it with the exact `not_found` code and a `Labels not found: <name>` message. Report that code and message and stop; an unknown label never turns into an empty result.
 
 ## Workflow
 
 1. Resolve the mode per the rules above.
-2. Read the candidates through `testy_case_list`: the probe label (`status:new` for `manual`, `status:rev` for `auto`), the suite filter when one is given, `page_size` up to 200, and the next page until `next_page` is empty. Keep the count of cases read with the probe label.
-3. Filter locally, because a label filter is a union: drop archived cases and every case whose `labels` fail the mode criterion.
-4. In `manual` without `--include-mine`, resolve each surviving candidate's creator through `testy_case_history` and drop the cases created by the current user, keeping their IDs for the report.
-5. Cross-check the codebase with the bundled script: a candidate whose ID is already bound there is not a candidate. Report those separately as label lag, because the plugin's `testy-autotest-metadata` skill owns Testy metadata synchronization; this skill never relabels a case. When the codebase has no `tests/` tree, report the cross-check as skipped.
-6. Render the report exactly as the standard in `references/case_search_standard.md` requires; the standard also defines the gates a result must pass before it is reported.
-7. When the user chooses a case, hand its ID to the plugin's `testy-autotest-metadata` skill for the metadata binding; this skill never starts authoring and never writes to Testy.
+2. In the project-label mode, resolve the requested name through `testy_label_list` first and stop on a name the dictionary does not contain.
+3. Read the candidates through `testy_case_list`: the probe label (the project's `status:new` label for `manual`, its `status:rev` label for `auto`, the resolved label for the project-label mode), the suite filter when one is given, `page_size` up to 200, and the next page until `next_page` is empty. Keep the count of cases read with the probe label.
+4. Filter locally, because a label filter is a union: drop archived cases and every case whose `labels` fail the mode criterion.
+5. In `manual` without `--include-mine`, resolve each surviving candidate's creator through `testy_case_history` and drop the cases created by the current user, keeping their IDs for the report.
+6. Cross-check the codebase with the bundled script: a candidate whose ID is already bound there is not a candidate. Report those separately as label lag, because the plugin's `testy-autotest-metadata` skill owns Testy metadata synchronization; this skill never relabels a case. When the codebase has no `tests/` tree, report the cross-check as skipped.
+7. Render the report exactly as the standard in `references/case_search_standard.md` requires; the standard also defines the gates a result must pass before it is reported.
+8. When the user chooses a case, hand its ID to the plugin's `testy-autotest-metadata` skill for the metadata binding; this skill never starts authoring and never writes to Testy.
+
+## Output
+
+Report in Russian, shaped by `references/case_search_standard.md`: the mode criterion actually applied — in the project-label mode the requested name and the label id it resolved to — the project and suite scope queried, the number of cases read with the probe label, the matches as `TC-<id> | <suite id and name> | <case title>`, the cross-check outcome, and, for an empty result, the distribution of the project's labels over the cases read, so an empty answer is never confused with "nothing left".
+
+## Rules
+
+- Never write to Testy: no label, case, or plan is added, removed, or rewritten, and the metadata binding belongs to `testy-autotest-metadata`.
+- Never invent a label name and never guess a prefix: resolve the name through `testy_label_list`, and report the exact `not_found` code and message when the project does not define it.
+- Never call a case unautomated from the label alone when the codebase cross-check found its binding ID; report both facts.
+- Never report an empty result without the count of cases read and the label distribution behind it.
+- Never retry a failed call automatically, and never finish the run through another transport, client, or cache.
 
 ## Related Sources
 

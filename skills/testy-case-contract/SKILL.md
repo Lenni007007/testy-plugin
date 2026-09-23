@@ -8,13 +8,20 @@ compatibility: Requires the testy plugin: its MCP server provides the case read 
 
 The single source of truth for reading a Testy case and for copying one offline. This skill owns the case field meanings, the status label lifecycle, the canonical links, and the snapshot envelope: never restate them in a consuming repository or in another skill, and never invent a parallel shape.
 
+## Input
+
+| Input | Value |
+| --- | --- |
+| case payload | a Testy case read with `testy_case_get`, or one another stage already loaded |
+| `case_id` | the Testy testcase being interpreted, or copied offline |
+
 ## Required Context
 
 Read `references/case_contract.md` before interpreting any case payload. It is normative: the field list, the author-signal mapping, the `is_steps` rule, the label lifecycle, the canonical links, and the snapshot envelope all live there.
 
 ## Testy access
 
-Agent-side Testy access is this plugin only. Read the connection context with `testy_config` first. Never call Testy HTTP endpoints, never read `.env`, the home settings file, or environment variables, and never use a Testy client, script, or cache owned by the consuming repository.
+Read the connection context with `testy_config` before the first call. If `configured` is `false`, name the returned `settings_template` and tell the user to fill `TESTY_URL` and `TESTY_PROJECT_ID` there, then stop. Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, never read `.env`, the home settings file, or environment variables, and never use a Testy client, script, or cache owned by the consuming repository.
 
 - `testy_case_get` — read the live case this skill interprets;
 - `testy_case_snapshot` — the only producer of the offline-snapshot envelope.
@@ -27,6 +34,10 @@ There is no fallback transport and no fallback producer. When `testy_config` rep
 2. Read the case with `testy_case_get`, or accept a case payload another stage already loaded.
 3. Interpret its fields against the contract: `name` is the case meaning and the autotest function name; `setup` and `description` are preconditions; `steps[].scenario` are actions; `steps[].expected` are expected results; `attributes` are parameters and test data.
 4. For an offline copy, call `testy_case_snapshot` and save its JSON verbatim.
+
+## Output
+
+The interpretation of the case against `references/case_contract.md`: the field meanings actually used, the normalized steps, and — for an offline copy — the snapshot envelope saved verbatim. Never a second shape, never a recomputed envelope, and never a link other than the canonical ones.
 
 ## Rules
 
