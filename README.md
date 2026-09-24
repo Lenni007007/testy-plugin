@@ -200,10 +200,21 @@ uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smo
 адрес, поэтому облачный раннер до него не доходит, и удалённого запуска у
 плагина нет.
 
+Поверхность плагина глазами потребителя измеряет replay-раннер
+`.omp/skills/testy-case-replay/scripts/replay_runner.py`: он прогоняет корпус
+юзеркейсов `.omp/skills/testy-case-replay/cases.jsonl` свежими сессиями OMP, где
+каждая сессия получает один пользовательский запрос и заканчивается
+структурированным ревью использованной поверхности. Раннер ничего не пишет в
+репозиторий: binding и артефакты прогона живут вне него, а write-кейсы работают
+только в песочном проекте и возвращают его к состоянию до изменения. Нормативные
+правила прогона — в
+`.omp/skills/testy-case-replay/references/replay_standard.md`, карта поверхности —
+в `.omp/skills/testy-case-replay/references/functionality_map.md`.
+
 Выпуск версии:
 
 1. Версии плагина и Python-пакета независимы. Для этого релиза plugin
-   distribution version — `0.2.35` в `.claude-plugin/plugin.json` и в entry
+   distribution version — `0.2.36` в `.claude-plugin/plugin.json` и в entry
    `plugins[0].version` каталога; package version — `0.2.23` в
    `testy-mcp/pyproject.toml`.
 2. Любое пользовательское изменение плагина — скиллы, документация, манифесты,
@@ -212,12 +223,12 @@ uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smo
 3. Версия плагина задаёт identity установки и кэш OMP:
    `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
    Python-пакета, поэтому для этого релиза он должен сообщать `0.2.23`, а
-   identity установки и каталога — `0.2.35`.
+   identity установки и каталога — `0.2.36`.
 4. Добавить запись о релизе в `CHANGELOG.md` (тем же коммитом, что и повышение
    версий).
 5. Создать annotated tag `v<plugin version>` на коммите релиза. Опубликованный
    тег не переставляется, не пересоздаётся и не переиспользуется: новая правка —
-   новая версия и новый тег (`v0.2.16` … `v0.2.35` уже опубликованы).
+   новая версия и новый тег (`v0.2.16` … `v0.2.36` уже опубликованы).
 6. Перед публикацией выполнить машинную проверку метаданных, package identity и
    согласованности релиза:
 
