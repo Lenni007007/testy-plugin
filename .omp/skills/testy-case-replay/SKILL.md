@@ -59,17 +59,20 @@ the binding before launching a session.
    plugin covers; treat a map row marked `[unverified]` as a hypothesis.
 2. Resolve the binding and check `needs` per case; a missing value skips the case with
    `needs_<field>` instead of guessing an identifier.
-3. Provision the anchor fixture before the first write case: suite `[replay] fixtures`
-   and case `[replay] anchor case` in the sandbox project, then record its id in
-   `binding.anchor_case_id`. The anchor is reused and stays visible; one-off fixtures are
-   created and removed inside the run.
+3. Provision the anchor fixture before the first write case with `--provision`: it finds or
+   creates the suite `[replay] fixtures` and the case `[replay] anchor case` with two steps,
+   then writes the case id into the binding. The anchor is reused and stays visible; one-off
+   fixtures are created and removed inside the run, and a write case never touches an entity
+   it did not create.
 4. Run the corpus: `uv run --project testy-mcp python
    .omp/skills/testy-case-replay/scripts/replay_runner.py --repo-root . --cases
    .omp/skills/testy-case-replay/cases.jsonl --binding <file> --out <dir>
-   [--stage <n>] [--case <id>]... [--allow-write]`.
+   [--stage <n>] [--case <id>]... [--allow-write]`. A write run is bracketed by two
+   read-only sandbox snapshots, and a difference between them fails the run.
 5. Read `<out>/summary.json`: per-case `status`, `mcp_calls`, `violations`, and `review`;
    per-case detail in `<out>/<id>/report.json` and the verbatim answer in
-   `<out>/<id>/answer.md`.
+   `<out>/<id>/answer.md`. Read `coverage.observed` for what was really exercised and
+   `sandbox` for the before/after state.
 6. Turn the reviews into a verdict table: `закрыто правкой` with the exact fix,
    `не воспроизводится`, `вне scope плагина`, or `стоимость правки выше выгоды`, plus the
    aggregate per class and the cases that left their budget. Findings with `закрыто
@@ -80,13 +83,15 @@ the binding before launching a session.
 The runner prints one JSON object to stdout and exits 0 only for a complete run:
 
 ```
-{"status":"complete","out":"<dir>","cases":[{"case_id":"...","status":"ran|skipped|failed","mcp_calls":0,"budget":0,"violations":[],"verdict":"sufficient|issues|unparsed"}],"coverage":{"tools_total":72,"covered":[],"uncovered":[]},"totals":{"mcp_calls":0,"violations":0,"skipped":0,"failed":0}}
+{"status":"complete","out":"<dir>","launch_mode":"plugin-dir","preflight":{"status":"verified"},"cases":[{"case_id":"...","status":"ran|skipped|failed","mcp_calls":0,"budget":0,"violations":[],"review":{"verdict":"sufficient|issues"}}],"coverage":{"tools_total":72,"declared":{"covered":[],"uncovered":[]},"selected_declared":{"covered":[],"uncovered":[]},"observed":{"covered":[],"uncovered":[]}},"sandbox":{"before":{},"after":{}},"totals":{"mcp_calls":0,"violations":0,"skipped":0,"failed":0},"errors":[]}
 ```
 
 `status` is `complete` when every selected case finished or was skipped by an explicit
 `needs_*` or `needs_authorization` reason, and `incomplete` with `errors[]` when a case
-failed to launch or a preflight refused the run. Violations never change the exit code:
-they are a measurement, not a runner failure.
+failed to launch, a preflight refused the run, or the sandbox drifted. Violations never
+change the exit code: they are a measurement, not a runner failure. Coverage is reported in
+three views — `declared` (the corpus), `selected_declared` (this selection), and `observed`
+(the tools actually invoked) — and only `observed` says what the run really exercised.
 
 ## Rules
 
@@ -94,6 +99,12 @@ they are a measurement, not a runner failure.
   the corpus is project-free and the binding lives outside.
 - Never run a `group=write` case without `--allow-write`, and never write outside the
   sandbox project and the replay fixtures.
+- Never change or delete a foreign entity: a write case touches only what it created, and the
+  anchor fixture is the one exception that the replay owns and restores.
+- Never trust the agent's restore report alone: the before/after sandbox snapshots are the
+  independent check, and a difference between them fails the run.
+- Never read an outage as a result: a case whose every live call failed with `upstream_error`
+  is `upstream_outage`, two such cases in a row stop the run, and the summary is `incomplete`.
 - Never leave a one-off fixture behind: a failed teardown is `restore_failed` and stops
   the write phase immediately.
 - Never let the runner call Testy directly or fall back to shell, `curl`, the Python

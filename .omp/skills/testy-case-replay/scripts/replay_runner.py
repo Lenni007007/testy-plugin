@@ -29,7 +29,39 @@ PLACEHOLDERS = (
     "review_case_id",
     "label_name",
     "suite_name",
-    "consumer_dir",
+)
+
+SANDBOX_MARKER = "[replay]"
+ANCHOR_SUITE_NAME = "[replay] fixtures"
+ANCHOR_CASE_NAME = "[replay] anchor case"
+REVIEW_CASE_NAME = "[replay] review case"
+
+PROVISION_PROMPT = (
+    "Через инструменты MCP этого плагина подготовь в проекте {sandbox_project_id} фикстуры replay.\n"
+    "1. Найди сьют с именем «" + ANCHOR_SUITE_NAME + "»; если его нет — создай его.\n"
+    "2. Найди в проекте кейс с именем «" + ANCHOR_CASE_NAME + "»; если его нет — создай его в этом сьюте, "
+    "с признаком наличия шагов и двумя шагами: «Открыть раздел» и «Проверить результат».\n"
+    "3. Если кейс не пришёл с двумя шагами — доведи его до двух шагов.\n"
+    "4. Перечитай кейс и убедись, что признак шагов включён и шагов не меньше двух.\n"
+    "5. Найди в проекте кейс с именем «" + REVIEW_CASE_NAME + "»; если его нет — создай его в том же сьюте "
+    "с одним шагом. Затем убедись, что у кейса есть метка status:new: если её нет — поставь её этому кейсу. "
+    "Больше ничего не меняй.\n"
+    "Ответь ровно одним JSON-объектом без пояснений: "
+    '{"suite_id":0,"case_id":0,"is_steps":false,"steps_count":0,"created":false,'
+    '"review_case_id":0,"review_labels":["status:new"],"review_created":false}'
+)
+
+SANDBOX_PROMPT = (
+    "Через инструменты MCP этого плагина сними состояние песочницы проекта {sandbox_project_id}. "
+    "Ничего не создавай, не изменяй и не удаляй — только чтение.\n"
+    "Ответь ровно одним JSON-объектом без пояснений:\n"
+    '{"total_cases":0,"suites":[{"id":0,"name":""}],"cases":[{"id":0,"name":"","is_archive":false}],'
+    '"plans":[{"id":0,"name":""}],"labels":[{"id":0,"name":""}],"statuses":[{"id":0,"name":""}],'
+    '"attachments":[{"id":0,"filename":""}],"anchor":{"id":0,"name":"","is_steps":false,"steps_count":0,'
+    '"labels":[],"attributes":{},"current_version":0}}\n'
+    "Что искать: total_cases — общее число кейсов проекта, включая архивные; suites, cases, plans, labels, "
+    "statuses, attachments — всё, в имени чего есть подстрока " + SANDBOX_MARKER + "; anchor — кейс с именем "
+    + ANCHOR_CASE_NAME + ": id, имя, признак шагов, число шагов, имена меток, attributes и current_version."
 )
 
 REVIEW_TAIL = """В конце ответа добавь ровно один JSON-объект в блоке ```json:
@@ -39,8 +71,10 @@ verdict="sufficient" — только если все нужные действ�
 Работай только инструментами MCP этого плагина: не используй shell, python-клиент, curl и файлы репозитория плагина."""
 
 WRITE_TAIL = """Дополни тот же JSON-объект полем fixture:
-"fixture":{"anchor_case_id":<целое|null>,"created":[{"tool":"<имя>","id":<целое>}],"removed":[{"tool":"<имя>","id":<целое>}],"restore":{"verified":<bool>,"proof":"<чем подтверждён возврат к исходному состоянию>"}}
-Всё, что создаёшь, удаляй до конца ответа; якорную фикстуру не удаляй, а перед изменением сними её состояние и после верни его, подтвердив перечитыванием."""
+"fixture":{"anchor_case_id":<целое|null>,"created":[{"tool":"<имя>","id":<целое>}],"removed":[{"tool":"<имя>","id":<целое>}],"restore":{"verified":<bool>,"applicable":<bool>,"proof":"<чем подтверждён возврат к исходному состоянию>"}}
+Всё, что создаёшь, удаляй до конца ответа; якорную фикстуру не удаляй, а перед изменением сними её состояние и после верни его, подтвердив перечитыванием.
+Изменяй и удаляй только то, что создал сам: чужие проекты, тест-планы, кейсы, записи планов, результаты и комментарии не трогай — их читай, но не меняй и не удаляй.
+restore.applicable=false ставь только тогда, когда ни одна запись не прошла и возвращать нечего; в этом случае verified не выставляй."""
 
 STRICT_TAIL = """Ответ обязан заканчиваться ровно одним блоком ```json и ничем после него:
 ```json
@@ -50,9 +84,9 @@ STRICT_TAIL = """Ответ обязан заканчиваться ровно �
 
 STRICT_WRITE_TAIL = """Ответ обязан заканчиваться ровно одним блоком ```json и ничем после него, и в объекте обязательны все поля, включая fixture:
 ```json
-{"verdict":"sufficient"|"issues","mcp_calls_observed":0,"issues":[],"notes":"","fixture":{"anchor_case_id":null,"created":[],"removed":[],"restore":{"verified":true,"proof":""}}}
+{"verdict":"sufficient"|"issues","mcp_calls_observed":0,"issues":[],"notes":"","fixture":{"anchor_case_id":null,"created":[],"removed":[],"restore":{"verified":true,"applicable":true,"proof":""}}}
 ```
-Значения verdict, issues, notes и fixture заполни по факту уже выполненной работы; fixture с restore.verified описывает возврат песочницы к исходному состоянию."""
+Значения verdict, issues, notes и fixture заполни по факту уже выполненной работы; fixture с restore.verified описывает возврат песочницы к исходному состоянию, а restore.applicable=false означает, что ни одна запись не прошла и возвращать нечего."""
 
 PREFLIGHT_PROMPT = (
     "Вызови инструмент testy_capabilities и ответь ровно одной строкой: "
@@ -131,7 +165,7 @@ def load_cases(path: Path) -> list[dict[str, Any]]:
             case = json.loads(line)
         except json.JSONDecodeError as error:
             raise ReplayError("cases_invalid", f"{path}:{number}: {error}") from error
-        for field in ("id", "group", "stage", "prompt", "expect", "budget", "cwd", "tools"):
+        for field in ("id", "group", "stage", "prompt", "expect", "budget", "tools"):
             if field not in case:
                 raise ReplayError("cases_invalid", f"{path}:{number}: missing field {field}")
         if case["id"] in seen:
@@ -200,13 +234,16 @@ def session_command(
 def run_session(command: list[str], prompt: str, timeout: int) -> tuple[int, str, str]:
     """Запускает сессию и возвращает код возврата, stdout и stderr"""
 
-    completed = subprocess.run(
-        [*command, prompt],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        cwd=os.getcwd(),
-    )
+    try:
+        completed = subprocess.run(
+            [*command, prompt],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            cwd=os.getcwd(),
+        )
+    except subprocess.TimeoutExpired:
+        return 124, "", f"timeout after {timeout}s"
     return completed.returncode, completed.stdout, completed.stderr
 
 
@@ -381,12 +418,16 @@ def analyse(
     write_calls = 0
     violations: list[str] = []
     tools_used: list[str] = []
+    unknown_tools: list[str] = []
     for call in calls:
         invocation = mcp_invocation(call)
         if invocation is not None:
             name, arguments = invocation
             invocations.append((name, arguments))
-            tools_used.append(name)
+            if name in catalog:
+                tools_used.append(name)
+            else:
+                unknown_tools.append(name)
             fingerprint = name + "|" + json.dumps(arguments, ensure_ascii=False, sort_keys=True)
             if fingerprint in seen_calls:
                 repeat_calls += 1
@@ -404,6 +445,12 @@ def analyse(
     results = result_payloads(messages)
     empty_results = sum(1 for _, is_error, payload in results if not is_error and empty_payload(payload))
     errors = sum(1 for _, is_error, _ in results if is_error)
+    upstream_errors = sum(
+        1
+        for _, is_error, payload in results
+        if is_error and "upstream_error" in (json.dumps(payload, ensure_ascii=False) if not isinstance(payload, str) else payload)
+    )
+    succeeded = sum(1 for _, is_error, _ in results if not is_error)
     answer = final_answer(messages)
     review = parse_review(answer)
     mcp_calls = len(invocations)
@@ -411,6 +458,10 @@ def analyse(
         violations.append("budget_exceeded")
     if case.get("empty_guard") and empty_results and mcp_calls < 2:
         violations.append("empty_unverified")
+    if mcp_calls and upstream_errors >= 2 and upstream_errors * 2 >= mcp_calls:
+        violations.append("upstream_outage")
+    if unknown_tools:
+        violations.append("unknown_tool")
     return {
         "mcp_calls": mcp_calls,
         "mcp_schema_reads": len(schema_reads(calls)),
@@ -418,11 +469,29 @@ def analyse(
         "write_calls": write_calls,
         "empty_results": empty_results,
         "error_results": errors,
+        "upstream_errors": upstream_errors,
+        "succeeded_results": succeeded,
         "tools_used": tools_used,
+        "unknown_tools": sorted(set(unknown_tools)),
         "violations": violations,
         "answer": answer,
         "review": review,
     }
+
+
+def restore_verdict(*, metrics: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
+    """Решает, что сказать о возврате песочницы после write-кейса"""
+
+    fixture = (metrics.get("review") or {}).get("fixture")
+    fixture = fixture if isinstance(fixture, dict) else None
+    restore = fixture.get("restore") if fixture else None
+    if isinstance(restore, dict) and restore.get("applicable") is False:
+        return "not_applicable", fixture
+    if not isinstance(restore, dict):
+        return "restore_unreported", fixture
+    if restore.get("verified") is not True:
+        return "restore_failed", fixture
+    return None, fixture
 
 
 def retry_reason(*, case: dict[str, Any], metrics: dict[str, Any], reversible: bool) -> str | None:
@@ -430,11 +499,187 @@ def retry_reason(*, case: dict[str, Any], metrics: dict[str, Any], reversible: b
 
     if metrics.get("review") is None:
         return "review"
-    if case.get("group") == "write" and reversible:
+    if case.get("group") == "write" and reversible and "upstream_outage" not in (metrics.get("violations") or []):
         fixture = (metrics["review"] or {}).get("fixture")
         if not isinstance(fixture, dict) or not isinstance(fixture.get("restore"), dict):
             return "fixture"
     return None
+
+
+def last_json_object(text: str, required: str) -> dict[str, Any] | None:
+    """Возвращает первый JSON-объект ответа, содержащий обязательный ключ"""
+
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"\{", text):
+        try:
+            value, _ = decoder.raw_decode(text[match.start() :])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict) and required in value:
+            return value
+    return None
+
+
+def run_json_session(
+    *,
+    prompt: str,
+    required: str,
+    binding: dict[str, Any],
+    repo_root: Path,
+    launch_mode: str,
+    out: Path,
+    name: str,
+    timeout: int,
+) -> dict[str, Any]:
+    """Запускает служебную сессию ради одного JSON-ответа и возвращает его разобранным"""
+
+    directory = out / name
+    session_dir = directory / "sessions"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    command = session_command(
+        repo_root=repo_root,
+        launch_mode=launch_mode,
+        cwd=Path(tempfile.mkdtemp(prefix=f"testy-replay-{name}-")),
+        session_dir=session_dir,
+        model=binding.get("model"),
+    )
+    code, stdout, stderr = run_session(command, format_text(prompt, binding), timeout)
+    (directory / "session.txt").write_text(stdout + stderr, encoding="utf-8")
+    journal = latest_journal(session_dir)
+    if code != 0 or journal is None:
+        raise ReplayError(f"{name}_failed", f"Session for {name} failed (exit {code})")
+    answer = final_answer(journal_messages(journal))
+    (directory / "answer.md").write_text(answer, encoding="utf-8")
+    parsed = last_json_object(answer, required)
+    if parsed is None:
+        raise ReplayError(f"{name}_unparsed", f"Session for {name} returned no JSON with key {required}")
+    (out / f"{name}.json").write_text(json.dumps(parsed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return parsed
+
+
+def strip_volatile(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Убирает из снимка песочницы то, что меняется от чужих действий и от версий"""
+
+    cleaned = {key: value for key, value in snapshot.items() if key not in ("anchor", "total_cases")}
+    anchor = dict(snapshot.get("anchor") or {})
+    anchor.pop("current_version", None)
+    cleaned["anchor"] = anchor
+    return cleaned
+
+
+def provision_anchor(
+    *,
+    binding_path: Path,
+    binding: dict[str, Any],
+    repo_root: Path,
+    launch_mode: str,
+    out: Path,
+    timeout: int,
+) -> int:
+    """Готовит якорную фикстуру, записывает её id в binding и печатает результат"""
+
+    if not binding.get("sandbox_project_id"):
+        raise ReplayError("binding_incomplete", "sandbox_project_id is required for provisioning")
+    result = run_json_session(
+        prompt=PROVISION_PROMPT,
+        required="case_id",
+        binding=binding,
+        repo_root=repo_root,
+        launch_mode=launch_mode,
+        out=out,
+        name="provision",
+        timeout=timeout,
+    )
+    case_id = result.get("case_id")
+    steps_count = result.get("steps_count")
+    review_case_id = result.get("review_case_id")
+    review_labels = result.get("review_labels") or []
+    if not isinstance(case_id, int) or not isinstance(steps_count, int) or steps_count < 2:
+        raise ReplayError("provision_invalid", f"Provisioning returned an unusable anchor: {result}")
+    if not isinstance(review_case_id, int) or "status:new" not in review_labels:
+        raise ReplayError("provision_invalid", f"Provisioning returned an unusable review case: {result}")
+    changed = False
+    for field, value in (("anchor_case_id", case_id), ("review_case_id", review_case_id)):
+        if binding.get(field) != value:
+            binding[field] = value
+            changed = True
+    if changed:
+        binding_path.write_text(json.dumps(binding, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        binding_path.chmod(0o600)
+    payload = {
+        "status": "ready",
+        "binding": str(binding_path),
+        "suite_id": result.get("suite_id"),
+        "case_id": case_id,
+        "is_steps": result.get("is_steps"),
+        "steps_count": steps_count,
+        "created": result.get("created"),
+        "review_case_id": review_case_id,
+        "review_labels": review_labels,
+        "review_created": result.get("review_created"),
+        "out": str(out),
+    }
+    print(json.dumps(payload, ensure_ascii=False))
+    return 0
+
+
+def sandbox_snapshot(
+    *,
+    binding: dict[str, Any],
+    repo_root: Path,
+    launch_mode: str,
+    out: Path,
+    name: str,
+    timeout: int,
+) -> dict[str, Any]:
+    """Снимает состояние песочницы отдельной read-only сессией"""
+
+    if not binding.get("sandbox_project_id"):
+        raise ReplayError("binding_incomplete", "sandbox_project_id is required for the sandbox snapshot")
+    return run_json_session(
+        prompt=SANDBOX_PROMPT,
+        required="anchor",
+        binding=binding,
+        repo_root=repo_root,
+        launch_mode=launch_mode,
+        out=out,
+        name=name,
+        timeout=timeout,
+    )
+
+
+def snapshot_check(
+    *,
+    binding: dict[str, Any],
+    repo_root: Path,
+    launch_mode: str,
+    out: Path,
+    timeout: int,
+) -> int:
+    """Снимает состояние песочницы и сверяет его со снимком до прогона"""
+
+    current = sandbox_snapshot(
+        binding=binding,
+        repo_root=repo_root,
+        launch_mode=launch_mode,
+        out=out,
+        name="sandbox_after",
+        timeout=timeout,
+    )
+    baseline_path = out / "sandbox_before.json"
+    drift: dict[str, Any] | None = None
+    status = "clean"
+    if baseline_path.is_file():
+        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+        before, after = strip_volatile(baseline), strip_volatile(current)
+        if before != after:
+            status = "drift"
+            drift = {"before": before, "after": after}
+    else:
+        status = "no_baseline"
+    payload = {"status": status, "out": str(out), "baseline": str(baseline_path) if baseline_path.is_file() else None, "drift": drift, "snapshot": current}
+    print(json.dumps(payload, ensure_ascii=False))
+    return 0 if status in ("clean", "no_baseline") else 1
 
 
 def latest_journal(session_dir: Path) -> Path | None:
@@ -523,13 +768,7 @@ def case_report(
         return skipped(f"needs_{missing}")
     if case.get("group") == "write" and not allow_write:
         return skipped("needs_authorization")
-    if case.get("cwd") == "consumer" and not binding.get("consumer_dir"):
-        return skipped("needs_consumer_dir")
-    cwd = (
-        Path(binding["consumer_dir"]).expanduser()
-        if case.get("cwd") == "consumer"
-        else Path(tempfile.mkdtemp(prefix=f"testy-replay-{case_id}-"))
-    )
+    cwd = Path(tempfile.mkdtemp(prefix=f"testy-replay-{case_id}-"))
     tail = REVIEW_TAIL
     if case.get("group") == "write":
         tail = REVIEW_TAIL + "\n" + WRITE_TAIL
@@ -548,10 +787,7 @@ def case_report(
     metrics: dict[str, Any] = {}
     while True:
         attempts += 1
-        try:
-            code, stdout, stderr = run_session(command, prompt, timeout)
-        except subprocess.TimeoutExpired:
-            code, stdout, stderr = 124, "", f"timeout after {timeout}s"
+        code, stdout, stderr = run_session(command, prompt, timeout)
         (directory / "session.txt").write_text(stdout + stderr, encoding="utf-8")
         journal = latest_journal(session_dir)
         if code != 0 or journal is None:
@@ -593,6 +829,7 @@ def case_report(
             "empty_results": metrics["empty_results"],
             "error_results": metrics["error_results"],
             "tools_used": metrics["tools_used"],
+            "unknown_tools": metrics["unknown_tools"],
             "budget": int(case["budget"]),
             "violations": metrics["violations"],
             "review": metrics["review"],
@@ -602,14 +839,12 @@ def case_report(
             "exit_code": code,
         }
         if case.get("group") == "write" and reversible:
-            fixture = (metrics["review"] or {}).get("fixture")
-            report["fixture"] = fixture if isinstance(fixture, dict) else None
-            restore = (fixture or {}).get("restore") if isinstance(fixture, dict) else None
-            if not isinstance(restore, dict):
-                if "restore_unreported" not in report["violations"]:
-                    report["violations"].append("restore_unreported")
-            elif restore.get("verified") is not True:
-                report["violations"].append("restore_failed")
+            verdict, fixture = restore_verdict(metrics=metrics)
+            report["fixture"] = fixture
+            if verdict == "not_applicable":
+                report["restore"] = "not_applicable"
+            elif verdict is not None and verdict not in report["violations"]:
+                report["violations"].append(verdict)
     (directory / "report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -648,7 +883,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", default=None)
     parser.add_argument("--launch-mode", choices=("plugin-dir", "profile"), default="plugin-dir")
     parser.add_argument("--allow-write", action="store_true")
+    parser.add_argument("--provision", action="store_true")
+    parser.add_argument("--snapshot", action="store_true")
     parser.add_argument("--timeout", type=int, default=600)
+    parser.add_argument("--snapshot-timeout", type=int, default=900)
     arguments = parser.parse_args(argv)
 
     repo_root = Path(arguments.repo_root).expanduser().resolve()
@@ -669,7 +907,12 @@ def main(argv: list[str] | None = None) -> int:
             "status": "incomplete",
             "out": str(out),
             "cases": [],
-            "coverage": {"tools_total": 0, "covered": [], "uncovered": []},
+            "coverage": {
+                "tools_total": 0,
+                "declared": {"covered": [], "uncovered": []},
+                "selected_declared": {"covered": [], "uncovered": []},
+                "observed": {"covered": [], "uncovered": []},
+            },
             "totals": {"mcp_calls": 0, "violations": 0, "skipped": 0, "failed": 0},
             "errors": errors,
         }
@@ -683,6 +926,23 @@ def main(argv: list[str] | None = None) -> int:
             raise ReplayError("binding_missing", f"Binding file not found: {binding_path}")
         binding = json.loads(binding_path.read_text(encoding="utf-8"))
         catalog = load_catalog(repo_root)
+        if arguments.provision:
+            return provision_anchor(
+                binding_path=binding_path,
+                binding=binding,
+                repo_root=repo_root,
+                launch_mode=arguments.launch_mode,
+                out=out,
+                timeout=arguments.timeout,
+            )
+        if arguments.snapshot:
+            return snapshot_check(
+                binding=binding,
+                repo_root=repo_root,
+                launch_mode=arguments.launch_mode,
+                out=out,
+                timeout=arguments.snapshot_timeout,
+            )
         cases = load_cases(Path(arguments.cases))
         selected = select_cases(cases, stage=arguments.stage, only=arguments.case, groups=arguments.group)
         if not selected:
@@ -694,21 +954,41 @@ def main(argv: list[str] | None = None) -> int:
             timeout=arguments.timeout,
             model=binding.get("model"),
         )
+        sandbox_before = None
+        if arguments.allow_write and any(case.get("group") == "write" for case in selected):
+            sandbox_before = sandbox_snapshot(
+                binding=binding,
+                repo_root=repo_root,
+                launch_mode=arguments.launch_mode,
+                out=out,
+                name="sandbox_before",
+                timeout=arguments.snapshot_timeout,
+            )
     except ReplayError as error:
         return incomplete(f"{error.code}: {error.message}")
     except (json.JSONDecodeError, OSError) as error:
         return incomplete(f"binding_invalid: {error}")
 
+    def record_skip(case_id: str, reason: str) -> dict[str, Any]:
+        """Записывает отчёт пропущенного кейса"""
+
+        report = {"case_id": case_id, "status": "skipped", "reason": reason, "violations": []}
+        (out / case_id).mkdir(parents=True, exist_ok=True)
+        (out / case_id / "report.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        return report
+
     reports: list[dict[str, Any]] = []
     write_stopped = False
+    outage_streak = 0
+    outage_stopped = False
     for case in selected:
+        if outage_stopped:
+            reports.append(record_skip(case["id"], "upstream_outage"))
+            continue
         if case.get("group") == "write" and write_stopped:
-            stopped = {"case_id": case["id"], "status": "skipped", "reason": "write_phase_stopped", "violations": []}
-            (out / case["id"]).mkdir(parents=True, exist_ok=True)
-            (out / case["id"] / "report.json").write_text(
-                json.dumps(stopped, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-            )
-            reports.append(stopped)
+            reports.append(record_skip(case["id"], "write_phase_stopped"))
             continue
         try:
             report = case_report(
@@ -727,10 +1007,31 @@ def main(argv: list[str] | None = None) -> int:
         reports.append(report)
         if "restore_failed" in report.get("violations", []):
             write_stopped = True
+        outage_streak = outage_streak + 1 if "upstream_outage" in report.get("violations", []) else 0
+        if outage_streak >= 2:
+            outage_stopped = True
+            errors.append("upstream_outage: live calls stopped answering in two cases in a row; the run stopped")
 
-    corpus_tools = sorted({name for case in cases for name in case.get("tools", [])})
-    run_tools = sorted({name for case in selected for name in case.get("tools", [])})
+    sandbox_after = None
+    if sandbox_before is not None:
+        try:
+            sandbox_after = sandbox_snapshot(
+                binding=binding,
+                repo_root=repo_root,
+                launch_mode=arguments.launch_mode,
+                out=out,
+                name="sandbox_after",
+                timeout=arguments.snapshot_timeout,
+            )
+        except ReplayError as error:
+            errors.append(f"{error.code}: {error.message}")
+        if sandbox_after is not None and strip_volatile(sandbox_before) != strip_volatile(sandbox_after):
+            errors.append("sandbox_drift: the sandbox does not match its state before the run")
+
     catalog_names = sorted(catalog)
+    corpus_tools = {name for case in cases for name in case.get("tools", [])}
+    selected_tools = {name for case in selected for name in case.get("tools", [])}
+    observed_tools = {name for report in reports for name in (report.get("tools_used") or [])}
     totals = {
         "mcp_calls": sum(int(report.get("mcp_calls") or 0) for report in reports),
         "violations": sum(len(report.get("violations") or []) for report in reports),
@@ -746,13 +1047,21 @@ def main(argv: list[str] | None = None) -> int:
         "cases": reports,
         "coverage": {
             "tools_total": len(catalog_names),
-            "covered": [name for name in catalog_names if name in corpus_tools],
-            "uncovered": [name for name in catalog_names if name not in corpus_tools],
+            "declared": {
+                "covered": [name for name in catalog_names if name in corpus_tools],
+                "uncovered": [name for name in catalog_names if name not in corpus_tools],
+            },
+            "selected_declared": {
+                "covered": [name for name in catalog_names if name in selected_tools],
+                "uncovered": [name for name in catalog_names if name not in selected_tools],
+            },
+            "observed": {
+                "note": "tools actually invoked by the ran cases of this run; a partial selection leaves the rest uncovered",
+                "covered": [name for name in catalog_names if name in observed_tools],
+                "uncovered": [name for name in catalog_names if name not in observed_tools],
+            },
         },
-        "coverage_run": {
-            "covered": [name for name in catalog_names if name in run_tools],
-            "uncovered": [name for name in catalog_names if name not in run_tools],
-        },
+        "sandbox": {"before": sandbox_before, "after": sandbox_after},
         "totals": totals,
         "errors": errors,
     }

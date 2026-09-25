@@ -3,8 +3,8 @@
 What the instance exposes, what the plugin covers, and where the two diverge. Built from
 three sources: the endpoint constants (`testy-mcp/testy_mcp/_endpoints.py`), the HTTP calls
 of `TestyService` (`testy-mcp/testy_mcp/_service.py`), the tool catalog of the checkout
-(`tool_definitions()` via `skill_gate.py catalog`, 72 tools), and an anonymous route probe
-against `https://<internal host>`.
+(`tool_definitions()` via `skill_gate.py catalog`, 72 tools), and an authenticated route
+probe against the instance.
 
 Status vocabulary:
 
@@ -16,19 +16,38 @@ Status vocabulary:
 | `declared-unused` | declared in `_endpoints.py` and called by nothing |
 | `absent` | the route does not exist |
 
-## Probe method and its limits
+## Probe method
 
-Anonymous `GET` without credentials, one request per path; the reader prints `HTTP <code>`.
+Authenticated `GET`, one request per path, session established with `POST /auth/login/`
+(`200`) from a settings file that lives outside the repository; credentials are never read
+into this repository and never printed by the probe.
 
-- calibration: `GET /api/v2/cases/` → `401`, `GET /api/v2/this-route-does-not-exist-xyz/` → `404`;
-- discriminator: `401` with `Content-Type: application/json` means a view matched the route
-  and rejected the anonymous caller; `404` with `Content-Type: text/html` means no route;
-- `405` (`GET /auth/login/`) means the route exists for another verb.
+Discriminator — the same one the anonymous probe used, now confirmed against a logged-in
+session: a control path with no route (`/api/v2/this-route-does-not-exist-xyz/`) answers
+`404` with `text/html`, while every real route answers with `application/json` whatever its
+code. So `404 + html` means no route; `400`, `404`-json, `405`, and `200` all mean the route
+exists and answered — an empty result, a missing required filter, a wrong verb, or data.
 
-`[unverified]` marks every claim that rests on the anonymous probe: the `401`/`404`
-calibration was never confirmed with an authenticated request, which needs
-`TESTY_API_TOKEN`. A row marked `[unverified]` is a hypothesis until an authenticated
-probe or a live call confirms it.
+| Path | Code | Reading |
+| --- | --- | --- |
+| `/api/v2/this-route-does-not-exist-xyz/` | 404 html | control: no route |
+| `/api/v2/projects/` , `/api/v2/projects/13/` | 200 | project collection and detail are readable |
+| `/api/v2/users/` , `/api/v2/users/1/` | 200 | user collection and detail are readable |
+| `/api/v2/groups/` , `/api/v2/roles/` | 200 | group and role collections are readable |
+| `/api/v2/suites/741/cases/` | 200 | the suite→cases route exists and answers |
+| `/api/v2/testplans/233/tests/` | 200 | the plan→tests route exists and answers |
+| `/api/v2/parameters/` | 400 json | the parameter collection exists; a filter is required |
+| `/api/v2/comments/` | 400 json | the comment collection exists; a filter is required |
+| `/api/v2/suites/` , `/api/v2/tests/` , `/api/v2/results/` , `/api/v2/labels/` , `/api/v2/statuses/` , `/api/v2/attachments/` , `/api/v2/cases/` | 404 json | collection exists; DRF needs a scope parameter |
+| `/api/v2/projects/13/cases/` | 404 html | no such route |
+| `/api/v2/cases/11203/versions/` , `/steps/` , `/attachments/` , `/labels/` | 404 html | no such routes |
+| `/api/v2/attachments/6243/download/` | 404 html | no download route |
+| `/api/v2/plans/` | 404 html | plans live under `testplans` |
+
+The user, group, and role collections answer `200`, so reading the directory is permitted
+even though `testy_capabilities` declares `"unsupported": ["user_manage"]`: management is out
+of scope, reading is not. That is what makes the missing user list a plugin gap rather than
+an upstream limit.
 
 ## Auth and transport
 
@@ -62,10 +81,10 @@ probe or a live call confirms it.
 | case | autotest metadata sync | `PUT` + read back | `testy_autotest_metadata_sync` | `replace_status_new` required | covered |
 | case | review finish | `PUT` + read back | `testy_case_review_finish` | `expected_version`; does not write the plan-test status | covered-with-gap |
 | case | steps | embedded in the update payload | `testy_case_update` (`step_patches`) | step removal needs `confirmation` | covered |
-| case | single version read | `GET /api/v2/cases/{id}/versions/` | — | — | absent `[unverified]` |
-| case | steps collection | `GET /api/v2/cases/{id}/steps/` | — | — | absent `[unverified]` |
-| case | attachments of a case | `GET /api/v2/cases/{id}/attachments/` | — | — | absent `[unverified]` |
-| case | labels of a case | `GET /api/v2/cases/{id}/labels/` | — | — | absent `[unverified]` |
+| case | single version read | `GET /api/v2/cases/{id}/versions/` | — | — | absent |
+| case | steps collection | `GET /api/v2/cases/{id}/steps/` | — | — | absent |
+| case | attachments of a case | `GET /api/v2/cases/{id}/attachments/` | — | — | absent |
+| case | labels of a case | `GET /api/v2/cases/{id}/labels/` | — | — | absent |
 
 ## Plan
 
@@ -84,7 +103,7 @@ probe or a live call confirms it.
 | plan | progress | `GET /api/v2/testplans/{id}/progress/` | `testy_plan_progress` | — | covered |
 | plan | statistics | `GET /api/v2/testplans/{id}/statistics/` | `testy_plan_statistics` | — | covered |
 | plan | statuses | `GET /api/v2/testplans/{id}/statuses/` | `testy_plan_statuses` | — | covered |
-| plan | tests of a plan | `GET /api/v2/testplans/{id}/tests/` | — | the union route covers it | api-only `[unverified]` |
+| plan | tests of a plan | `GET /api/v2/testplans/{id}/tests/` | — | the union route covers it | api-only |
 
 ## Plan-test (record) and result
 
@@ -101,7 +120,7 @@ probe or a live call confirms it.
 | result | create | `POST /api/v2/results/` | `testy_result_create` | — | covered |
 | result | update | `PATCH /api/v2/results/{id}/` | `testy_result_update` | — | covered |
 | result | delete | `DELETE /api/v2/results/{id}/` | `testy_result_delete` | `expected_version` + `confirmation` | covered |
-| test | collection | `GET /api/v2/tests/` | — | — | api-only `[unverified]` |
+| test | collection | `GET /api/v2/tests/` | — | — | api-only |
 
 ## Dictionary entities
 
@@ -117,7 +136,7 @@ probe or a live call confirms it.
 | suite | create | `POST /api/v2/suites/` | `testy_suite_create` | — | covered |
 | suite | update | `PATCH /api/v2/suites/{id}/` | `testy_suite_update` | — | covered |
 | suite | delete | `DELETE /api/v2/suites/{id}/` | `testy_suite_delete` | `confirmation` | covered |
-| suite | cases of a suite | `GET /api/v2/suites/{id}/cases/` | — | `testy_case_list(suite_id=...)` covers it | api-only `[unverified]` |
+| suite | cases of a suite | `GET /api/v2/suites/{id}/cases/` | — | `testy_case_list(suite_id=...)` covers it | api-only |
 | label | list | `GET /api/v2/labels/` | `testy_label_list` | — | covered |
 | label | read one | `GET /api/v2/labels/{id}/` | — | read internally by create/update/delete | api-only |
 | label | create | `POST /api/v2/labels/` | `testy_label_create` | — | covered |
@@ -137,10 +156,10 @@ probe or a live call confirms it.
 | attachment | read one | `GET /api/v2/attachments/{id}/` | `testy_attachment_get` | — | covered-with-gap |
 | attachment | upload | `POST /api/v2/attachments/` (multipart) | `testy_attachment_upload` | — | covered |
 | attachment | delete | `DELETE /api/v2/attachments/{id}/` | `testy_attachment_delete` | `confirmation` | covered |
-| attachment | download binary | `GET /api/v2/attachments/{id}/download/` | — | prohibited by the server instructions | absent `[unverified]` |
+| attachment | download binary | `GET /api/v2/attachments/{id}/download/` | — | prohibited by the server instructions | absent |
 | project | list | `GET /api/v2/projects/` | `testy_project_list` | — | covered |
-| project | read one | `GET /api/v2/projects/{id}/` | — | no tool reads a single project | api-only `[unverified]` |
-| project | cases of a project | `GET /api/v2/projects/{id}/cases/` | — | `testy_case_list(project_id=...)` covers it | absent `[unverified]` |
+| project | read one | `GET /api/v2/projects/{id}/` | — | no tool reads a single project | api-only |
+| project | cases of a project | `GET /api/v2/projects/{id}/cases/` | — | `testy_case_list(project_id=...)` covers it | absent |
 
 ## Composite and review
 
@@ -150,32 +169,33 @@ probe or a live call confirms it.
 
 ## Instance surface without a plugin tool
 
-Anonymous probe of paths no tool calls. Every row is `[unverified]` for the reason above.
+Authenticated probe of paths no tool calls.
 
 | Path | Code | Reading |
 | --- | --- | --- |
-| `GET /api/v2/users/` | 401 | a user collection exists |
-| `GET /api/v2/users/{id}/` | 401 | a user detail exists |
-| `GET /api/v2/groups/` | 401 | a group collection exists |
-| `GET /api/v2/roles/` | 401 | a role collection exists |
-| `GET /api/v2/projects/{id}/` | 401 | a project detail exists |
-| `GET /api/v2/suites/{id}/cases/` | 401 | a suite→cases route exists |
-| `GET /api/v2/testplans/{id}/tests/` | 401 | a plan→tests route exists |
-| `GET /api/v2/tests/` | 401 | a test collection exists |
-| `GET /api/v2/parameters/` | 401 | a parameter collection exists |
-| `GET /api/v2/cases/{id}/versions/` | 404 | no per-version route; history covers it |
-| `GET /api/v2/attachments/{id}/download/` | 404 | no download route |
-| `GET /api/v2/plans/` | 404 | plans live under `testplans` |
+| `GET /api/v2/users/` | 200 | a readable user collection exists |
+| `GET /api/v2/users/{id}/` | 200 | a readable user detail exists |
+| `GET /api/v2/groups/` | 200 | a readable group collection exists |
+| `GET /api/v2/roles/` | 200 | a readable role collection exists |
+| `GET /api/v2/projects/{id}/` | 200 | a readable project detail exists |
+| `GET /api/v2/suites/{id}/cases/` | 200 | a readable suite→cases route exists |
+| `GET /api/v2/testplans/{id}/tests/` | 200 | a readable plan→tests route exists |
+| `GET /api/v2/tests/` | 404 json | a test collection exists |
+| `GET /api/v2/parameters/` | 400 json | a parameter collection exists; a filter is required |
+| `GET /api/v2/cases/{id}/versions/` | 404 html | no per-version route; history covers it |
+| `GET /api/v2/attachments/{id}/download/` | 404 html | no download route |
+| `GET /api/v2/plans/` | 404 html | plans live under `testplans` |
 
-`testy_capabilities` declares `"unsupported": ["user_manage"]`: user, group, and role
-management is out of the plugin's scope by design, and the three 401 rows above are that
-surface, not a missing tool.
+`testy_capabilities` declares `"unsupported": ["user_manage"]`, and that is accurate for
+management only: the user, group, and role directories are readable, so a tool that lists the
+users of a project is a plugin gap, not an upstream limit.
 
 ## Known divergences
 
 1. `testplans.tests_bulk_update` is declared in `_endpoints.py` and called by nothing: the
-   route exists (`PATCH /api/v2/tests/bulk-update/` → 401) and no tool or service method
-   uses it. Bulk plan-test updates must be looped through `testy_test_update`.
+   route exists (`PATCH /api/v2/tests/bulk-update/` → 405 on `GET`, so the view is there) and
+   no tool or service method uses it. Bulk plan-test updates must be looped through
+   `testy_test_update`.
 2. `GET /api/v2/parameters/` exists and no tool lists parameters, so `testy_parameter_get`
    needs an id that no plugin tool can discover; `testy_parameter_create` returns one, and
    the plan parameter of a test plan is otherwise invisible.
@@ -185,5 +205,6 @@ surface, not a missing tool.
 4. `testy_case_review_finish` moves the case labels `status:new` → `status:rev` and never
    writes the plan-test status; that write belongs to `testy_plan_test_status_set`. The
    split is documented in the shipped skills, not in the tool description.
-5. The five `[unverified]` absences and the twelve `api-only` rows rest on an anonymous
-   probe; an authenticated probe with `TESTY_API_TOKEN` is the way to confirm them.
+5. The user directory is readable while `testy_test_update` takes a bare numeric `assignee`
+   with no dictionary: `testy_user_list` (or the user ids in `testy_config`) is what turns
+   "who can be the assignee" from a guess into a lookup.

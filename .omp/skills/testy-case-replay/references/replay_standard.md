@@ -28,6 +28,15 @@ omp --profile testy-replay plugin marketplace list      # sourceType must be loc
 omp --profile testy-replay plugin install testy@mlg-qa
 ```
 
+Verified on 2026-09-25 as far as it can be verified without duplicating credentials: the
+marketplace is added with the checkout as a local source, `plugin install` reports
+`testy from mlg-qa (0.2.37)`, and the plugins land in
+`~/.omp/profiles/testy-replay/agent/`. The one prerequisite this mode adds is a model
+configuration inside that profile: a session under an isolated profile cannot see the default
+profile's model settings and stops with "Set an API key environment variable" / "Or create
+`~/.omp/profiles/<name>/agent/models.yml`". Closing this branch means either copying the
+model settings into the profile or keeping the fallback as a documented unexercised path.
+
 In fallback mode the plugin cache is version-keyed: after any change under `testy-mcp/` or
 `skills/` bump the plugin version and run `plugin install --force testy@mlg-qa`, otherwise
 the run measures the previous build. The runner's preflight is the guard: a fresh session
@@ -47,7 +56,6 @@ The binding is a JSON file outside the repository, default
   "review_case_id": null,
   "label_name": null,
   "suite_name": null,
-  "consumer_dir": null,
   "model": null
 }
 ```
@@ -56,11 +64,10 @@ The binding is a JSON file outside the repository, default
 | --- | --- |
 | `project_id` | project the read cases ask about; the plugin's configured project |
 | `sandbox_project_id` | project the write cases may mutate; today the same project 13 |
-| `anchor_case_id` | the `[replay] anchor case` id, written by the run at provisioning |
-| `review_case_id` | optional existing case carrying `status:new` for the review-finish case |
+| `anchor_case_id` | the `[replay] anchor case` id, written by `--provision` |
+| `review_case_id` | the one-off `[replay] review case` id, written by `--provision` |
 | `label_name` | a label that exists in `project_id`, used by name-based lookups |
 | `suite_name` | a suite that exists in `project_id`, used by name-based lookups |
-| `consumer_dir` | absolute path of a consumer checkout with an autotest tree, for `cwd=consumer` cases |
 | `model` | optional `--model` value for the replayed session |
 
 A binding file that resolves inside the repository is refused with `credential_scope`. A
@@ -72,6 +79,15 @@ label "blogratings" was wrong; the id is the one that matters). It carries 241 c
 15 projects are visible, and the plans of project 13 include `UI - Regress [review]` with
 223 records, which is where the plan-test and result cases read from. `label_name` is
 `smoke`, `suite_name` is `Блоги`.
+
+`--provision` prepares two fixtures and writes both ids into the binding:
+
+- the **anchor** — suite `[replay] fixtures` and case `[replay] anchor case` with two steps.
+  It is reused by every write case and stays visible in the project;
+- the **review case** — `[replay] review case` in the same suite, carrying `status:new`. New
+  cases do not get that label on their own and no shipped owner tool applies it, so the
+  provisioning session sets it explicitly. Finishing its review is the point of the case, so
+  the case is one-off: the operator deletes it after the run, and no case deletes it.
 
 `fixture.reversible: false` marks the one write case whose end state is the point of the
 case: `write-review-finish` moves a case out of `status:new` and never puts it back, so the
@@ -102,8 +118,7 @@ write tail before either violation is recorded.
 | `expect` | string | what a correct answer must contain (human oracle) |
 | `budget` | integer ≥ 1 | ceiling of MCP invocations |
 | `empty_guard` | bool | an empty answer must be corroborated by a second, orthogonal request |
-| `cwd` | `temp` \| `consumer` | working directory of the fresh session |
-| `tools` | array of `testy_*` names | what the case exercises, for coverage accounting |
+| `tools` | array of `testy_*` names | what the case intends to exercise, for declared coverage |
 | `needs` | `null` \| `binding.<field>` \| array of them | binding values the case cannot run without |
 | `fixture` | object, `group=write` only | `{uses_anchor, creates, reversible, restore}` |
 
@@ -115,8 +130,18 @@ appear literally in the corpus.
 
 Corpus rules:
 
-- every tool of the catalog appears in at least one `tools` array; `summary.json.coverage`
-  proves it and reports the remainder;
+- every write case touches only what it created itself: foreign projects, plans, cases,
+  plan-test records, results, and comments are read but never changed or deleted. The write
+  tail repeats the rule to the replayed session, and the anchor fixture is the single
+  exception — it belongs to the replay and is restored after every write case;
+- every entity a write case creates carries the sandbox marker `[replay]` in its name, so the
+  before/after sandbox snapshots can see it. Parameters and comments have no list-by-project
+  read in the plugin, so their leftovers are visible only in the case report, not in the
+  snapshot;
+- every tool of the catalog appears in at least one `tools` array, but `tools` is a
+  declaration: the honest number is `coverage.observed`, taken from the tools actually
+  invoked. Both are reported, and a case that declares a tool without invoking it is a
+  measurement defect, not coverage;
 - the axes of the corpus are entity (case, plan, plan-test, result, status, suite, label,
   comment, parameter, attachment, project), operation (find, read one, aggregate, create,
   update, delete/archive/restore, copy, history, relations, offline snapshot), context
@@ -124,9 +149,12 @@ Corpus rules:
   included and excluded, empty result, page past the last one, large `page_size`, two
   traversals with different `page_size`, substring search), write safety (with and without
   `confirmation`, with and without `expected_version`, repeated write, stale version,
-  partial failure), and gaps (API capability without a plugin tool);
+  dry-run preview, partial failure), and gaps (API capability without a plugin tool);
 - `stage 1` holds at most 30 cases: the read cases of the covered entities, the three
-  cheapest `gap` cases, and the sandbox write cases; `stage 2` holds the rest.
+  cheapest `gap` cases, and the sandbox lifecycle write cases; `stage 2` holds the rest,
+  including the deep write surface (steps, step attachments, attributes, batch guards, plan
+  membership replace, comments on every model, results with step statuses, archive inside a
+  plan, plan copy under a parent).
 
 ## Budget and oracles
 
@@ -140,6 +168,59 @@ An empty result is a legitimate answer and is not a defect by itself. A case wit
 (for example a different filter or an aggregate) before the empty answer counts as
 correct; the runner records `empty_unverified` when such a case returned an empty payload
 from a single invocation, and the operator decides what the class of the finding is.
+
+## Outages
+
+An instrument that measures a live instance has to notice when the instance stops answering.
+A case whose errors carry `upstream_error` (the plugin's code for a failed upstream call,
+including a failed `login`) and whose failed calls are at least half of its invocations gets
+the violation `upstream_outage`. The majority test matters because `testy_config` and
+`testy_capabilities` answer from memory: a session can keep two successful calls while every
+live call fails, and a strict "nothing succeeded" rule would miss exactly the observed case —
+one subject session burned 19 invocations against a dead login. Two such cases in a row stop
+the run: the remaining cases are recorded as `skipped: upstream_outage`, the reason lands in
+`errors[]`, and the summary is `incomplete`. Without that rule an outage looks like a hundred
+plugin defects, and a write case that could not write anything is indistinguishable from one
+that failed to restore.
+
+A case that could not write anything reports `restore.applicable: false` instead of a failed
+restore: there is nothing to return, so no `restore_failed` and no write-phase stop. The rule
+is narrow on purpose — it applies only when no write succeeded.
+
+## Sandbox verification
+
+A write run is bracketed by two read-only snapshots taken by separate sessions: one before
+the first write case and one after the last. Each snapshot lists the suites, cases, plans,
+labels, statuses, and attachments whose names carry the sandbox marker `[replay]`, plus the
+full anchor payload. `total_cases` and `current_version` are compared as commentary only:
+the first moves with anyone else's work in the project, the second is append-only and a
+restore never rewinds it. Any other difference is `sandbox_drift` in `errors[]` and a
+non-zero exit code — the run no longer trusts the agent's own restore report alone.
+
+Each snapshot session is bounded by `--snapshot-timeout` (900 s by default), separately from
+the per-case `--timeout`: a snapshot reads the whole marker-scoped state of the project and is
+the slowest session of a run. A snapshot that fails makes the run `incomplete` with
+`sandbox_before_failed` or `sandbox_after_failed`, because an unverified sandbox is exactly
+what this check exists to prevent.
+
+`--snapshot` repeats the after-snapshot on its own and compares it with
+`<out>/sandbox_before.json`: it prints `clean`, `drift` with both sides, or `no_baseline`, and
+exits non-zero only for a drift. It is how a sandbox is checked after an interrupted run
+without re-running the corpus.
+
+## Coverage
+
+The summary carries three views of the same catalog:
+
+| View | Source | Use |
+| --- | --- | --- |
+| `declared` | the `tools` arrays of the whole corpus | does the corpus claim to cover the catalog |
+| `selected_declared` | the `tools` arrays of the cases selected for this run | what the current selection promises |
+| `observed` | the tools actually invoked by the ran cases | what was really exercised |
+
+`observed` is the honest number: a case can declare a tool and never call it, and a
+selection can leave most of the catalog outside the run. `declared.uncovered == []` is a
+corpus requirement; `observed.uncovered == []` is the acceptance criterion of a full run.
 
 ## Review contract
 
@@ -170,6 +251,25 @@ case in the summary with `verdict: "unparsed"`.
 | `doc_gap` | the behaviour exists but is undocumented, so the agent had to guess |
 | `other` | anything else, explained in `evidence` |
 
+## Violations
+
+| Violation | Meaning |
+| --- | --- |
+| `budget_exceeded` | the case used more MCP invocations than its `budget` |
+| `write_in_read_case` | a non-read-only tool ran in a case that is not `group=write` |
+| `transport_fallback` | the session went to shell, `curl`, the Python client, or the plugin's files |
+| `empty_unverified` | a case with `empty_guard` got an empty answer from a single invocation |
+| `upstream_outage` | most calls failed with `upstream_error`; two in a row stop the run |
+| `unknown_tool` | the session invoked a tool name that is not in the checkout catalog |
+| `restore_failed` | the fixture block reports that the sandbox was not returned; stops the write phase |
+| `restore_unreported` | no fixture block arrived, even after the strict retry |
+| `review_unparsed` | the review block was missing or broken twice |
+| `session_failed` | the session exited non-zero or timed out |
+
+`unknown_tool` matters twice over: it keeps a hallucinated name out of `coverage.observed`,
+and it is itself a finding — when an agent calls `testy_parameter_list`, the naming convention
+promised a tool that does not exist.
+
 ## Verdicts
 
 The operator assigns exactly one verdict per finding:
@@ -191,10 +291,13 @@ Everything the run produces lives outside the repository, under `--out` (default
 `~/.config/testy/replay/<UTC timestamp>/`):
 
 ```
+<out>/provision/                    anchor and review fixtures (`--provision`)
+<out>/provision.json, sandbox_before.json, sandbox_after.json  parsed service answers
+<out>/sandbox_before/, sandbox_after/  read-only sandbox snapshots around a write run
 <out>/<case-id>/sessions/**.jsonl   session journal of the case
 <out>/<case-id>/answer.md           verbatim final answer
-<out>/<case-id>/report.json         {case_id, status, mcp_calls, budget, violations, review, journal_path, answer_path, duration_s}
-<out>/summary.json                  {status, out, cases[], coverage, totals, errors[]}
+<out>/<case-id>/report.json         {case_id, status, group, expect, mcp_calls, mcp_schema_reads, budget, violations, restore, review, fixture, journal_path, answer_path, duration_s}
+<out>/summary.json                  {status, launch_mode, preflight, cases[], coverage, sandbox, totals, errors[]}
 ```
 
 The journal is the only source of metrics: `toolCall` content blocks in `assistant`
