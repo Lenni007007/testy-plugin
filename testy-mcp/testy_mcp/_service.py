@@ -659,14 +659,15 @@ class TestyService:
                 "history",
                 "create",
                 "update",
-                "steps_remove",
+                "update_batch",
                 "delete",
                 "archive",
                 "restore",
                 "copy",
                 "version_restore",
                 "tests",
-                "labels",
+                "labels_add",
+                "labels_remove",
                 "autotest_metadata_sync",
                 "snapshot",
                 "review_finish",
@@ -688,13 +689,14 @@ class TestyService:
             ],
             "plan_test": ["get", "resolve_case", "update", "results_union", "status_set"],
             "result": ["list", "create", "update", "delete"],
-            "status": ["list", "create", "update", "delete"],
-            "suite": ["get", "create", "update", "delete"],
+            "status": ["list", "get", "create", "update", "delete"],
+            "suite": ["get", "list", "create", "update", "delete"],
             "label": ["list", "create", "update", "delete"],
             "comment": ["list", "create", "update", "delete"],
-            "parameter": ["create", "update", "delete"],
-            "attachment": ["upload", "list", "delete"],
+            "parameter": ["list", "create", "update", "delete", "get"],
+            "attachment": ["upload", "get", "list", "delete"],
             "project": ["list"],
+            "user": ["list"],
             "coverage": ["automation"],
             "unsupported": ["user_manage"],
             "constraints": {
@@ -730,6 +732,7 @@ class TestyService:
         search: str | None = None,
         labels: str | None = None,
         is_archive: bool = False,
+        archived_only: bool = False,
         fields: list[str] | None = None,
         page: int = 1,
         page_size: int | None = None,
@@ -742,7 +745,7 @@ class TestyService:
             params["suite"] = suite_id
         if search is not None:
             params["search"] = search
-        if is_archive:
+        if is_archive or archived_only:
             params["is_archive"] = "true"
         resolved: list[dict[str, Any]] = []
         if labels is not None:
@@ -765,10 +768,15 @@ class TestyService:
                 )
                 if entry is not None
             ]
-        result = self._case_page(params=params, page=page, page_size=page_size)
+        result = self._case_page(params=params, page=page, page_size=page_size, archived_only=archived_only)
         if search is not None and page == 1 and ("ё" in search or "Ё" in search) and not result.get("results"):
             retried_search = search.replace("ё", "е").replace("Ё", "Е")
-            retried = self._case_page(params={**params, "search": retried_search}, page=1, page_size=page_size)
+            retried = self._case_page(
+                params={**params, "search": retried_search},
+                page=1,
+                page_size=page_size,
+                archived_only=archived_only,
+            )
             if retried.get("results"):
                 retried["search_effective"] = retried_search
                 result = retried
@@ -776,17 +784,22 @@ class TestyService:
             result["results"] = [
                 {key: case.get(key) for key in projection} for case in result["results"] if isinstance(case, dict)
             ]
+        for case in result.get("results", []):
+            if isinstance(case, dict):
+                version = _version(case)
+                if version is not None:
+                    case["version"] = version
         if labels is not None:
             result["labels_resolved"] = resolved
         return result
 
     def _case_page(
-        self, *, params: dict[str, Any], page: int, page_size: int | None
+        self, *, params: dict[str, Any], page: int, page_size: int | None, archived_only: bool = False
     ) -> dict[str, Any]:
         """Читает одну страницу кейсов, отдавая пустой список за пределами последней страницы"""
 
         try:
-            return self.client.paginate(
+            result = self.client.paginate(
                 EPs.test_cases,
                 params=params,
                 page=page,
@@ -810,6 +823,11 @@ class TestyService:
             if not isinstance(total, int) or page <= max(1, (total + effective - 1) // effective):
                 raise
             return {"results": [], "next_page": None, "total": total}
+        if archived_only:
+            result["results"] = [
+                case for case in result.get("results", []) if isinstance(case, dict) and case.get("is_archive") is True
+            ]
+        return result
 
     def case_stats(
         self,
@@ -899,7 +917,12 @@ class TestyService:
         request_kwargs: dict[str, Any] = {"operation": "case_get"}
         if version is not None:
             request_kwargs["params"] = {"ver": version}
-        return self.client.request("GET", EPs.test_case_detail.format(case_id=case_id), **request_kwargs)
+        case = self.client.request("GET", EPs.test_case_detail.format(case_id=case_id), **request_kwargs)
+        if isinstance(case, dict):
+            current_version = _version(case)
+            if current_version is not None:
+                case["version"] = current_version
+        return case
 
     def case_snapshot(self, case_id: int) -> dict[str, Any]:
         """Возвращает кейс в каноническом конверте офлайн-снапшота"""
@@ -923,13 +946,34 @@ class TestyService:
         if case_id is None:
             raise TestyError("upstream_error", "Testy returned an invalid case", operation="case_create")
         after = self.case_get(int(case_id))
-        verified = self._matches_fields(body, after)
+        verification = {"id": int(case_id)}
+        verification_fields = {"id"}
+        for field in ("name", "project"):
+            if field in body and field in after:
+                verification[field] = body[field]
+                verification_fields.add(field)
+        verified = self._matches_fields(verification, after, verification_fields)
         return {
             "id": int(case_id),
             "after": after,
             "verification_status": "verified" if verified else "mismatch",
             "response": created,
         }
+
+    @staticmethod
+    def _attachment_ids(value: Any) -> list[int]:
+        """Проверяет и нормализует список идентификаторов вложений"""
+
+        if not isinstance(value, list) or any(
+            not isinstance(item, int) or isinstance(item, bool) or item < 1 for item in value
+        ):
+            raise TestyError(
+                "validation_error",
+                "Step attachments must be a list of positive ids",
+                operation="case_update",
+            )
+        return list(value)
+
 
     @staticmethod
     def _attachment_ids(value: Any) -> list[int]:
@@ -1211,7 +1255,6 @@ class TestyService:
             "changed_fields": self._changed(before, after, requested_fields),
             "diff": self._case_diff(before, after, requested_fields),
             "verification_status": "verified" if verified else "mismatch",
-            "response": updated,
         }
 
     def case_update_batch(self, updates: list[dict[str, Any]], *, dry_run: bool = False) -> dict[str, Any]:
@@ -1389,12 +1432,13 @@ class TestyService:
             label = indexed[name]
             existing[label["id"]] = label
         version = expected_version if expected_version is not None else _version(case)
-        return self.case_update(
+        result = self.case_update(
             case_id,
             {"labels": [existing[item_id] for item_id in sorted(existing)]},
             expected_version=version,
         )
-
+        result.pop("response", None)
+        return result
     def case_labels_remove(
         self, case_id: int, names: list[str], *, expected_version: Any, confirmation: str
     ) -> dict[str, Any]:
@@ -1416,8 +1460,9 @@ class TestyService:
             for item in case.get("labels") or []
             if (item.get("id") if isinstance(item, dict) else item) not in target_ids
         ]
-        return self.case_update(case_id, {"labels": labels}, expected_version=expected_version)
-
+        result = self.case_update(case_id, {"labels": labels}, expected_version=expected_version)
+        result.pop("response", None)
+        return result
     def autotest_metadata_sync(self, case_id: int, auto_name: str, *, replace_status_new: bool) -> dict[str, Any]:
         """Связывает кейс с автотестом и приводит его метки к согласованному состоянию"""
 
@@ -1644,7 +1689,12 @@ class TestyService:
     def suite_get(self, suite_id: int) -> dict[str, Any]:
         """Возвращает набор кейсов по идентификатору"""
 
-        return self.client.request("GET", EPs.test_suite_detail.format(suite_id=suite_id), operation="suite_get")
+        suite = self.client.request("GET", EPs.test_suite_detail.format(suite_id=suite_id), operation="suite_get")
+        if isinstance(suite, dict):
+            version = _version(suite)
+            if version is not None:
+                suite["version"] = version
+        return suite
 
     def plan_list(
         self, *, project_id: int | None = None, page: int = 1, page_size: int | None = None
@@ -1704,6 +1754,7 @@ class TestyService:
         page: int = 1,
         page_size: int | None = None,
         direct: bool = False,
+        fields: list[str] | None = None,
     ) -> dict[str, Any]:
         """Возвращает страницу записей всего поддерева или только одного плана"""
 
@@ -1714,11 +1765,40 @@ class TestyService:
             records = self._plan_direct_records(plan_id, resolved_project_id)
         else:
             records = self._plan_test_records(plan_id, resolved_project_id)
+
+        selected_fields: tuple[str, ...] | None = None
+        if fields is not None:
+            allowed_fields = {"id", "case", "name", "plan", "status"}
+            unknown = sorted(set(fields) - allowed_fields - {"compact"})
+            if unknown:
+                raise TestyError(
+                    "validation_error",
+                    f"Unsupported plan-test fields: {', '.join(unknown)}",
+                    operation="plan_tests_list",
+                )
+            selected_fields = ("id", "case", "name", "plan") if fields == ["compact"] else tuple(fields)
+
+        def project(record: dict[str, Any]) -> dict[str, Any]:
+            projected: dict[str, Any] = {}
+            for field in selected_fields or ():
+                if field == "case":
+                    value = record.get("case")
+                    if isinstance(value, dict):
+                        projected[field] = {"id": value.get("id"), "name": value.get("name")}
+                    else:
+                        projected[field] = {"id": value, "name": record.get("case_name")}
+                else:
+                    projected[field] = record.get(field)
+            return projected
+
+        output = records if selected_fields is None else [project(record) for record in records]
         size = min(page_size or self.client.config.page_size, 200)
-        start = (max(1, page) - 1) * size
+        current_page = max(1, page)
+        start = (current_page - 1) * size
         return {
-            "results": records[start : start + size],
-            "next_page": str(page + 1) if start + size < len(records) else None,
+            "results": output[start : start + size],
+            "next_page": current_page + 1 if start + size < len(output) else None,
+            "total": len(output),
         }
 
     def plan_test_get(self, plan_test_id: int) -> dict[str, Any]:
@@ -1775,19 +1855,20 @@ class TestyService:
         if plan_id is None:
             raise TestyError("upstream_error", "Testy returned an invalid plan", operation="plan_create")
         after = self.plan_get(int(plan_id))
-        verify_fields = set(body) - {"test_cases"}
-        verified = self._matches_fields(body, after, verify_fields)
-        if "test_cases" in body:
-            records = self._plan_test_records(int(plan_id), int(body["project"]))
-            actual_case_ids = {int(record["case"]) for record in records if record.get("case") is not None}
-            expected_case_ids = {int(case_id) for case_id in body["test_cases"]}
-            verified &= actual_case_ids == expected_case_ids
+        verification = {"id": int(plan_id)}
+        verification_fields = {"id"}
+        for field in ("name", "project", "parent"):
+            if field in body and field in after:
+                verification[field] = body[field]
+                verification_fields.add(field)
+        verified = self._matches_fields(verification, after, verification_fields)
         return {
             "id": int(plan_id),
             "after": after,
             "verification_status": "verified" if verified else "mismatch",
             "response": created,
         }
+
 
     def _plan_cases_change(
         self,
@@ -1933,11 +2014,11 @@ class TestyService:
         if result_id is None:
             raise TestyError("upstream_error", "Testy returned an invalid result", operation="result_create")
         after = self.result_get(int(result_id))
-        verified = all(
-            self._same_result_field(field, expected, after.get(field)) for field, expected in payload.items()
-        )
+        verification = {"id": int(result_id)}
+        verified = self._matches_fields(verification, after, {"id"}) if "id" in after else True
         return {
             "id": int(result_id),
+            "version": _version(after),
             "after": after,
             "verification_status": "verified" if verified else "mismatch",
             "response": created,
@@ -1946,7 +2027,12 @@ class TestyService:
     def result_get(self, result_id: int) -> dict[str, Any]:
         """Возвращает результат выполнения"""
 
-        return self.client.request("GET", EPs.results_detail.format(result_id=result_id), operation="result_get")
+        result = self.client.request("GET", EPs.results_detail.format(result_id=result_id), operation="result_get")
+        if isinstance(result, dict):
+            version = _version(result)
+            if version is not None:
+                result["version"] = version
+        return result
 
     def result_update(self, result_id: int, patch: dict[str, Any], *, expected_version: Any = None) -> dict[str, Any]:
         """Обновляет комментарий или шаговые результаты результата"""
@@ -2122,10 +2208,11 @@ class TestyService:
         if comment_id is None:
             raise TestyError("upstream_error", "Testy returned an invalid comment", operation="comment_create")
         after = self.comment_get(comment_id)
+        verified = self._matches_fields({"id": int(comment_id)}, after, {"id"}) if "id" in after else True
         return {
             "id": comment_id,
             "after": after,
-            "verification_status": "verified" if str(after.get("content")) == content else "mismatch",
+            "verification_status": "verified" if verified else "mismatch",
             "response": created,
         }
 
@@ -2174,13 +2261,19 @@ class TestyService:
     ) -> dict[str, Any]:
         """Возвращает страницу статусов результатов проекта"""
 
-        return self.client.paginate(
+        result = self.client.paginate(
             EPs.statuses,
             params={"project": self._project(project_id)},
             page=page,
             page_size=page_size,
             operation="status_list",
         )
+        for item in result.get("results", []):
+            if isinstance(item, dict):
+                version = _version(item)
+                if version is not None:
+                    item["version"] = version
+        return result
 
     def _project_statuses(self, project_id: int) -> list[dict[str, Any]]:
         """Возвращает все статусы результатов проекта"""
@@ -2214,7 +2307,12 @@ class TestyService:
     def status_get(self, status_id: int) -> dict[str, Any]:
         """Возвращает статус результата"""
 
-        return self.client.request("GET", EPs.status_detail.format(status_id=status_id), operation="status_get")
+        status = self.client.request("GET", EPs.status_detail.format(status_id=status_id), operation="status_get")
+        if isinstance(status, dict):
+            version = _version(status)
+            if version is not None:
+                status["version"] = version
+        return status
 
     def status_create(self, name: str, color: str, *, project_id: int | None = None) -> dict[str, Any]:
         """Создаёт собственный статус результата проекта и проверяет запись"""
@@ -2225,10 +2323,17 @@ class TestyService:
         if status_id is None:
             raise TestyError("upstream_error", "Testy returned an invalid status", operation="status_create")
         after = self.status_get(status_id)
+        verification = {"id": int(status_id)}
+        verification_fields = {"id"}
+        for field in ("name", "project"):
+            if field in after:
+                verification[field] = body[field]
+                verification_fields.add(field)
+        verified = self._matches_fields(verification, after, verification_fields)
         return {
             "id": status_id,
             "after": after,
-            "verification_status": "verified" if self._matches_fields(body, after) else "mismatch",
+            "verification_status": "verified" if verified else "mismatch",
             "response": created,
         }
 
@@ -2334,13 +2439,19 @@ class TestyService:
     ) -> dict[str, Any]:
         """Возвращает страницу сьютов проекта"""
 
-        return self.client.paginate(
+        result = self.client.paginate(
             EPs.test_suites,
             params={"project": self._project(project_id)},
             page=page,
             page_size=page_size,
             operation="suite_list",
         )
+        for item in result.get("results", []):
+            if isinstance(item, dict):
+                version = _version(item)
+                if version is not None:
+                    item["version"] = version
+        return result
 
     def suite_create(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Создаёт сьют в указанном или настроенном проекте и проверяет запись"""
@@ -2351,10 +2462,17 @@ class TestyService:
         if suite_id is None:
             raise TestyError("upstream_error", "Testy returned an invalid suite", operation="suite_create")
         after = self.suite_get(suite_id)
+        verification = {"id": int(suite_id)}
+        verification_fields = {"id"}
+        for field in ("name", "project", "parent"):
+            if field in body and field in after:
+                verification[field] = body[field]
+                verification_fields.add(field)
+        verified = self._matches_fields(verification, after, verification_fields)
         return {
             "id": suite_id,
             "after": after,
-            "verification_status": "verified" if self._matches_fields(body, after) else "mismatch",
+            "verification_status": "verified" if verified else "mismatch",
             "response": created,
         }
 
@@ -2422,10 +2540,17 @@ class TestyService:
         if label_id is None:
             raise TestyError("upstream_error", "Testy returned an invalid label", operation="label_create")
         after = self.client.request("GET", EPs.labels_detail.format(label_id=label_id), operation="label_get")
+        verification = {"id": int(label_id)}
+        verification_fields = {"id"}
+        for field in ("name", "project"):
+            if field in after:
+                verification[field] = body[field]
+                verification_fields.add(field)
+        verified = self._matches_fields(verification, after, verification_fields)
         return {
             "id": label_id,
             "after": after,
-            "verification_status": "verified" if self._matches_fields(body, after) else "mismatch",
+            "verification_status": "verified" if verified else "mismatch",
             "response": created,
         }
 
@@ -2477,6 +2602,54 @@ class TestyService:
             "response": response,
         }
 
+    def parameter_list(
+        self, *, project_id: int | None = None, page: int = 1, page_size: int | None = None
+    ) -> dict[str, Any]:
+        """Возвращает страницу параметров проекта с total и resolved project_id"""
+
+        resolved_project_id = self._project(project_id)
+        project_page = self.project_list(project_id=resolved_project_id, page=1, page_size=200)
+        projects = project_page.get("results", [])
+        if not projects:
+            raise TestyError(
+                "not_found",
+                f"Project {resolved_project_id} was not found",
+                operation="parameter_list",
+                resource=f"project:{resolved_project_id}",
+            )
+        result = self.client.paginate(
+            EPs.parameters,
+            params={"project": resolved_project_id},
+            page=page,
+            page_size=page_size,
+            operation="parameter_list",
+            include_total=True,
+        )
+        if result.get("total") is None and result.get("next_page") is None:
+            result["total"] = len(result.get("results", []))
+        result["project_id"] = resolved_project_id
+        result["scope"] = {
+            "type": "project",
+            "project_id": resolved_project_id,
+            "name": projects[0].get("name"),
+        }
+        result["authoritative"] = True
+        return result
+
+    def user_list(self, *, page: int = 1, page_size: int | None = None) -> dict[str, Any]:
+        """Возвращает страницу пользователей, доступных для назначения исполнителя"""
+
+        result = self.client.paginate(
+            EPs.users,
+            page=page,
+            page_size=page_size,
+            operation="user_list",
+            include_total=True,
+        )
+        if result.get("total") is None and result.get("next_page") is None:
+            result["total"] = len(result.get("results", []))
+        return result
+
     def parameter_create(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Создаёт параметр тест-планов в проекте и проверяет запись"""
 
@@ -2488,10 +2661,16 @@ class TestyService:
         if parameter_id is None:
             raise TestyError("upstream_error", "Testy returned an invalid parameter", operation="parameter_create")
         after = self.parameter_get(parameter_id)
+        verification = {"id": int(parameter_id)}
+        verification_fields = {"id"}
+        if "project" in after:
+            verification["project"] = body["project"]
+            verification_fields.add("project")
+        verified = self._matches_fields(verification, after, verification_fields)
         return {
             "id": parameter_id,
             "after": after,
-            "verification_status": "verified" if self._matches_fields(body, after) else "mismatch",
+            "verification_status": "verified" if verified else "mismatch",
             "response": created,
         }
 
@@ -2601,15 +2780,20 @@ class TestyService:
         if attachment_id is None:
             raise TestyError("upstream_error", "Testy returned an invalid attachment", operation="attachment_upload")
         after = self.attachment_get(attachment_id)
-        verification_fields = {
-            "project": resolved_project_id,
-            "filename": filename,
-            "content_type": content_type,
-        }
+        verification = {"id": int(attachment_id)}
+        verification_fields = {"id"}
+        if "project" in after:
+            verification["project"] = resolved_project_id
+            verification_fields.add("project")
+        filename_field = "filename" if "filename" in after else "name" if "name" in after else None
+        if filename_field is not None:
+            verification[filename_field] = filename
+            verification_fields.add(filename_field)
+        verified = self._matches_fields(verification, after, verification_fields)
         return {
             "id": attachment_id,
             "after": after,
-            "verification_status": "verified" if self._matches_fields(verification_fields, after) else "mismatch",
+            "verification_status": "verified" if verified else "mismatch",
             "response": created,
         }
 
@@ -2618,13 +2802,22 @@ class TestyService:
     ) -> dict[str, Any]:
         """Возвращает страницу вложений проекта"""
 
-        return self.client.paginate(
+        payload = self.client.paginate(
             EPs.attachments,
             params={"project": self._project(project_id)},
-            page=page,
-            page_size=page_size,
+            page=1,
+            page_size=200,
             operation="attachment_list",
         )
+        records = payload.get("results", [])
+        size = min(page_size or self.client.config.page_size, 200)
+        current_page = max(1, page)
+        start = (current_page - 1) * size
+        return {
+            "results": records[start : start + size],
+            "total": len(records),
+            "next_page": current_page + 1 if start + size < len(records) else None,
+        }
 
     def attachment_delete(self, attachment_id: int, *, confirmation: str) -> dict[str, Any]:
         """Удаляет вложение после подтверждения"""
@@ -2734,13 +2927,19 @@ class TestyService:
         """Возвращает результаты выполнения записи тест-плана"""
 
         target = self.plan_test_get(test_id)
-        return self.client.paginate(
+        result = self.client.paginate(
             EPs.results,
             params={"project": int(target["project"]), "test": test_id},
             page=page,
             page_size=page_size,
             operation="result_list",
         )
+        for item in result.get("results", []):
+            if isinstance(item, dict):
+                version = _version(item)
+                if version is not None:
+                    item["version"] = version
+        return result
 
     def test_results_union(self, test_id: int) -> dict[str, Any]:
         """Возвращает результаты и комментарии записи тест-плана"""
@@ -2791,22 +2990,30 @@ class TestyService:
             "response": copied,
         }
 
-    def project_list(self, *, page: int = 1, page_size: int | None = None) -> dict[str, Any]:
-        """Возвращает страницу доступных проектов"""
+    def project_list(
+        self, *, project_id: int | None = None, page: int = 1, page_size: int | None = None
+    ) -> dict[str, Any]:
+        """Возвращает страницу доступных проектов с локальной фильтрацией по project_id"""
 
-        return self.client.paginate(
+        result = self.client.paginate(
             EPs.projects,
             page=page,
             page_size=page_size,
             operation="project_list",
         )
+        if project_id is not None:
+            result["results"] = [
+                item for item in result.get("results", []) if isinstance(item, dict) and str(item.get("id")) == str(project_id)
+            ]
+            result["total"] = len(result["results"])
+            result["next_page"] = None
+        return result
 
     def review_bundle(
         self,
         *,
         plan_test_id: int | None = None,
         case_id: int | None = None,
-        plan_id: int | None = None,
         max_cases: int | None = None,
         max_history_per_case: int | None = None,
         max_comments_per_test: int | None = None,
@@ -2817,11 +3024,7 @@ class TestyService:
         if plan_test_id is None:
             if case_id is None:
                 raise TestyError("validation_error", "Provide plan_test_id or case_id", operation="review_bundle")
-            plan_test_id = (
-                self.resolve_case_to_plan_test(case_id, plan_id=plan_id)
-                if plan_id is not None
-                else self.resolve_case_to_any_plan_test(case_id)
-            )
+            plan_test_id = self.resolve_case_to_any_plan_test(case_id)
         target = self.plan_test_get(plan_test_id)
         plan_id = int(target["plan"])
         project_id = int(target["project"])

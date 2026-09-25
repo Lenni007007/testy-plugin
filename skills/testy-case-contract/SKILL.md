@@ -28,6 +28,12 @@ Read the connection context with `testy_config` before the first call. If `confi
 
 There is no fallback transport and no fallback producer. When `testy_config` reports `configured: false`, or a tool call fails, is unavailable, or returns an error, report that exact failure immediately and stop: never substitute another transport, another client, a stale snapshot, or a hand-built payload for the read.
 
+### Контракт записи
+
+Порядок изменения существующего кейса: `create` → свежий `read` → `update` → `archive` / `restore` → `delete`. Перед каждой записью существующего кейса заново прочитай его, возьми актуальный `version` или `current_version` и передай его как `expected_version`; не используй токен из старого снапшота. Для операций с подтверждением поле `confirmation` равно идентификатору объекта.
+
+`attributes` в `testy_case_update` заменяется целиком, а не сливается с прежним словарём: сначала прочитай текущие атрибуты и передай полный новый словарь. Удаление шага через `step_patches` с `remove: true` требует `confirmation`, равного `case_id`, и актуального `expected_version`.
+
 ## Workflow
 
 1. Read `references/case_contract.md`.

@@ -100,8 +100,6 @@ def _validate_arguments(name: str, arguments: dict[str, Any], tools: list[types.
                 "Provide exactly one of plan_test_id or case_id",
                 operation=name,
             )
-        if "plan_id" in arguments and not has_case:
-            raise TestyError("validation_error", "plan_id requires case_id", operation=name)
     if next(Draft202012Validator(selected.input_schema).iter_errors(arguments), None) is not None:
         raise TestyError("validation_error", "Tool arguments do not match the declared schema", operation=name)
 
@@ -135,18 +133,21 @@ def tool_definitions() -> list[types.Tool]:
             "case-sensitive substring of the case name only, and on an empty first page it is retried once "
             "with ё replaced by е; `labels` takes comma-separated names or IDs from the project label "
             "dictionary and several labels are combined as a union, while an unknown name fails with "
-            "`not_found`; `is_archive` set to true also returns archived cases, which are excluded by "
-            "default. `page_size` is capped at 200 and the page is always ordered by case id, so paging "
-            "through `page` returns every matching case exactly once. `meta.next_page` is a full URL and "
-            "empty on the last page; a `page` beyond the last one returns an empty list with `meta.total` "
-            "instead of an error. "
-            "`meta.total` is the number of cases matching the filters, `meta.labels_resolved` names each "
-            "requested label, and `fields` projects every case onto the listed keys.",
+            "`not_found`; `is_archive` includes archived cases in the selection, while `archived_only` "
+            "returns only archived cases. `page_size` is capped at 200 and the page is always ordered by "
+            "case id, so paging through `page` returns every matching case exactly once. `meta.next_page` "
+            "is a full URL and empty on the last page; a `page` beyond the last one returns an empty list "
+            "with `meta.total` instead of an error. `meta.total` is the number of cases matching the filters, "
+            "`meta.labels_resolved` names each requested label, and `fields` projects every case onto the "
+            "listed keys.",
             _schema(
                 {
                     **list_schema["properties"],
                     "suite_id": ID,
-                    "search": {"type": "string"},
+                    "search": {
+                        "type": "string",
+                        "description": "Case-sensitive name substring; an empty first page retries once with ё replaced by е",
+                    },
                     "labels": {
                         "type": "string",
                         "description": "Project label names or IDs, comma-separated; unknown names fail with not_found",
@@ -154,7 +155,12 @@ def tool_definitions() -> list[types.Tool]:
                     "is_archive": {
                         "type": "boolean",
                         "default": False,
-                        "description": "true also returns archived cases, which are excluded by default",
+                        "description": "Include archived cases in the selection",
+                    },
+                    "archived_only": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Return only archived cases; the upstream selection includes archived cases first",
                     },
                     "fields": {
                         "type": "array",
@@ -168,10 +174,10 @@ def tool_definitions() -> list[types.Tool]:
         _tool(
             "testy_case_stats",
             "Count the cases of a project grouped by one dimension: `label` counts every label of the "
-            "project dictionary, including the labels no case carries, `suite` counts the suites that hold "
-            "cases, and `is_archive` splits the cases into `archived` and `active`. `suite_id` restricts the "
-            "count to one suite. `total` is the number of cases scanned, and a case carrying several labels "
-            "is counted once per label, so the label buckets need not add up to `total`. Buckets are ordered "
+            "project dictionary, including labels no case carries; `suite` counts suites that hold cases and "
+            "does not include archived cases; `is_archive` includes archived cases and splits them into "
+            "`archived` and `active`. `total` depends on `group_by`: it is the number of cases scanned, while "
+            "label buckets count one case once per label and need not add up to `total`. Buckets are ordered "
             "by count descending, then by name.",
             _schema(
                 {
@@ -217,15 +223,27 @@ def tool_definitions() -> list[types.Tool]:
         _tool("testy_plan_get", "Get one Testy plan.", _schema({"plan_id": ID}, ["plan_id"]), read_only=True),
         _tool(
             "testy_plan_tree",
-            "Get the plan hierarchy without downloading attachments.",
+            "Get the plan hierarchy. Nodes without cases are omitted, the root plan is not included, the full "
+            "depth is returned, and each `parent` is an object with `id` and `name`.",
             _schema({"plan_id": ID}, ["plan_id"]),
             read_only=True,
         ),
         _tool(
             "testy_plan_tests_list",
-            "List plan-test records of the whole plan subtree, or of one plan when direct is true.",
+            "List plan-test records of the whole plan subtree, or of one plan when direct is true. "
+            "`fields` projects each record; compact is id, case (id and name), name, and plan. "
+            "Large pages without a projection may be truncated by the caller.",
             _schema(
-                {"plan_id": ID, **list_schema["properties"], "direct": {"type": "boolean"}},
+                {
+                    "plan_id": ID,
+                    **list_schema["properties"],
+                    "direct": {"type": "boolean"},
+                    "fields": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["compact", "id", "case", "name", "plan", "status"]},
+                        "description": "Project records onto these keys; compact returns id, case (id and name), name, and plan",
+                    },
+                },
                 ["plan_id"],
             ),
             read_only=True,
@@ -242,15 +260,14 @@ def tool_definitions() -> list[types.Tool]:
             _schema({"case_id": ID, "plan_id": ID}, ["case_id", "plan_id"]),
             read_only=True,
         ),
-        _tool("testy_label_list", "List labels for a project.", list_schema, read_only=True),
+        _tool("testy_label_list", "List labels for the project from settings; filtering by label id is not supported.", list_schema, read_only=True),
         _tool(
             "testy_review_bundle",
-            "Collect review data for a plan test with bounded defaults.",
+            "Collect review data for one plan-test record or one testcase with bounded defaults.",
             _schema(
                 {
                     "plan_test_id": ID,
                     "case_id": ID,
-                    "plan_id": ID,
                     "max_cases": {
                         "oneOf": [{"type": "integer", "minimum": 1, "maximum": 200}, {"type": "null"}],
                         "default": 100,
@@ -271,20 +288,62 @@ def tool_definitions() -> list[types.Tool]:
         _tool(
             "testy_case_create",
             "Create a Testy case from a complete payload.",
-            _schema({"payload": {"type": "object"}}, ["payload"]),
+            _schema(
+                {
+                    "payload": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1},
+                            "project": ID,
+                            "suite": {"type": ["integer", "string", "object"]},
+                            "is_steps": {"type": "boolean"},
+                            "steps": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {"type": "string"},
+                                        "scenario": {"type": "string"},
+                                        "expected": {"type": "string"},
+                                    },
+                                    "additionalProperties": True,
+                                },
+                            },
+                            "setup": {"type": "string"},
+                            "description": {"type": "string"},
+                            "attributes": {"type": "object"},
+                            "labels": {"type": "array"},
+                        },
+                        "required": ["name", "suite"],
+                        "additionalProperties": True,
+                    }
+                },
+                ["payload"],
+            ),
         ),
         _tool(
             "testy_case_update",
             "Apply an allowed patch with read-modify-write preservation; expected_version is required. "
             "Use step_patches for one-step edits or to delete a step with remove: true — a removal requires "
             "confirmation equal to case_id and renumbers the remaining steps from 1; dry_run inspects the "
-            "compact diff without PUT; steps entries without id append new steps (existing ids must stay).",
+            "compact diff without PUT; steps entries without id append new steps (existing ids must stay). "
+            "The attributes object is replaced as a whole, not merged; unknown patch keys are rejected.",
             _schema(
                 {
                     "case_id": ID,
                     "patch": {
                         "type": "object",
                         "properties": {
+                            "name": {"type": ["string", "null"]},
+                            "description": {"type": ["string", "null"]},
+                            "setup": {"type": ["string", "null"]},
+                            "scenario": {"type": ["string", "null"]},
+                            "expected": {"type": ["string", "null"]},
+                            "teardown": {"type": ["string", "null"]},
+                            "estimate": {"type": ["number", "string", "null"]},
+                            "attributes": {"type": "object"},
+                            "labels": {"type": "array"},
+                            "steps": {"type": "array"},
                             "step_patches": {
                                 "type": "array",
                                 "minItems": 1,
@@ -318,6 +377,7 @@ def tool_definitions() -> list[types.Tool]:
                                 },
                             }
                         },
+                        "additionalProperties": False,
                     },
                     "expected_version": VERSION,
                     "dry_run": {"type": "boolean", "default": False},
@@ -382,7 +442,24 @@ def tool_definitions() -> list[types.Tool]:
         _tool(
             "testy_plan_create",
             "Create a Testy plan from a complete payload.",
-            _schema({"payload": {"type": "object"}}, ["payload"]),
+            _schema(
+                {
+                    "payload": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1},
+                            "project": ID,
+                            "started_at": {"type": "string", "description": "ISO-8601 datetime."},
+                            "due_date": {"type": "string", "description": "ISO-8601 datetime."},
+                            "parent": ID,
+                            "description": {"type": "string"},
+                            "parameters": {"type": "array"},
+                        },
+                        "required": ["name", "project", "started_at", "due_date"],
+                    }
+                },
+                ["payload"],
+            ),
         ),
         _tool(
             "testy_plan_delete",
@@ -525,7 +602,23 @@ def tool_definitions() -> list[types.Tool]:
             _schema(
                 {
                     "result_id": ID,
-                    "patch": {"type": "object"},
+                    "patch": {
+                        "type": "object",
+                        "properties": {
+                            "status": {"type": ["string", "integer"]},
+                            "comment": {"type": ["string", "null"], "maxLength": 10000},
+                            "steps_results": {
+                                "type": ["array", "null"],
+                                "items": {
+                                    "type": "object",
+                                    "properties": {"step": ID, "status": ID},
+                                    "required": ["step", "status"],
+                                    "additionalProperties": False,
+                                },
+                            },
+                        },
+                        "additionalProperties": False,
+                    },
                     "expected_version": VERSION,
                 },
                 ["result_id", "patch"],
@@ -559,7 +652,8 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_comment_list",
-            "List comments attached to an object.",
+            "List comments attached to an object. Deleted comments remain in the response as the placeholder "
+            "`Comment was deleted` with `deleted_at` set; they are not filtered out.",
             _schema(
                 {
                     "model": {"type": "string", "enum": ["testcase", "test", "testresult", "testplan"]},
@@ -628,7 +722,15 @@ def tool_definitions() -> list[types.Tool]:
             "testy_status_update",
             "Update the name or color of a custom result status.",
             _schema(
-                {"status_id": ID, "patch": {"type": "object"}, "expected_version": VERSION},
+                {
+                    "status_id": ID,
+                    "patch": {
+                        "type": "object",
+                        "properties": {"name": {"type": "string"}, "color": {"type": "string"}},
+                        "additionalProperties": False,
+                    },
+                    "expected_version": VERSION,
+                },
                 ["status_id", "patch"],
             ),
         ),
@@ -649,7 +751,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_test_update",
-            "Update the assignee of a plan-test record.",
+            "Update the assignee of a plan-test record. `assignee` is a user id from `testy_user_list`; null clears it.",
             _schema(
                 {"test_id": ID, "assignee": {"type": ["integer", "null"]}},
                 ["test_id", "assignee"],
@@ -664,7 +766,21 @@ def tool_definitions() -> list[types.Tool]:
         _tool(
             "testy_suite_create",
             "Create a suite from a complete payload.",
-            _schema({"payload": {"type": "object"}}, ["payload"]),
+            _schema(
+                {
+                    "payload": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1},
+                            "project": ID,
+                            "parent": ID,
+                            "description": {"type": "string"},
+                        },
+                        "required": ["name", "project"],
+                    }
+                },
+                ["payload"],
+            ),
         ),
         _tool(
             "testy_suite_update",
@@ -695,7 +811,15 @@ def tool_definitions() -> list[types.Tool]:
             "testy_label_update",
             "Update the name or color of a label.",
             _schema(
-                {"label_id": ID, "patch": {"type": "object"}, "expected_version": VERSION},
+                {
+                    "label_id": ID,
+                    "patch": {
+                        "type": "object",
+                        "properties": {"name": {"type": "string"}, "color": {"type": "string"}},
+                        "additionalProperties": False,
+                    },
+                    "expected_version": VERSION,
+                },
                 ["label_id", "patch"],
             ),
         ),
@@ -709,6 +833,15 @@ def tool_definitions() -> list[types.Tool]:
             destructive=True,
         ),
         _tool(
+            "testy_parameter_list",
+            "List the project-level parameter dictionary (not the parameters field of a specific plan; use "
+            "testy_plan_get for that). project_id defaults to the configured project. The response includes "
+            "resolved project_id, scope, authoritative=true, and total; results=[] with next_page=null and total=0 "
+            "is authoritative for an empty project.",
+            _schema({"project_id": ID, "page": PAGE, "page_size": PAGE_SIZE}),
+            read_only=True,
+        ),
+        _tool(
             "testy_parameter_get",
             "Get one plan parameter.",
             _schema({"parameter_id": ID}, ["parameter_id"]),
@@ -717,13 +850,37 @@ def tool_definitions() -> list[types.Tool]:
         _tool(
             "testy_parameter_create",
             "Create a plan parameter from a complete payload.",
-            _schema({"payload": {"type": "object"}}, ["payload"]),
+            _schema(
+                {
+                    "payload": {
+                        "type": "object",
+                        "properties": {
+                            "data": {"type": ["object", "string"]},
+                            "group_name": {"type": "string", "minLength": 1},
+                            "project": ID,
+                        },
+                        "required": ["data", "group_name"],
+                    }
+                },
+                ["payload"],
+            ),
         ),
         _tool(
             "testy_parameter_update",
             "Update the data or group name of a parameter.",
             _schema(
-                {"parameter_id": ID, "patch": {"type": "object"}, "expected_version": VERSION},
+                {
+                    "parameter_id": ID,
+                    "patch": {
+                        "type": "object",
+                        "properties": {
+                            "data": {"type": ["object", "string"]},
+                            "group_name": {"type": "string"},
+                        },
+                        "additionalProperties": False,
+                    },
+                    "expected_version": VERSION,
+                },
                 ["parameter_id", "patch"],
             ),
         ),
@@ -751,13 +908,16 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_attachment_get",
-            "Get one attachment.",
+            "Get one attachment. MIME is exposed as `file_extension`; `content_type` may be null, `name` and "
+            "`filename` duplicate each other, and file contents are never downloaded.",
             _schema({"attachment_id": ID}, ["attachment_id"]),
             read_only=True,
         ),
         _tool(
             "testy_attachment_list",
-            "List attachments for a project.",
+            "List attachments for a project; MIME is exposed as `file_extension`, `content_type` may be null, "
+            "`name` and `filename` duplicate each other, file contents are never downloaded, and page/page_size "
+            "are applied by the plugin with meta.total returned.",
             list_schema,
             read_only=True,
         ),
@@ -792,7 +952,8 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_tests",
-            "List plan-test records that contain a case.",
+            "List plan-test records that contain a case. The search scope is the project from settings; filtering "
+            "by label id is not supported by `testy_label_list`.",
             _schema({"case_id": ID, "page": PAGE, "page_size": PAGE_SIZE}, ["case_id"]),
             read_only=True,
         ),
@@ -810,13 +971,15 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_progress",
-            "Get plan execution progress.",
+            "Get plan progress as rows for child plans. It counts unique cases, while `testy_plan_statistics` "
+            "aggregates the whole plan subtree and sums plan-test records by state; their totals can differ.",
             _schema({"plan_id": ID}, ["plan_id"]),
             read_only=True,
         ),
         _tool(
             "testy_plan_statistics",
-            "Get plan statistics.",
+            "Aggregate the whole plan subtree and sum plan-test records by state. `testy_plan_progress` returns "
+            "child-plan rows and counts unique cases, so its totals can differ from this record count.",
             _schema({"plan_id": ID}, ["plan_id"]),
             read_only=True,
         ),
@@ -833,8 +996,16 @@ def tool_definitions() -> list[types.Tool]:
             ),
         ),
         _tool(
+            "testy_user_list",
+            "List users available for assigning a plan-test record; page and page_size are the only filters.",
+            _schema({"page": PAGE, "page_size": PAGE_SIZE}),
+            read_only=True,
+        ),
+        _tool(
             "testy_project_list",
-            "List available projects.",
+            "List available projects. `cases_count` counts non-archived cases only; `is_visible` means listed "
+            "to the current user, `is_private` means not public, and `is_manageable` means the current user may "
+            "manage the project. When `project_id` is supplied, filtering is local in the plugin and returns one record.",
             list_schema,
             read_only=True,
         ),
@@ -1064,6 +1235,7 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
                     expected_version=arguments.get("expected_version"),
                 ),
                 "testy_label_delete": lambda: service.label_delete(**arguments),
+                "testy_parameter_list": lambda: service.parameter_list(**arguments),
                 "testy_parameter_get": lambda: service.parameter_get(arguments["parameter_id"]),
                 "testy_parameter_create": lambda: service.parameter_create(arguments["payload"]),
                 "testy_parameter_update": lambda: service.parameter_update(
@@ -1103,6 +1275,7 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
                     dst_plan_id=arguments.get("dst_plan_id"),
                     keep_assignee=arguments.get("keep_assignee", False),
                 ),
+                "testy_user_list": lambda: service.user_list(**arguments),
                 "testy_project_list": lambda: service.project_list(**arguments),
             }
             if name not in dispatch:

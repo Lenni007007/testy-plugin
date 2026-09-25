@@ -282,6 +282,27 @@ CANON_TOOLS = [
         annotations=", destructive=True, idempotent=True",
     ),
     ToolSpec(
+        name="testy_case_get",
+        description="Get one Testy case.",
+        method="case_get",
+        properties={"case_id": {"type": "integer", "minimum": 1}},
+        required=["case_id"],
+        annotations=", read_only=True",
+    ),
+    ToolSpec(
+        name="testy_case_version_restore",
+        description="Restore a case version.",
+        method="case_restore_version",
+        properties={
+            "case_id": {"type": "integer", "minimum": 1},
+            "version": {"type": "integer", "minimum": 1},
+            "expected_version": {"oneOf": [{"type": "string"}, {"type": "integer"}]},
+            "confirmation": {"type": "string"},
+        },
+        required=["case_id", "version", "expected_version", "confirmation"],
+        annotations=", destructive=True",
+    ),
+    ToolSpec(
         name="testy_case_update",
         description="Apply an allowed patch with read-modify-write preservation.",
         method="case_update",

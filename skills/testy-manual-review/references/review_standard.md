@@ -75,14 +75,14 @@ Project-specific conventions, vocabulary, and known baseline findings live in th
 
 ### Scope comparison and duplicate analysis
 
-28. State the comparison scope before assessing a case for duplication. Default to every current case in the same Testy plan; use a suite or an explicitly supplied case set only when the user defines that scope. In addition to the plan scope, always compare the target with analogous cases outside the plan: cases with the same behavior pattern applied to another entity, page, or another analog axis the bundled calibration names. Find them by case-name search across the project (`testy_case_list` with the reviewed plan's `project_id` from `testy_review_bundle` and `search="<key phrase>"`), plus the automation-codebase search the bundled calibration defines.
-29. Compare the target with every other case in scope using preconditions and data, user actions, and expected results. Do not infer duplication from matching titles, one shared control, or similar wording.
+28. State the comparison scope before assessing a case for duplication. The `testy_review_bundle` supplies one selected record; compare other cases only when the user defines a plan, suite, or explicit case set. Always compare the target with analogous cases outside the declared scope: cases with the same behavior pattern applied to another entity, page, or another analog axis the bundled calibration names. Find them by case-name search across the project (`testy_case_list` with the reviewed record's `project_id` from `testy_review_bundle` and `search="<key phrase>"`), plus the automation-codebase search the bundled calibration defines.
+29. Compare the target with every other case in the declared scope using preconditions and data, user actions, and expected results. Do not infer duplication from matching titles, one shared control, or similar wording.
 30. Report duplicate coverage only when another case proves the same behavior under materially equivalent conditions and expects the same outcome. Different entities, pages, project-specific variants, data partitions, state transitions, or post-selection operations are distinct coverage even when they share a UI path.
 31. Classify repeated navigation, search, or item-selection setup followed by a different action or outcome as shared preparation, not a duplicate. Report it as `P2` only when the repetition creates a concrete maintenance risk and a reusable precondition or step is available in Testy.
     - When one case copies whole step blocks from another case verbatim — the same step texts and the same attachments — report `P2` with a proposal to shorten the copy to the unique part.
     - If the copy was not adapted to the target entity or page — for example an expected result mentions an entity of another series — report `P1`, not `P2`: the case text misleads the executor.
 32. For every reviewed case, report `Duplicate assessment: scope | compared case IDs | conclusion | evidence`. If the current Testy bundle cannot be loaded and a prior snapshot is used, state its generation time and do not present the conclusion as a current-state verdict.
-33. Compare the target with analogous cases outside the plan for coverage uniformity, not for duplication. Analogous cases (same behavior pattern, different entity, page, or another analog axis the bundled calibration names) are distinct coverage. Compare step structure, wording, and expected results; report series-wide inconsistencies as `P2` findings with a proposal to fix the whole series uniformly, and render the result in the dedicated «Сравнение с аналогами» section.
+33. Compare the target with analogous cases outside the declared scope for coverage uniformity, not for duplication. Analogous cases (same behavior pattern, different entity, page, or another analog axis the bundled calibration names) are distinct coverage. Compare step structure, wording, and expected results; report series-wide inconsistencies as `P2` findings with a proposal to fix the whole series uniformly, and render the result in the dedicated «Сравнение с аналогами» section.
     A series is consistent only when all of the following hold; every deviation is series drift and must be reported:
     - the same title template: identical wording pattern, punctuation, and entity slot;
     - the same step structure: the same number of steps, the same step names, the same order;
@@ -143,7 +143,7 @@ The review is written in plain Russian, avoids anglicisms, and follows this layo
 
 **Сводка сравнения**
 
-**Область:** <план/набор кейсов>
+**Область:** <одна запись/явно выбранный набор кейсов>
 **Сравнены:** TC-<id>, ...
 **Вывод:** <дубль / частичное пересечение / дублей нет>
 **Основание:** <краткие различия или совпадения условий, действий и результата>

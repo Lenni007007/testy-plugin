@@ -1,6 +1,6 @@
 ---
 name: testy-manual-review
-description: Shipped by the testy plugin and needs its MCP server. Read and review manual Testy cases collected in a Testy test plan. Use when a user asks to inspect a Testy plan, assess manual-case quality, test-design coverage, or duplicate coverage within a plan, or compare a case with analogous cases for other entities, pages, or project-specific variants, or retrieve every case's fields, steps, history, plan-level comments, and attachment metadata before making recommendations.
+description: Shipped by the testy plugin and needs its MCP server. Read and review one manual Testy plan-test record or testcase. Use when a user asks to inspect one review record, assess test-design quality, or compare a case with analogous cases for other entities, pages, or project-specific variants. The bundle does not provide a plan-wide or project-wide comment list.
 compatibility: Requires the testy plugin: its MCP server provides the testy_* tools this skill calls.
 ---
 
@@ -15,7 +15,7 @@ Accept either:
 - a Testy **plan-test record ID** — the value shown for a testcase inside a test plan (for example `20271`);
 - a **testcase ID** (for example `3685`).
 
-Resolve the input through the MCP tool `testy_review_bundle`: pass `plan_test_id` for a plan-test record, or `case_id` for a testcase (add `plan_id` when the containing plan is known and must constrain resolution). The tool returns the plan, every plan-test record in it, case bodies, history, plan-test comments, and attachment metadata. Request unbounded limits (`null` for `max_cases`, `max_history_per_case`, `max_comments_per_test`) only when a complete review is needed.
+Resolve the input through the MCP tool `testy_review_bundle`: pass `plan_test_id` for one plan-test record, or `case_id` for one testcase. The bundle returns the selected plan-test, its case body, history, record comments, and attachment metadata. It does not load a plan-wide membership or comment list; use `testy_plan_tests_list` or `testy_case_list` only when the user explicitly asks for a comparison set. Request unbounded limits (`null` for `max_history_per_case`, `max_comments_per_test`) only when the complete selected record context is needed.
 
 When the input is a testcase ID and it appears in several plans, state which resolved plan was used.
 
@@ -34,7 +34,7 @@ Read the project instructions available in the working directory (`AGENTS.md` an
 
 Read `testy_config` before any Testy call. If `configured` is `false`, tell the user to fill `TESTY_URL` and `TESTY_PROJECT_ID` in the returned `settings_template` and do not run a review with incomplete configuration.
 
-Use `testy_review_bundle` for the whole read-only workflow: the server owns plan-test resolution, plan hierarchy, membership, case bodies, history, and plan-test comments. Use the narrower read tools only when the user asks for one resource rather than a review:
+Use `testy_review_bundle` for the one-record read-only workflow: the server owns target resolution, case body, history, record comments, and attachment metadata. The bundle is not a plan-wide loader. Use the narrower read tools when the user asks for a comparison set or one resource rather than the selected record:
 
 - `testy_plan_test_get` — one plan-test record;
 - `testy_plan_tree` — the displayed plan hierarchy;
@@ -46,17 +46,17 @@ Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, ne
 
 ## Workflow
 
-1. Read the connection context with `testy_config`, resolve the supplied ID, and load the complete containing plan before reviewing its case.
+1. Read the connection context with `testy_config`, resolve the supplied ID, and load the selected plan-test record or testcase context; do not load the complete plan unless the user separately requests a comparison set.
 2. Read the review standard and the bundled calibration; the standard defines findings, severities, and the output layout, the calibration defines what counts as a deviation in this project.
 3. Treat the current case body as the specification and history or plan-test comments as context; report a conflict between them as a question to the owner.
-4. Compare the target with every other current case in the declared scope (default: the whole plan) and with analogous cases outside the plan found by project-wide case search.
+4. Compare the target with other cases only when the user declares a comparison scope; the bundle itself supplies one record, not every case in the plan. Find analogous cases outside that scope with project-wide case search.
 5. Assess title and scope, preconditions and data, steps and expected results, repeatability and cleanup, metadata, and the applicable test-design techniques.
 6. Render the review in the mandatory layout, then deliver findings as an interactive fix list and collect the user's selection before any write.
 7. Apply only the selected fixes: present the exact before/after text, update case bodies through `testy_case_update` with the current `expected_version`, keep step ids and attachments, and verify each changed case with a GET.
 8. Delegate every metadata-binding fix — `auto_name` and the status labels — to the `testy-autotest-metadata` skill after the user's explicit authorization; never repair a binding with `testy_case_update` or the low-level label tools. Closing the review itself — replacing `status:new` with `status:rev` and setting the plan-test status — belongs to the `testy-review-finish` skill.
 9. When the bundle cannot be loaded, report the exact failure and stop: a locally saved case or snapshot is not a substitute for the live bundle, and no review may be built from one.
 
-When reporting a manual testcase link, build it from the resolved IDs and the configured instance: `<base_url>/projects/<project_id>/plans/<plan_id>?test=<plan_test_id>`, where `base_url` comes from `testy_config` and `project_id` from the loaded `testy_review_bundle` response — never from a fixed project number. When `base_url` is `null`, print the path alone (`/projects/<project_id>/plans/<plan_id>?test=<plan_test_id>`). Never present `/cases/<case_id>/` as the user-facing link; `/api/v2/cases/<case_id>/` is API-only.
+When reporting a manual testcase link, build it from the resolved IDs and the configured instance: `<base_url>/projects/<project_id>/plans/<plan_id>?test=<plan_test_id>`, where `base_url` comes from `testy_config` and `project_id`/`plan_id` come from the selected record bundle — never from a fixed project number. When `base_url` is `null`, print the path alone (`/projects/<project_id>/plans/<plan_id>?test=<plan_test_id>`). Never present `/cases/<case_id>/` as the user-facing link; `/api/v2/cases/<case_id>/` is API-only.
 
 ## Related Sources
 

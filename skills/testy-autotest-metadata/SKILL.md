@@ -28,6 +28,10 @@ There is no fallback transport. When the tool is unavailable, returns `configura
 
 Call only `testy_autotest_metadata_sync` with the three inputs. The server owns everything else: the immediate fresh read, the concurrency token, label-name resolution over the whole project label list, complete label preservation, the single write, and the final comparison.
 
+### Откат привязки
+
+Если привязку нужно отменить, до записи сохрани версию, которую вернул свежий `testy_case_get`, а затем вызови `testy_case_version_restore` с этой версией, актуальным `expected_version` и `confirmation`, равным `case_id`. Восстановление создаёт новую версию с прежним содержимым; старый номер версии не возвращается и не переиспользуется.
+
 ## Workflow
 
 1. Resolve the three inputs; ask for the missing ones when the request is incomplete.

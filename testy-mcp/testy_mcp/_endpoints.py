@@ -41,3 +41,4 @@ class TestyApiEndpoints:
     test_case_version_restore = "/api/v2/cases/{case_id}/version/restore/"
     parameters = "/api/v2/parameters/"
     parameter_detail = "/api/v2/parameters/{parameter_id}/"
+    users = "/api/v2/users/"

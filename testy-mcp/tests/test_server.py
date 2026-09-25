@@ -42,6 +42,16 @@ class FakeService:
 
     def case_create(self, payload):
         return {"id": 1, **payload}
+    def parameter_list(self, **arguments):
+        return {
+            "results": [{"id": 21, "group_name": "g"}],
+            "next_page": arguments.get("page", 1) + 1,
+            "total": 1,
+            "project_id": arguments.get("project_id", 13),
+        }
+
+    def user_list(self, **arguments):
+        return {"results": [{"id": 31, "username": "user"}], "next_page": arguments.get("page", 1) + 1, "total": 1}
 
     def case_update(self, case_id, patch, *, expected_version, dry_run=False, confirmation=None):
         return {"id": case_id, "verification_status": "dry_run" if dry_run else "verified"}
@@ -94,18 +104,46 @@ class RecordingClient:
         pass
 
 
-def test_plan_create_uses_trailing_slash_endpoint_and_verifies_record():
+def test_plan_create_ignores_noncanonical_read_fields_after_creation():
     client = RecordingClient()
     service = service_module.TestyService(client)
 
-    result = service.plan_create({"name": "smoke"})
+    result = service.plan_create({"name": "smoke", "description": "write-only field"})
 
     assert result["id"] == 411
     assert result["verification_status"] == "verified"
     assert client.calls == [
-        ("POST", "/api/v2/testplans/", {"name": "smoke", "project": 13}, "plan_create", None),
+        (
+            "POST",
+            "/api/v2/testplans/",
+            {"name": "smoke", "description": "write-only field", "project": 13},
+            "plan_create",
+            None,
+        ),
         ("GET", "/api/v2/testplans/411/", None, "plan_get", None),
     ]
+
+def test_created_record_with_id_is_not_returned_as_retryable_mismatch():
+    server = server_module.build_server(lambda: service_module.TestyService(RecordingClient()))
+
+    result = invoke(
+        server,
+        "testy_plan_create",
+        {
+            "payload": {
+                "name": "smoke",
+                "project": 13,
+                "started_at": "2026-01-01T00:00:00Z",
+                "due_date": "2026-01-02T00:00:00Z",
+                "description": "write-only field",
+            }
+        },
+    )
+
+    assert result.is_error is False
+    body = result.structured_content
+    assert body["data"]["verification_status"] == "verified"
+    assert "retryable" not in body
 
 
 class ArchiveRecordingClient:
@@ -198,6 +236,22 @@ def test_case_snapshot_wraps_case_get_in_the_canonical_envelope():
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", envelope["fetched_at"])
     assert envelope["case"] == service.case_get(5189)
     assert [call[2] for call in client.calls] == ["case_get", "case_get"]
+def test_capabilities_list_every_exposed_operation():
+    capabilities = service_module.TestyService(
+        type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+    ).capabilities()
+
+    assert "update_batch" in capabilities["case"]
+    assert capabilities["case"][capabilities["case"].index("labels_add") : capabilities["case"].index("labels_remove") + 1] == [
+        "labels_add",
+        "labels_remove",
+    ]
+    assert "get" in capabilities["status"]
+    assert "list" in capabilities["suite"]
+    assert "get" in capabilities["parameter"]
+    assert "get" in capabilities["attachment"]
+    assert capabilities["user"] == ["list"]
+
 
 
 def invoke(server, name, arguments):
@@ -392,15 +446,16 @@ def test_startup_timeout_abandons_thread_and_allows_retry():
     assert client._closed is True
 
 
-def test_review_bundle_rejects_ambiguous_target_and_plan_without_case():
+def test_review_bundle_rejects_ambiguous_target_and_plan_id():
     server = server_module.build_server(FakeService)
     ambiguous = invoke(server, "testy_review_bundle", {"plan_test_id": 7, "case_id": 8})
-    invalid_constraint = invoke(server, "testy_review_bundle", {"plan_test_id": 7, "plan_id": 9})
+    invalid_plan = invoke(server, "testy_review_bundle", {"plan_test_id": 7, "plan_id": 9})
 
     assert ambiguous.is_error is True
     assert "Provide exactly one of plan_test_id or case_id" in ambiguous.structured_content["message"]
-    assert invalid_constraint.is_error is True
-    assert "plan_id requires case_id" in invalid_constraint.structured_content["message"]
+    assert invalid_plan.is_error is True
+    assert invalid_plan.structured_content["code"] == "validation_error"
+    assert "Tool arguments do not match the declared schema" in invalid_plan.structured_content["message"]
 
 
 def test_review_bundle_stops_membership_loading_at_bound():
@@ -734,7 +789,18 @@ def test_plan_tests_list_direct_returns_only_own_records():
         def paginate(self, _path, *, page, **kwargs):
             parent = kwargs["params"]["parent"]
             if parent == 5:
-                return {"results": [{"id": 51, "plan": 5, "case": 51}], "next_page": None}
+                return {
+                    "results": [
+                        {
+                            "id": 51,
+                            "plan": {"id": 5, "name": "Plan"},
+                            "case": {"id": 51, "name": "Case"},
+                            "name": "Record",
+                            "status": "Passed",
+                        }
+                    ],
+                    "next_page": None,
+                }
             return {"results": [{"id": 71, "plan": 7, "case": 71}], "next_page": None}
 
     service = service_module.TestyService(DirectClient())
@@ -742,6 +808,41 @@ def test_plan_tests_list_direct_returns_only_own_records():
     page = service.plan_tests_list(5, direct=True, page_size=10)
     assert [record["id"] for record in page["results"]] == [51]
     assert page["next_page"] is None
+    assert page["total"] == 1
+    compact = service.plan_tests_list(5, direct=True, page_size=10, fields=["id", "case", "name", "plan"])
+    assert compact["total"] == 1
+    assert compact["results"] == [
+        {
+            "id": 51,
+            "case": {"id": 51, "name": "Case"},
+            "name": "Record",
+            "plan": {"id": 5, "name": "Plan"},
+        }
+    ]
+
+def test_attachment_list_slices_full_upstream_response_and_reports_total():
+    class AttachmentClient:
+        config = type("Config", (), {"project_id": 13, "page_size": 100})()
+
+        def __init__(self):
+            self.calls = []
+
+        def paginate(self, path, *, params, page, page_size, operation):
+            self.calls.append((path, params, page, page_size, operation))
+            return {"results": [{"id": index} for index in range(1, 6)], "next_page": "ignored"}
+
+    client = AttachmentClient()
+    service = service_module.TestyService(client)
+
+    first = service.attachment_list(project_id=13, page=1, page_size=2)
+    last = service.attachment_list(project_id=13, page=3, page_size=2)
+
+    assert [item["id"] for item in first["results"]] == [1, 2]
+    assert first["total"] == 5
+    assert first["next_page"] == 2
+    assert [item["id"] for item in last["results"]] == [5]
+    assert last["next_page"] is None
+    assert all(call[2:4] == (1, 200) for call in client.calls)
 
 
 def test_successful_empty_body_is_allowed_for_known_bodyless_mutations():
@@ -1105,6 +1206,24 @@ def test_public_client_maps_status_suite_label_and_parameter_operations(monkeypa
         ("testy_parameter_create", {"payload": {"data": '{"a":1}', "group_name": "g"}}),
         ("testy_parameter_delete", {"parameter_id": 1, "confirmation": "1"}),
     ]
+def test_public_client_maps_parameter_and_user_lists(monkeypatch):
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"results": [], "next_page": None}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.parameter_list(project_id=13, page=2, page_size=5)
+    client.user_list(page=3, page_size=7)
+
+    assert captured == [
+        ("testy_parameter_list", {"project_id": 13, "page": 2, "page_size": 5}),
+        ("testy_user_list", {"page": 3, "page_size": 7}),
+    ]
+
 
 
 def test_public_client_maps_tester_flow_operations(monkeypatch):
@@ -1168,7 +1287,7 @@ def test_writes_and_reads_return_structured_data():
     assert batch_preview.is_error is False
     assert batch_preview.structured_content["data"]["verification_status"] == "dry_run"
 
-    write = invoke(server, "testy_case_create", {"payload": {"name": "new"}})
+    write = invoke(server, "testy_case_create", {"payload": {"name": "new", "suite": 1}})
     assert write.is_error is False
     assert write.structured_content["data"]["id"] == 1
 
@@ -1183,6 +1302,26 @@ def test_writes_and_reads_return_structured_data():
     assert read.is_error is False
     assert read.structured_content["ok"] is True
     assert read.structured_content["data"]["id"] == 7
+
+def test_parameter_and_user_list_tools_return_page_data():
+    server = server_module.build_server(FakeService)
+
+    parameters = invoke(server, "testy_parameter_list", {"project_id": 13, "page": 2, "page_size": 10})
+    users = invoke(server, "testy_user_list", {"page": 2, "page_size": 10})
+
+    assert parameters.is_error is False
+    assert parameters.structured_content["data"] == {
+        "results": [{"id": 21, "group_name": "g"}],
+        "next_page": 3,
+        "total": 1,
+        "project_id": 13,
+    }
+    assert users.is_error is False
+    assert users.structured_content["data"] == {
+        "results": [{"id": 31, "username": "user"}],
+        "next_page": 3,
+        "total": 1,
+    }
 
 
 def test_unknown_arguments_return_validation_error():
@@ -1977,6 +2116,8 @@ def test_case_update_step_partial_patch_preserves_other_fields():
     result = service.case_update(5, {"steps": [{"id": 1, "name": "renamed one"}, {"id": 2}]}, expected_version=3)
 
     assert result["verification_status"] == "verified"
+    assert result["changed_fields"] == ["steps"]
+    assert "response" not in result
     assert client.put_body["steps"] == [
         {"id": 1, "name": "renamed one", "scenario": "s1", "expected": "e1", "sort_order": 1, "attachments": []},
         {"id": 2, "name": "two", "scenario": "s2", "expected": "e2", "sort_order": 2, "attachments": []},
@@ -2880,6 +3021,24 @@ def test_case_list_rejects_unknown_label_name():
         service.case_list(project_id=13, labels="nonexistent-label")
     assert exc_info.value.code == "not_found"
     assert exc_info.value.operation == "case_list"
+def test_project_list_filters_requested_id_locally():
+    class ProjectClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def paginate(self, _path, *, page, page_size, operation, **_kwargs):
+            assert operation == "project_list"
+            return {
+                "results": [{"id": 1, "name": "one"}, {"id": 13, "name": "target"}],
+                "next_page": "next",
+                "total": 2,
+            }
+
+    result = service_module.TestyService(ProjectClient()).project_list(project_id=13)
+
+    assert result["results"] == [{"id": 13, "name": "target"}]
+    assert result["total"] == 1
+    assert result["next_page"] is None
+
 
 
 class _CaseListClient:
@@ -2936,13 +3095,16 @@ def test_case_list_reports_total_and_resolved_labels():
 
 
 def test_case_list_includes_archived_cases_only_on_request():
-    service = service_module.TestyService(_CaseListClient([]))
+    cases = [{"id": 1, "is_archive": False}, {"id": 2, "is_archive": True}]
+    service = service_module.TestyService(_CaseListClient(cases))
 
-    service.case_list(is_archive=True)
+    all_cases = service.case_list(is_archive=True)
+    assert [case["id"] for case in all_cases["results"]] == [1, 2]
     assert service.client.params["is_archive"] == "true"
 
-    service.case_list()
-    assert "is_archive" not in service.client.params
+    archived = service.case_list(archived_only=True)
+    assert [case["id"] for case in archived["results"]] == [2]
+    assert service.client.params["is_archive"] == "true"
 
 
 def test_case_list_page_past_the_end_returns_empty_page_with_total():
@@ -3125,21 +3287,23 @@ def test_case_list_search_with_yo_on_second_page_runs_once():
     assert client.calls[0]["params"]["search"] == yo_search
 
 
-def test_public_client_review_bundle_omits_plan_id_without_case(monkeypatch):
-    captured = {}
+def test_public_client_review_bundle_uses_one_record_target(monkeypatch):
+    captured = []
 
     def fake_call_tool(_self, name, arguments):
-        captured.update(name=name, arguments=arguments)
+        captured.append({"name": name, "arguments": arguments})
         return {}
 
     monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
     client = object.__new__(McpClient)
 
-    client.review_bundle(plan_test_id=22808, plan_id=3)
-    assert captured == {"name": "testy_review_bundle", "arguments": {"plan_test_id": 22808}}
+    client.review_bundle(plan_test_id=22808)
+    client.review_bundle(case_id=5189)
 
-    client.review_bundle(case_id=5189, plan_id=13)
-    assert captured == {"name": "testy_review_bundle", "arguments": {"case_id": 5189, "plan_id": 13}}
+    assert captured == [
+        {"name": "testy_review_bundle", "arguments": {"plan_test_id": 22808}},
+        {"name": "testy_review_bundle", "arguments": {"case_id": 5189}},
+    ]
 
 
 def test_test_update_returns_compact_before_and_after():
@@ -3739,6 +3903,70 @@ def test_tool_catalog_dispatches_every_declared_schema():
         if result.is_error or body.get("code") in {"unsupported", "validation_error", "upstream_error"}:
             failures.append((tool.name, body.get("code"), body.get("message")))
     assert failures == []
+def test_write_schemas_expose_declared_fields_and_validate_required_values():
+    server = server_module.build_server(PermissiveService)
+    tools = {tool.name: tool for tool in asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools}
+    expected = {
+        "testy_case_create": ({"name", "project", "suite", "is_steps", "steps", "setup", "description", "attributes", "labels"}, ["name", "suite"]),
+        "testy_plan_create": ({"name", "project", "started_at", "due_date", "parent", "description", "parameters"}, ["name", "project", "started_at", "due_date"]),
+        "testy_suite_create": ({"name", "project", "parent", "description"}, ["name", "project"]),
+        "testy_parameter_create": ({"data", "group_name", "project"}, ["data", "group_name"]),
+    }
+    for name, (properties, required) in expected.items():
+        payload_schema = tools[name].input_schema["properties"]["payload"]
+        assert properties <= set(payload_schema["properties"])
+        assert payload_schema["required"] == required
+
+    case_payload = tools["testy_case_create"].input_schema["properties"]["payload"]
+    assert case_payload["additionalProperties"] is True
+    assert tools["testy_plan_create"].input_schema["properties"]["payload"]["properties"]["started_at"]["description"]
+
+    patch_properties = {
+        "testy_case_update": {"name", "description", "setup", "scenario", "expected", "teardown", "estimate", "attributes", "labels", "steps", "step_patches"},
+        "testy_status_update": {"name", "color"},
+        "testy_label_update": {"name", "color"},
+        "testy_parameter_update": {"data", "group_name"},
+        "testy_result_update": {"status", "comment", "steps_results"},
+    }
+    for name, properties in patch_properties.items():
+        patch_schema = tools[name].input_schema["properties"]["patch"]
+        assert properties <= set(patch_schema["properties"])
+        assert patch_schema["additionalProperties"] is False
+
+    valid = {
+        "testy_case_create": {"payload": {"name": "case", "suite": 1, "future": True}},
+        "testy_plan_create": {
+            "payload": {
+                "name": "plan",
+                "project": 13,
+                "started_at": "2026-01-01T00:00:00Z",
+                "due_date": "2026-01-02T00:00:00Z",
+            }
+        },
+        "testy_suite_create": {"payload": {"name": "suite", "project": 13}},
+        "testy_parameter_create": {"payload": {"data": "{}", "group_name": "group"}},
+        "testy_case_update": {"case_id": 1, "patch": {"attributes": {}}, "expected_version": 1},
+        "testy_status_update": {"status_id": 1, "patch": {"name": "status"}},
+        "testy_label_update": {"label_id": 1, "patch": {"color": "#fff"}},
+        "testy_parameter_update": {"parameter_id": 1, "patch": {"data": "{}"}},
+        "testy_result_update": {"result_id": 1, "patch": {"status": "Passed"}},
+    }
+    for name, arguments in valid.items():
+        result = invoke(server, name, arguments)
+        assert result.is_error is False, (name, result.structured_content)
+        invalid = copy.deepcopy(arguments)
+        if "payload" in invalid:
+            del invalid["payload"][expected.get(name, ({"name"}, ["name"]))[1][0]]
+        else:
+            del invalid["patch"]
+        rejected = invoke(server, name, invalid)
+        assert rejected.is_error is True
+        assert rejected.structured_content["code"] == "validation_error"
+
+    unknown = invoke(server, "testy_case_update", {"case_id": 1, "patch": {"unknown": True}, "expected_version": 1})
+    assert unknown.is_error is True
+    assert unknown.structured_content["code"] == "validation_error"
+
 
 
 class StatusSetClient:
@@ -3857,6 +4085,30 @@ def test_plan_test_status_set_reports_a_verification_mismatch():
     assert error.value.code == "upstream_error"
     assert "Status verification mismatch" in str(error.value)
 
+def test_result_read_publishes_version_for_safe_delete():
+    class VersionedResultClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.deleted = False
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "result_get":
+                if self.deleted:
+                    raise service_module.TestyError("not_found", "gone", operation=operation)
+                return {"id": 7, "current_version": 3}
+            if operation == "result_delete":
+                self.deleted = True
+                return None
+            raise AssertionError(f"unexpected operation {operation}")
+
+    service = service_module.TestyService(VersionedResultClient())
+
+    assert service.result_get(7)["version"] == 3
+    result = service.result_delete(7, expected_version=3, confirmation="7")
+
+    assert result["verification_status"] == "verified"
+    assert result["before"]["version"] == 3
 
 def test_plan_test_status_set_catalog_entry_and_capability():
     server = server_module.build_server(FakeService)

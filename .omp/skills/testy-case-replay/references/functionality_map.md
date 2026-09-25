@@ -3,7 +3,7 @@
 What the instance exposes, what the plugin covers, and where the two diverge. Built from
 three sources: the endpoint constants (`testy-mcp/testy_mcp/_endpoints.py`), the HTTP calls
 of `TestyService` (`testy-mcp/testy_mcp/_service.py`), the tool catalog of the checkout
-(`tool_definitions()` via `skill_gate.py catalog`, 72 tools), and an authenticated route
+(`tool_definitions()` via `skill_gate.py` catalog, 74 tools), and an authenticated route
 probe against the instance.
 
 Status vocabulary:
@@ -147,13 +147,13 @@ an upstream limit.
 | comment | create | `POST /api/v2/comments/` | `testy_comment_create` | — | covered |
 | comment | update | `PUT /api/v2/comments/{id}/` | `testy_comment_update` | — | covered |
 | comment | delete | `DELETE /api/v2/comments/{id}/` | `testy_comment_delete` | `confirmation` | covered |
-| parameter | list | `GET /api/v2/parameters/` | — | no tool lists parameters | api-only |
-| parameter | read one | `GET /api/v2/parameters/{id}/` | `testy_parameter_get` | — | covered-with-gap |
+| parameter | list | `GET /api/v2/parameters/` | `testy_parameter_list` | `project_id` filter | covered |
+| parameter | read one | `GET /api/v2/parameters/{id}/` | `testy_parameter_get` | — | covered |
 | parameter | create | `POST /api/v2/parameters/` | `testy_parameter_create` | — | covered |
 | parameter | update | `PATCH /api/v2/parameters/{id}/` | `testy_parameter_update` | — | covered |
 | parameter | delete | `DELETE /api/v2/parameters/{id}/` | `testy_parameter_delete` | `confirmation` | covered |
 | attachment | list | `GET /api/v2/attachments/` | `testy_attachment_list` | — | covered |
-| attachment | read one | `GET /api/v2/attachments/{id}/` | `testy_attachment_get` | — | covered-with-gap |
+| attachment | read one | `GET /api/v2/attachments/{id}/` | `testy_attachment_get` | — | covered |
 | attachment | upload | `POST /api/v2/attachments/` (multipart) | `testy_attachment_upload` | — | covered |
 | attachment | delete | `DELETE /api/v2/attachments/{id}/` | `testy_attachment_delete` | `confirmation` | covered |
 | attachment | download binary | `GET /api/v2/attachments/{id}/download/` | — | prohibited by the server instructions | absent |
@@ -173,7 +173,6 @@ Authenticated probe of paths no tool calls.
 
 | Path | Code | Reading |
 | --- | --- | --- |
-| `GET /api/v2/users/` | 200 | a readable user collection exists |
 | `GET /api/v2/users/{id}/` | 200 | a readable user detail exists |
 | `GET /api/v2/groups/` | 200 | a readable group collection exists |
 | `GET /api/v2/roles/` | 200 | a readable role collection exists |
@@ -187,8 +186,7 @@ Authenticated probe of paths no tool calls.
 | `GET /api/v2/plans/` | 404 html | plans live under `testplans` |
 
 `testy_capabilities` declares `"unsupported": ["user_manage"]`, and that is accurate for
-management only: the user, group, and role directories are readable, so a tool that lists the
-users of a project is a plugin gap, not an upstream limit.
+management only: user directory listing is covered by `testy_user_list`.
 
 ## Known divergences
 
@@ -196,15 +194,10 @@ users of a project is a plugin gap, not an upstream limit.
    route exists (`PATCH /api/v2/tests/bulk-update/` → 405 on `GET`, so the view is there) and
    no tool or service method uses it. Bulk plan-test updates must be looped through
    `testy_test_update`.
-2. `GET /api/v2/parameters/` exists and no tool lists parameters, so `testy_parameter_get`
-   needs an id that no plugin tool can discover; `testy_parameter_create` returns one, and
-   the plan parameter of a test plan is otherwise invisible.
-3. `capabilities()` in `_service.py` omits four operations whose tools exist:
-   `status.get`, `suite.list`, `parameter.get`, `attachment.get`. A consumer that reads
-   `capabilities()` as the contract will not find them.
-4. `testy_case_review_finish` moves the case labels `status:new` → `status:rev` and never
+2. `GET /api/v2/parameters/` requires the project filter; `testy_parameter_list` supplies it,
+   so `testy_parameter_get` no longer depends on guessing an id when the project is enumerated.
+3. `testy_case_review_finish` moves the case labels `status:new` → `status:rev` and never
    writes the plan-test status; that write belongs to `testy_plan_test_status_set`. The
    split is documented in the shipped skills, not in the tool description.
-5. The user directory is readable while `testy_test_update` takes a bare numeric `assignee`
-   with no dictionary: `testy_user_list` (or the user ids in `testy_config`) is what turns
-   "who can be the assignee" from a guess into a lookup.
+4. `testy_user_list` supplies the readable user directory needed to turn the numeric
+   `assignee` accepted by `testy_test_update` into a discoverable user id.

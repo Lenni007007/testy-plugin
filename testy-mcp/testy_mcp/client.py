@@ -371,6 +371,7 @@ class TestyMcpClient:
         page: int = 1,
         page_size: int = 100,
         direct: bool = False,
+        fields: list[str] | None = None,
     ) -> dict[str, Any]:
         """Возвращает одну страницу записей тест-плана"""
 
@@ -379,6 +380,8 @@ class TestyMcpClient:
             arguments["project_id"] = project_id
         if direct:
             arguments["direct"] = True
+        if fields is not None:
+            arguments["fields"] = fields
         return self.call_tool("testy_plan_tests_list", arguments)
 
     def plan_case_ids(self, plan_id: int) -> list[int]:
@@ -606,6 +609,17 @@ class TestyMcpClient:
 
         return self.call_tool("testy_label_delete", {"label_id": label_id, "confirmation": confirmation})
 
+    def parameter_list(
+        self, *, project_id: int | None = None, page: int = 1, page_size: int = 100
+    ) -> dict[str, Any]:
+        """Возвращает параметры тест-планов проекта"""
+
+        arguments = {"page": page, "page_size": page_size}
+        if project_id is not None:
+            arguments["project_id"] = project_id
+        return self.call_tool("testy_parameter_list", arguments)
+
+
     def parameter_get(self, parameter_id: int) -> dict[str, Any]:
         """Возвращает параметр тест-планов"""
 
@@ -727,6 +741,11 @@ class TestyMcpClient:
             arguments["dst_plan_id"] = dst_plan_id
         return self.call_tool("testy_plan_copy", arguments)
 
+    def user_list(self, *, page: int = 1, page_size: int = 100) -> dict[str, Any]:
+        """Возвращает пользователей, доступных для назначения исполнителем"""
+
+        return self.call_tool("testy_user_list", {"page": page, "page_size": page_size})
+
     def project_list(self, *, page: int = 1, page_size: int = 100) -> dict[str, Any]:
         """Возвращает доступные проекты"""
 
@@ -737,7 +756,6 @@ class TestyMcpClient:
         *,
         plan_test_id: int | None = None,
         case_id: int | None = None,
-        plan_id: int | None = None,
         unbounded: bool = False,
     ) -> dict[str, Any]:
         """Собирает данные для проверки ручных кейсов"""
@@ -747,8 +765,6 @@ class TestyMcpClient:
             arguments["plan_test_id"] = plan_test_id
         if case_id is not None:
             arguments["case_id"] = case_id
-        if plan_id is not None and case_id is not None:
-            arguments["plan_id"] = plan_id
         if unbounded:
             arguments.update(
                 {

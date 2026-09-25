@@ -48,6 +48,10 @@ Resolve the mode from the request before running anything, in this order:
 
 Arguments reach the skill as free text: `/skill:testy-case-search manual --suite-id 41` and the same words in ordinary prose are equivalent inputs, because the harness appends them to the skill body verbatim. Read the mode, the label, the suite restriction, the author, and the limit out of that text yourself; no parameter is positional.
 
+### Поиск по подстроке имени
+
+Если запрос просит найти кейсы по части имени, используй `testy_case_list` с `search`: сопоставление регистрозависимое. Выполни варианты в порядке «как в запросе», «с первой буквы в нижнем регистре», «полностью в верхнем регистре», убирая дубликаты вариантов. Явно реши и сообщи, включать ли архив: `is_archive` включает архивные в выборку, `archived_only` оставляет только архивные; по умолчанию архивные исключены. Если все варианты дали пустой результат, подтверди пустоту вторым запросом с независимым регистровым вариантом, а не объявляй отсутствие кейсов по одному ответу.
+
 ## Required Context
 
 Read before running:
