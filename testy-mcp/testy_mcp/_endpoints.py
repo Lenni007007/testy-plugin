@@ -42,3 +42,5 @@ class TestyApiEndpoints:
     parameters = "/api/v2/parameters/"
     parameter_detail = "/api/v2/parameters/{parameter_id}/"
     users = "/api/v2/users/"
+
+    system_statistics = "/api/v2/system/statistics/"

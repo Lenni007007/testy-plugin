@@ -127,6 +127,7 @@ DOMAIN_TO_CLUSTER: dict[str, str] = {
     "system": "admin_surface",
     "transport": "admin_surface",
     "auth": "admin_surface",
+    "instance": "admin_surface",
     "non_functional": "non_functional",
 }
 
@@ -212,6 +213,11 @@ ACTION_ROUTES: dict[tuple[str, str], str] = {
 REPLAY_COVERED_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/v2/labels/{pk}/"): "gap-label-read-one",
     ("GET", "/api/v2/comments/{pk}/"): "gap-comment-read-one",
+}
+
+# Ручные gap-сценарии, которые уже покрыты существующим replay-кейсом: они тоже R1b.
+REPLAY_COVERED_SCENARIOS: dict[str, str] = {
+    "gap-version-conflict": "write-case-version-guard",
 }
 
 # Префиксы внутренних и бинарных маршрутов: пользовательской операции у них нет и не будет.
@@ -488,6 +494,15 @@ def docs_flow_mark(
     return "R6", f"duplicate_of:{owner}"
 
 
+def scenario_covered_mark(row: dict[str, Any], rule: str | None = None) -> tuple[str, str] | None:
+    """Считает R1b для ручного gap-сценария, уже покрытого replay-кейсом"""
+
+    if rule not in (None, "R1b"):
+        return None
+    case_id = REPLAY_COVERED_SCENARIOS.get(str(row.get("id") or ""))
+    return ("R1b", f"covered_by_replay:{case_id}") if case_id else None
+
+
 def rule_mark(
     *,
     row: dict[str, Any],
@@ -506,6 +521,10 @@ def rule_mark(
         return None
     if rule == "R6":
         return docs_flow_mark(candidate=candidate, rule=rule)
+    if rule == "R1b":
+        covered = scenario_covered_mark(row, rule)
+        if covered is not None:
+            return covered
     return route_mark(row=row, candidate=candidate, capability_rows=capability_rows, rule=rule)
 
 

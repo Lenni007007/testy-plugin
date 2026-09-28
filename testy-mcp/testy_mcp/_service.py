@@ -5,11 +5,20 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError, version as package_version
+from pathlib import Path
 from typing import Any
 
 from testy_mcp import _transport as transport
 from testy_mcp._endpoints import TestyApiEndpoints as EPs
 from testy_mcp._transport import TestyClient, TestyError
+
+
+# Набор маршрутов живого инстанса, подтверждающих соответствие pinned upstream-снимку.
+ROUTE_FINGERPRINT_PATH = Path(__file__).with_name("upstream_route_fingerprint.json")
+ROUTE_PRESENT_CODES = {"validation_error", "permission_denied", "method_not_allowed", "conflict", "rate_limited"}
+VERSION_KEY_HINTS = ("version", "build", "release", "commit", "revision")
+ROUTE_PROBE_OPERATION = "instance_info"
 
 
 CASE_MUTABLE_FIELDS = {
@@ -774,12 +783,13 @@ class TestyService:
             "status": ["list", "get", "create", "update", "delete"],
             "suite": ["get", "list", "create", "update", "delete"],
             "label": ["list", "create", "update", "delete"],
-            "comment": ["list", "create", "update", "delete"],
+            "comment": ["list", "get", "create", "update", "delete"],
             "parameter": ["list", "create", "update", "delete", "get"],
             "attachment": ["upload", "get", "list", "delete"],
             "project": ["list"],
             "user": ["list"],
             "coverage": ["automation"],
+            "instance": ["info"],
             "unsupported": ["user_manage"],
             "constraints": {
                 "case_update": {
@@ -804,6 +814,85 @@ class TestyService:
             "base_url": settings.base_url,
             "project_id": settings.project_id,
             "configured": bool(settings.base_url and settings.project_id),
+        }
+
+    def _route_fingerprint(self) -> dict[str, Any]:
+        """Читает pinned набор маршрутов, подтверждающий соответствие живого инстанса"""
+
+        payload = json.loads(ROUTE_FINGERPRINT_PATH.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict) or not isinstance(payload.get("paths"), list):
+            raise TestyError("upstream_error", "The shipped route fingerprint is unusable", operation=ROUTE_PROBE_OPERATION)
+        return payload
+
+    def _route_present(self, path: str) -> bool | None:
+        """Определяет наличие маршрута по ответу Testy, не читая тело ошибки"""
+
+        try:
+            self.client.request("GET", path, operation=ROUTE_PROBE_OPERATION)
+        except TestyError as error:
+            if error.code == "not_found":
+                detail = error.data if isinstance(error.data, dict) else {}
+                return detail.get("upstream_detail") is not None
+            if error.code in ROUTE_PRESENT_CODES:
+                return True
+            return None
+        return True
+
+    def _version_field(self) -> str | None:
+        """Ищет в системной статистике поле, похожее на версию сборки, не догадываясь о схеме"""
+
+        try:
+            payload = self.client.request("GET", EPs.system_statistics, operation=ROUTE_PROBE_OPERATION)
+        except TestyError:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        for key in sorted(payload):
+            if any(hint in str(key).lower() for hint in VERSION_KEY_HINTS) and isinstance(payload[key], (str, int)):
+                return f"{key}={payload[key]}"
+        return None
+
+    def instance_info(self) -> dict[str, Any]:
+        """Сверяет живой инстанс с pinned upstream-снимком по набору маршрутов"""
+
+        fingerprint = self._route_fingerprint()
+        mismatches: list[dict[str, Any]] = []
+        added = False
+        for item in fingerprint["paths"]:
+            path = str(item.get("path") or "")
+            expected = item.get("expected_exists") is True
+            observed = self._route_present(path)
+            if observed is expected:
+                continue
+            mismatches.append(
+                {
+                    "path": path,
+                    "expected_exists": expected,
+                    "observed_exists": observed,
+                }
+            )
+            if observed is True and not expected:
+                added = True
+        if not mismatches:
+            match = "match"
+        else:
+            match = "drift:added" if added else "drift:removed"
+        settings = self.client.config
+        try:
+            plugin = package_version("testy-mcp")
+        except PackageNotFoundError:  # pragma: no cover - пакет без метаданных установки
+            plugin = None
+        return {
+            "plugin_version": plugin,
+            "base_url": settings.base_url,
+            "project_id": settings.project_id,
+            "version_field": self._version_field(),
+            "route_fingerprint": {
+                "ref": fingerprint.get("ref"),
+                "sha256": fingerprint.get("sha256"),
+                "match": match,
+                "mismatches": mismatches,
+            },
         }
 
     def case_list(

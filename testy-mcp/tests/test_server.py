@@ -6,6 +6,7 @@ import asyncio
 import ast
 import copy
 import dataclasses
+import hashlib
 import importlib
 import json
 import os
@@ -4973,3 +4974,197 @@ def test_public_client_maps_case_review_finish_arguments(monkeypatch):
         "name": "testy_case_review_finish",
         "arguments": {"case_id": 7, "expected_version": "7", "dry_run": True},
     }
+
+
+class InstanceProbeClient:
+    """Отвечает на зонды маршрутов и на системную статистику без сети"""
+
+    config = type("Config", (), {"project_id": 13, "base_url": "https://example.invalid"})()
+
+    def __init__(self, *, present, statistics=None):
+        self.present = set(present)
+        self.statistics = statistics
+        self.probes = []
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        self.probes.append(path)
+        if path == "/api/v2/system/statistics/":
+            return self.statistics
+        if path in self.present:
+            raise transport_module.TestyError(
+                "validation_error",
+                "Testy rejected the request",
+                operation=operation,
+                status_code=400,
+                data={"upstream_detail": "{}"},
+            )
+        raise transport_module.TestyError(
+            "not_found", "Testy resource was not found", operation=operation, status_code=404
+        )
+
+    def close(self):
+        pass
+
+
+def fingerprint_paths():
+    """Читает поставленный с пакетом route-fingerprint"""
+
+    return json.loads(service_module.ROUTE_FINGERPRINT_PATH.read_text(encoding="utf-8"))
+
+
+def test_shipped_route_fingerprint_matches_its_own_digest():
+    """Хэш поставленного fingerprint пересчитывается из его же пар путь/наличие"""
+
+    payload = fingerprint_paths()
+    canonical = json.dumps(
+        [[item["path"], item["expected_exists"]] for item in payload["paths"]],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    assert payload["sha256"] == "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    assert payload["ref"]
+    assert any(item["expected_exists"] is False for item in payload["paths"])
+
+
+def test_instance_info_confirms_a_matching_instance():
+    """Все зонды совпали с fingerprint: инстанс подтверждён и version-поля нет"""
+
+    payload = fingerprint_paths()
+    expected = [item["path"] for item in payload["paths"] if item["expected_exists"]]
+    client = InstanceProbeClient(present=expected, statistics={"cases_count": 10})
+    service = service_module.TestyService(client)
+
+    result = service.instance_info()
+
+    assert result["route_fingerprint"]["match"] == "match"
+    assert result["route_fingerprint"]["mismatches"] == []
+    assert result["route_fingerprint"]["ref"] == payload["ref"]
+    assert result["route_fingerprint"]["sha256"] == payload["sha256"]
+    assert result["version_field"] is None
+    assert result["base_url"] == "https://example.invalid"
+    assert result["project_id"] == 13
+    assert len(client.probes) == len(payload["paths"]) + 1
+
+
+def test_instance_info_reports_a_missing_route_as_removed_drift():
+    """Пропавший коллекционный маршрут — drift:removed с точной записью"""
+
+    payload = fingerprint_paths()
+    expected = [item["path"] for item in payload["paths"] if item["expected_exists"]]
+    gone = expected[0]
+    client = InstanceProbeClient(present=expected[1:])
+    service = service_module.TestyService(client)
+
+    result = service.instance_info()
+
+    assert result["route_fingerprint"]["match"] == "drift:removed"
+    assert result["route_fingerprint"]["mismatches"] == [
+        {"path": gone, "expected_exists": True, "observed_exists": False}
+    ]
+
+
+def test_instance_info_reports_a_resolving_control_as_added_drift():
+    """Контрольный отсутствующий маршрут, ответивший JSON, — drift:added"""
+
+    payload = fingerprint_paths()
+    expected = [item["path"] for item in payload["paths"] if item["expected_exists"]]
+    client = InstanceProbeClient(present=[*expected, "/api/v2/plans/"])
+    service = service_module.TestyService(client)
+
+    result = service.instance_info()
+
+    assert result["route_fingerprint"]["match"] == "drift:added"
+    assert result["route_fingerprint"]["mismatches"] == [
+        {"path": "/api/v2/plans/", "expected_exists": False, "observed_exists": True}
+    ]
+
+
+def test_instance_info_reads_a_version_like_field_when_the_instance_has_one():
+    """Поле, похожее на версию, возвращается строкой ключ=значение"""
+
+    payload = fingerprint_paths()
+    expected = [item["path"] for item in payload["paths"] if item["expected_exists"]]
+    client = InstanceProbeClient(present=expected, statistics={"projects_count": 15, "testy_version": "2.41.0"})
+    service = service_module.TestyService(client)
+
+    assert service.instance_info()["version_field"] == "testy_version=2.41.0"
+
+
+def test_comment_get_reads_one_comment():
+    """testy_comment_get отдаёт комментарий без списка"""
+
+    client = RecordingClient()
+    service = service_module.TestyService(client)
+
+    result = service.comment_get(411)
+
+    assert result["id"] == 411
+    assert client.calls == [("GET", "/api/v2/comments/411/", None, "comment_get", None)]
+
+
+def test_case_get_requests_a_displayed_version():
+    """Версия кейса передаётся параметром запроса, а не отдельным чтением"""
+
+    client = RecordingClient()
+    service = service_module.TestyService(client)
+
+    service.case_get(411, version=2)
+
+    assert client.calls == [("GET", "/api/v2/cases/411/", None, "case_get", {"ver": 2})]
+
+
+def test_public_client_maps_comment_get_instance_info_and_case_version(monkeypatch):
+    """Публичные обёртки передают аргументы новых инструментов один в один"""
+
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"id": 1}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.comment_get(13)
+    client.instance_info()
+    client.case_get(7)
+    client.case_get(7, version="2")
+
+    assert captured == [
+        ("testy_comment_get", {"comment_id": 13}),
+        ("testy_instance_info", {}),
+        ("testy_case_get", {"case_id": 7}),
+        ("testy_case_get", {"case_id": 7, "version": "2"}),
+    ]
+
+
+def test_comment_get_and_instance_info_survive_the_mcp_dispatch():
+    """Оба новых чтения доходят до сервиса через dispatch и объявлены закрытыми"""
+
+    tools = {tool.name: tool for tool in server_module.tool_definitions()}
+    for name in ("testy_comment_get", "testy_instance_info", "testy_case_get"):
+        assert tools[name].annotations.read_only_hint is True
+        assert tools[name].input_schema["additionalProperties"] is False
+    assert "version" in tools["testy_case_get"].input_schema["properties"]
+    assert tools["testy_case_get"].input_schema["required"] == ["case_id"]
+
+    comment = invoke(
+        server_module.build_server(lambda: service_module.TestyService(RecordingClient())),
+        "testy_comment_get",
+        {"comment_id": 411},
+    )
+    assert comment.is_error is False
+    assert comment.structured_content["data"]["id"] == 411
+
+    payload = fingerprint_paths()
+    expected = [item["path"] for item in payload["paths"] if item["expected_exists"]]
+    probe = InstanceProbeClient(present=expected, statistics={"cases_count": 6006})
+    attested = invoke(
+        server_module.build_server(lambda: service_module.TestyService(probe)),
+        "testy_instance_info",
+        {},
+    )
+    assert attested.is_error is False
+    data = attested.structured_content["data"]
+    assert data["route_fingerprint"]["match"] == "match"
+    assert data["route_fingerprint"]["sha256"] == payload["sha256"]

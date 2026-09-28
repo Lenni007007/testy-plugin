@@ -213,6 +213,11 @@ class TestyMcpClient:
 
         return self.call_tool("testy_config", {})
 
+    def instance_info(self) -> dict[str, Any]:
+        """Возвращает аттестацию живого инстанса против pinned route-fingerprint"""
+
+        return self.call_tool("testy_instance_info", {})
+
     async def _request_stop(self) -> None:
         """Ожидает завершения текущего вызова и останавливает MCP-сессию"""
 
@@ -242,10 +247,13 @@ class TestyMcpClient:
         if shutdown_error is not None:
             raise RuntimeError("Testy MCP server shutdown failed") from shutdown_error
 
-    def case_get(self, case_id: int) -> dict[str, Any]:
-        """Возвращает кейс Testy"""
+    def case_get(self, case_id: int, *, version: int | str | None = None) -> dict[str, Any]:
+        """Возвращает актуальную или выбранную отображаемую версию кейса Testy"""
 
-        return self.call_tool("testy_case_get", {"case_id": case_id})
+        arguments: dict[str, Any] = {"case_id": case_id}
+        if version is not None:
+            arguments["version"] = version
+        return self.call_tool("testy_case_get", arguments)
 
     def case_snapshot(self, case_id: int) -> dict[str, Any]:
         """Возвращает кейс в конверте офлайн-снапшота с временем снятия"""
@@ -615,6 +623,11 @@ class TestyMcpClient:
             "testy_comment_list",
             {"model": model, "object_id": object_id, "page": page, "page_size": page_size},
         )
+
+    def comment_get(self, comment_id: int) -> dict[str, Any]:
+        """Возвращает один комментарий по id"""
+
+        return self.call_tool("testy_comment_get", {"comment_id": comment_id})
 
     def comment_create(self, model: str, object_id: int, content: str) -> dict[str, Any]:
         """Добавляет комментарий к объекту Testy"""

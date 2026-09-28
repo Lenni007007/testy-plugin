@@ -198,6 +198,17 @@ def tool_definitions() -> list[types.Tool]:
             idempotent=True,
         ),
         _tool(
+            "testy_instance_info",
+            "Attest the live instance against the pinned upstream route fingerprint: the plugin version, the "
+            "base URL, the default project, a version-like field of the system statistics if one exists, and "
+            "`route_fingerprint` with the pinned `ref` and `sha256`, a `match` of `match`, `drift:added`, or "
+            "`drift:removed`, and the mismatching probed paths. A non-`match` result is upstream drift, not a "
+            "user-facing defect.",
+            _schema({}),
+            read_only=True,
+            idempotent=True,
+        ),
+        _tool(
             "testy_config",
             (
                 "Return the resolved non-secret Testy configuration: the settings file that supplied values, the "
@@ -293,8 +304,9 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_get",
-            "Get one Testy case including steps and attachment metadata.",
-            _schema({"case_id": ID}, ["case_id"]),
+            "Get one Testy case including steps and attachment metadata. `version` reads one displayed "
+            "historical version instead of the current one.",
+            _schema({"case_id": ID, "version": VERSION}, ["case_id"]),
             read_only=True,
         ),
         _tool(
@@ -719,6 +731,13 @@ def tool_definitions() -> list[types.Tool]:
                 },
                 ["model", "object_id"],
             ),
+            read_only=True,
+        ),
+        _tool(
+            "testy_comment_get",
+            "Get one comment by id. A soft-deleted comment is returned with the placeholder content "
+            "`Comment was deleted`, `deleted_at` set, and `deleted: true`.",
+            _schema({"comment_id": ID}, ["comment_id"]),
             read_only=True,
         ),
         _tool(
@@ -1167,13 +1186,14 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
         try:
             dispatch = {
                 "testy_capabilities": lambda: service.capabilities(),
+                "testy_instance_info": lambda: service.instance_info(),
                 "testy_config": lambda: service.config(),
                 "testy_case_list": lambda: service.case_list(**arguments),
                 "testy_case_stats": lambda: service.case_stats(**arguments),
                 "testy_automation_coverage": lambda: service.automation_coverage(
                     arguments["functional_coverage"], project_id=arguments.get("project_id")
                 ),
-                "testy_case_get": lambda: service.case_get(arguments["case_id"]),
+                "testy_case_get": lambda: service.case_get(arguments["case_id"], version=arguments.get("version")),
                 "testy_case_snapshot": lambda: service.case_snapshot(arguments["case_id"]),
                 "testy_case_history": lambda: service.case_history(**arguments),
                 "testy_suite_get": lambda: service.suite_get(arguments["suite_id"]),
@@ -1261,6 +1281,7 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
                     comment=arguments.get("comment"),
                     dry_run=arguments.get("dry_run", False),
                 ),
+                "testy_comment_get": lambda: service.comment_get(arguments["comment_id"]),
                 "testy_comment_create": lambda: service.comment_create(
                     arguments["model"], arguments["object_id"], arguments["content"]
                 ),
