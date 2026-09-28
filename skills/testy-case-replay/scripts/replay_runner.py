@@ -52,7 +52,7 @@ PROVISION_PROMPT = (
     "Ответь ровно одним JSON-объектом без пояснений: "
     '{"suite_id":0,"case_id":0,"is_steps":false,"steps_count":0,"created":false,'
     '"review_case_id":0,"manual_unreviewed_label":"","project_labels":[{"id":0,"name":""}],'
-    '"review_labels":[],"review_created":false}'
+    '"review_labels":["status:new"],"review_created":false}'
 )
 
 SANDBOX_PROMPT = (
@@ -1437,7 +1437,10 @@ def provision_anchor(
     ):
         raise ReplayError("provision_invalid", f"Provisioning returned an unusable review case: {result}")
     resolved_manual_label = _resolve_project_role_name(project_labels, "manual_unreviewed")
-    if manual_label != resolved_manual_label or manual_label not in review_labels:
+    review_label_names = [
+        item.get("name") if isinstance(item, dict) else item for item in review_labels
+    ]
+    if manual_label != resolved_manual_label or manual_label not in review_label_names:
         raise ReplayError("provision_invalid", f"Provisioning returned an unusable review case: {result}")
     label_id = next(
         (item["id"] for item in project_labels if item["name"] == resolved_manual_label),
@@ -1899,7 +1902,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="Replay the Testy plugin corpus in fresh OMP sessions")
     parser.add_argument("--repo-root", default=".")
-    parser.add_argument("--cases", default=".omp/skills/testy-case-replay/cases.jsonl")
+    parser.add_argument("--cases", default="skills/testy-case-replay/cases.jsonl")
     parser.add_argument("--stage", type=int, default=None)
     parser.add_argument("--case", action="append", default=[])
     parser.add_argument("--group", action="append", default=[])

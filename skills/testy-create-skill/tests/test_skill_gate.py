@@ -13,8 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
-GATE_SCRIPT = REPO_ROOT / ".omp" / "skills" / "testy-create-skill" / "scripts" / "skill_gate.py"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+GATE_SCRIPT = REPO_ROOT / "skills" / "testy-create-skill" / "scripts" / "skill_gate.py"
 sys.path.insert(0, str(GATE_SCRIPT.parent))
 
 import skill_gate  # noqa: E402
@@ -105,6 +105,46 @@ Read the connection context with `testy_config` first. If `configured` is `false
 ## Related Sources
 
 - the plugin's own `README.md`
+"""
+
+CONTRIBUTOR_SKILL = """---
+name: @name@
+description: Repository tooling for the testy plugin source. Inspect one fixture surface of the checkout and report it. Use when a developer asks for the fixture surface.
+compatibility: Requires the testy-plugin source repository: the checkout with testy-mcp/.
+disable-model-invocation: true
+---
+
+# Fixture Tooling
+
+Owns the fixture inspection and never delegates it to a consumer skill.
+
+## Input
+
+Accept one fixture name and refuse the request when it is missing.
+
+## Testy access
+
+Read the checkout directly and never call Testy: the workflow needs no credentials, no
+HTTP endpoint, and no MCP session.
+
+## Workflow
+
+1. Read the fixture resource of the checkout.
+2. Print the report.
+
+## Output
+
+```
+{"status":"verified"}
+```
+
+## Rules
+
+- Never write to the checkout.
+
+## Related Sources
+
+- `testy-mcp/testy_mcp/server.py`
 """
 
 SERVER_TEMPLATE = '''"""Fixture MCP server."""
@@ -450,6 +490,7 @@ def build_repo(
     extra_tools: tuple[ToolSpec, ...] = (),
     skill_name: str = SKILL_NAME,
     skill_source: Path | None = None,
+    skill_template: str | None = None,
 ) -> Fixture:
     """Собирает base-коммит и рабочие правки fixture-репозитория"""
 
@@ -530,7 +571,7 @@ def build_repo(
     if skill_source is not None:
         _write(root, f"skills/{skill_name}/SKILL.md", skill_source.read_text(encoding="utf-8"))
     else:
-        _write(root, f"skills/{skill_name}/SKILL.md", skill_body.replace("@name@", skill_name))
+        _write(root, f"skills/{skill_name}/SKILL.md", (skill_template or skill_body).replace("@name@", skill_name))
     return Fixture(
         root=root,
         skill_name=skill_name,
@@ -620,6 +661,38 @@ class DraftGateTests(GateTestCase):
             report.checks,
             ["name", "frontmatter", "sections", "arguments", "assets", "scripts", "tool-catalog", "changed-paths"],
         )
+
+    def test_draft_is_ready_for_a_contributor_skill(self) -> None:
+        self.build("skill-only", skill_template=CONTRIBUTOR_SKILL)
+
+        report = self.report("skill-only")
+
+        self.assertEqual(report.errors, [])
+        self.assertEqual(
+            report.checks,
+            ["name", "frontmatter", "sections", "arguments", "assets", "scripts", "tool-catalog", "changed-paths"],
+        )
+
+    def test_draft_blocks_a_contributor_marker_that_is_not_true(self) -> None:
+        self.build("skill-only")
+        self.edit(
+            f"skills/{SKILL_NAME}/SKILL.md",
+            "compatibility: Requires the testy plugin: its MCP server provides the read tool this skill calls.",
+            "compatibility: Requires the testy plugin: its MCP server provides the read tool this skill calls.\n"
+            "disable-model-invocation: false",
+        )
+
+        self.assertIn("unsupported fields: disable-model-invocation", self.errors("skill-only"))
+
+    def test_draft_blocks_a_contributor_skill_with_a_consumer_frontmatter(self) -> None:
+        self.build("skill-only", skill_template=CONTRIBUTOR_SKILL)
+        self.edit(
+            f"skills/{SKILL_NAME}/SKILL.md",
+            "description: Repository tooling for the testy plugin source.",
+            "description: Shipped by the testy plugin and needs its MCP server.",
+        )
+
+        self.assertIn("description must start with 'Repository tooling for the testy plugin source.'", self.errors("skill-only"))
 
     def test_draft_blocks_a_harness_argument_placeholder(self) -> None:
         self.build("skill-only")
@@ -767,6 +840,39 @@ class SkillOnlyReleaseTests(GateTestCase):
         self.edit("README.md", "сервер с 2 инструментами", "сервер с 4 инструментами")
 
         self.assertIn("README.md declares 4 tools; the catalog has 2", self.errors("skill-only", phase="release"))
+
+    def test_skill_only_release_allows_a_file_relocated_into_the_skill_tree(self) -> None:
+        self.build("skill-only")
+        _write(self.root, ".omp/skills/relocated/notes.md", "notes\n")
+        _git(self.root, "add", ".omp/skills/relocated/notes.md")
+        _git(
+            self.root,
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "OMP layout",
+            "--",
+            ".omp/skills/relocated/notes.md",
+        )
+        (self.root / "skills/relocated").mkdir()
+        _git(self.root, "mv", ".omp/skills/relocated/notes.md", "skills/relocated/notes.md")
+
+        report = self.report("skill-only", phase="release")
+
+        self.assertEqual(report.errors, [])
+
+    def test_skill_only_release_blocks_a_deletion_outside_the_scope(self) -> None:
+        self.build("skill-only")
+        _write(self.root, "testy-mcp/notes.md", "notes\n")
+        _git(self.root, "add", "testy-mcp/notes.md")
+        _git(self.root, "-c", "commit.gpgsign=false", "commit", "-m", "notes", "--", "testy-mcp/notes.md")
+        (self.root / "testy-mcp/notes.md").unlink()
+
+        self.assertIn(
+            "testy-mcp/notes.md is outside the skill-only release scope",
+            self.errors("skill-only", phase="release"),
+        )
 
     def test_skill_only_release_blocks_a_version_outside_the_scope(self) -> None:
         self.build("skill-only")
@@ -976,6 +1082,38 @@ class CommandLineTests(GateTestCase):
 
         self.assertEqual(returncode, 1)
         self.assertIn("matching pairs", payload["errors"][0])
+
+    def test_check_command_blocks_a_root_outside_the_source_checkout(self) -> None:
+        outside = self.root / "installed-copy"
+        outside.mkdir()
+
+        completed = subprocess.run(
+            [sys.executable, str(GATE_SCRIPT), "catalog", "--repo-root", str(outside)],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(completed.returncode, 1)
+        payload = json.loads(completed.stdout)
+        self.assertEqual(payload["status"], "blocked")
+        self.assertIn("testy-mcp/ is missing", payload["errors"][0])
+        self.assertNotIn("Traceback", completed.stderr)
+
+    def test_check_command_blocks_a_copy_without_git_history(self) -> None:
+        installed = self.root / "installed-copy"
+        (installed / "testy-mcp").mkdir(parents=True)
+
+        completed = subprocess.run(
+            [sys.executable, str(GATE_SCRIPT), "catalog", "--repo-root", str(installed)],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(completed.returncode, 1)
+        payload = json.loads(completed.stdout)
+        self.assertEqual(payload["status"], "blocked")
+        self.assertIn("is not a git checkout", payload["errors"][0])
+        self.assertNotIn("Traceback", completed.stderr)
 
     def test_check_command_rejects_tool_arguments_for_skill_only(self) -> None:
         self.build("skill-only")

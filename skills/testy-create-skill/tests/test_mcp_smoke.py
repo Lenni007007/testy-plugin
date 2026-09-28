@@ -14,8 +14,8 @@ from unittest import mock
 from types import SimpleNamespace
 
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
-SCRIPTS_DIR = REPO_ROOT / ".omp" / "skills" / "testy-create-skill" / "scripts"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SCRIPTS_DIR = REPO_ROOT / "skills" / "testy-create-skill" / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import mcp_smoke  # noqa: E402

@@ -333,10 +333,10 @@ twenty domain clusters, not row by row. `scripts/classify_scenarios.py` does the
 and owns the only place where a status changes:
 
 ```
-uv run --project testy-mcp python .omp/skills/testy-case-replay/scripts/classify_scenarios.py \
-  --scenarios .omp/skills/testy-case-replay/business_scenarios.jsonl \
-  --cases .omp/skills/testy-case-replay/cases.jsonl \
-  --snapshot .omp/skills/testy-case-replay/references/upstream_testy_snapshot.json \
+uv run --project testy-mcp python skills/testy-case-replay/scripts/classify_scenarios.py \
+  --scenarios skills/testy-case-replay/business_scenarios.jsonl \
+  --cases skills/testy-case-replay/cases.jsonl \
+  --snapshot skills/testy-case-replay/references/upstream_testy_snapshot.json \
   --service testy-mcp/testy_mcp/_service.py \
   --emit-worksheet ~/.config/testy/replay/classification-<ref>.md
 ```

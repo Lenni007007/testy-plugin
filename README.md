@@ -21,11 +21,16 @@
 | `testy-case-search` | Поиск кейсов Тейсти по режиму (`manual`/`auto`) или по произвольной метке проекта (`--label <имя>`) — кандидаты в автоматизацию, на доработку или срез по метке; отчет с авторами и кросс-проверкой привязок в дереве автотестов. Имена меток резолвятся через `testy_label_list` и берутся из словаря проекта как есть. Чтение идёт инструментами MCP, стандарт отчета — в `references/case_search_standard.md`, сбор привязок — `scripts/case_bindings.py` (только стандартная библиотека) |
 | `testy-case-contract` | Канонический контракт кейса Тейсти: поля payload и их авторский смысл, жизненный цикл статусных меток, канонические ссылки, конверт офлайн-снапшота от `testy_case_snapshot`. Нормативный текст — в `references/case_contract.md` |
 | `testy-review-finish` | Завершение ревью кейса: project-scoped переход `manual_unreviewed` → `reviewed` одной проверенной записью (`testy_case_review_finish`), статус записи плана (`testy_plan_test_status_set`) и опциональный комментарий записи плана; при посторонних метках и при нескольких планах скилл спрашивает пользователя |
+| `testy-create-skill` | Инструмент разработчика плагина: authoring-воркфлоу — собрать новую поставляемую возможность из запроса, переиспользуя текущий MCP-каталог или расширяя существующий сервер `api`. Работает только в исходном чекауте `testy-plugin`, скрыт от автовызова (`disable-model-invocation: true`) и запускается явно: `/skill:testy-create-skill <описание возможности>` |
+| `testy-case-replay` | Инструмент разработчика плагина: прогон корпуса юзеркейсов по MCP-поверхности свежими сессиями OMP со структурированным ревью использованной поверхности. Работает только в исходном чекауте `testy-plugin`, скрыт от автовызова (`disable-model-invocation: true`) и запускается явно: `/skill:testy-case-replay <запрос>` |
 
-Плагин держит только скиллы, специфичные для Тейсти и не требующие файлов из
-чужого репозитория: каждый скилл самодостаточен вместе со своими
-`references/`. Общие инженерные гайды и процедуры, привязанные к инструментам
-конкретного проекта, плагином не дистрибутируются (см. «Ограничения»).
+Потребительские скиллы плагина специфичны для Тейсти и не требуют файлов из
+чужого репозитория. Два скилла-инструмента разработчика оперируют исходником
+самого плагина: они поставляются вместе с ним и самодостаточны внутри него —
+обращаются только к его же `testy-mcp/`, корневому `skills/` и своим
+`references/`. Каждый скилл самодостаточен вместе со своими `references/`.
+Общие инженерные гайды и процедуры, привязанные к инструментам конкретного
+проекта, плагином не дистрибутируются (см. «Ограничения»).
 
 ### Testy MCP-сервер
 
@@ -145,7 +150,7 @@ uv run --extra dev pytest tests -q
 - Сервер поднимается и отдаёт инструменты даже без кредов Тейсти: handshake проходит,
   `testy_capabilities` и `testy_config` отвечают, а вызовы, которым нужен HTTP,
   возвращают `configuration_error`, пока `TESTY_URL` не задан в файле из шага 4.
-- В автодополнении доступны `$testy-autotest-metadata`, `$testy-manual-review`, `$testy-case-search`, `$testy-case-contract` и `$testy-review-finish`.
+- В автодополнении доступны `$testy-autotest-metadata`, `$testy-manual-review`, `$testy-case-search`, `$testy-case-contract`, `$testy-review-finish`, а также инструменты разработчика плагина `$testy-create-skill` и `$testy-case-replay`.
 - Вызов инструмента `testy_capabilities` отвечает без ошибок, и в `data.case` есть `autotest_metadata_sync`.
 - Инструмент синхронизации метаданных смонтирован как
   `mcp__testy_api_testy_autotest_metadata_sync` и требует все три входа:
@@ -161,8 +166,9 @@ uv run --extra dev pytest tests -q
 
 ## Ограничения
 
-Плагин дистрибутирует только скиллы, специфичные для Тейсти и не
-зависящие от конкретного репозитория. Всё остальное живёт по своим местам:
+Плагин дистрибутирует скиллы для работы с Тейсти и два скилла-инструмента
+разработки самого плагина; ни один из них не зависит от конкретного
+consumer-репозитория. Всё остальное живёт по своим местам:
 
 - Процедуры, зависящие от инструментов конкретного consumer codebase, остаются в его
   собственном agent tooling и документации. Для кросс-проверки дерева автотестов
@@ -191,19 +197,21 @@ uv run --extra dev pytest tests -q
 omp -p --auto-approve --cwd . '/skill:testy-create-skill <описание возможности>'
 ```
 
-Authoring-скилл живёт в `.omp/skills/testy-create-skill/` и не входит в
-установленный каталог скиллов: провайдер плагина загружает только корневой
-`skills/`, поэтому в пользовательской таблице «Скиллы» выше его нет. Поток
+Authoring-скилл живёт в `skills/testy-create-skill/` и поставляется вместе с
+плагином как инструмент разработчика плагина: он помечен
+`disable-model-invocation: true`, поэтому модель не вызывает его по своей
+инициативе, а запускается он только явной командой
+`/skill:testy-create-skill <описание возможности>`. Поток
 сначала переиспользует текущий MCP-каталог checkout, а когда нужной операции в
 нём нет — расширяет только существующий сервер `api` полным cutover
 (`TestyService`, `tool_definitions()`, dispatch, `TestyMcpClient`, package tests,
 `capabilities()`, версии пакета и плагина) и прогоняет машинные гейты
-`.omp/skills/testy-create-skill/scripts/skill_gate.py` в фазах `draft` и
+`skills/testy-create-skill/scripts/skill_gate.py` в фазах `draft` и
 `release`, unit-тесты гейта и package suite. Нормативные правила — в
-`.omp/skills/testy-create-skill/references/skill_authoring_standard.md`.
+`skills/testy-create-skill/references/skill_authoring_standard.md`.
 
 Живую MCP-поверхность проверяет раннер
-`.omp/skills/testy-create-skill/scripts/mcp_smoke.py`: он поднимает checkout как
+`skills/testy-create-skill/scripts/mcp_smoke.py`: он поднимает checkout как
 STDIO MCP-сервер, сверяет `tools/list` с каталогом checkout и вызывает
 поверхность по протоколу — чтение на безопасном входе и, по явному разрешению,
 обратимую запись с возвратом исходного состояния. Креды Тейсти и идентификатор
@@ -214,8 +222,8 @@ STDIO MCP-сервер, сверяет `tools/list` с каталогом checko
 `mcp_smoke: blocked`, и релизный коммит не создаётся.
 
 ```bash
-uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smoke.py --repo-root .
-uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smoke.py --repo-root . \
+uv run --project testy-mcp python skills/testy-create-skill/scripts/mcp_smoke.py --repo-root .
+uv run --project testy-mcp python skills/testy-create-skill/scripts/mcp_smoke.py --repo-root . \
   --case-id <обратимый кейс> --allow-write
 ```
 
@@ -224,26 +232,26 @@ uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smo
 плагина нет.
 
 Поверхность плагина глазами потребителя измеряет replay-раннер
-`.omp/skills/testy-case-replay/scripts/replay_runner.py`: он прогоняет корпус
-юзеркейсов `.omp/skills/testy-case-replay/cases.jsonl` свежими сессиями OMP, где
+`skills/testy-case-replay/scripts/replay_runner.py`: он прогоняет корпус
+юзеркейсов `skills/testy-case-replay/cases.jsonl` свежими сессиями OMP, где
 каждая сессия получает один пользовательский запрос и заканчивается
 структурированным ревью использованной поверхности. Раннер ничего не пишет в
 репозиторий: binding и артефакты прогона живут вне него, а write-кейсы работают
 только в песочном проекте, трогают лишь то, что создали сами, и возвращают
 песочницу к состоянию до прогона — это проверяют два read-only снимка песочницы,
 снятые до и после записи. Нормативные правила прогона — в
-`.omp/skills/testy-case-replay/references/replay_standard.md`, карта поверхности —
-в `.omp/skills/testy-case-replay/references/functionality_map.md`.
+`skills/testy-case-replay/references/replay_standard.md`, карта поверхности —
+в `skills/testy-case-replay/references/functionality_map.md`.
 
 Корпус не должен отставать от каталога: гейт
-`.omp/skills/testy-case-replay/scripts/corpus_gate.py` сверяет его с
+`skills/testy-case-replay/scripts/corpus_gate.py` сверяет его с
 `tool_definitions()` checkout и отвергает корпус, в котором появился неизвестный
 инструмент или не покрыт инструмент каталога. Unit-тесты раннера и гейта лежат в
-`.omp/skills/testy-case-replay/tests/` и запускаются без живого Тейсти:
+`skills/testy-case-replay/tests/` и запускаются без живого Тейсти:
 
 ```bash
-uv run --project testy-mcp python .omp/skills/testy-case-replay/scripts/corpus_gate.py --repo-root .
-uv run --project testy-mcp python -m unittest discover -s .omp/skills/testy-case-replay/tests -p 'test_*.py'
+uv run --project testy-mcp python skills/testy-case-replay/scripts/corpus_gate.py --repo-root .
+uv run --project testy-mcp python -m unittest discover -s skills/testy-case-replay/tests -p 'test_*.py'
 ```
 
 Важно про релизный гейт: `skill_gate.py` проверяет **предстоящий** релиз, поэтому
@@ -254,7 +262,7 @@ uv run --project testy-mcp python -m unittest discover -s .omp/skills/testy-case
 Выпуск версии:
 
 1. Версии плагина и Python-пакета независимы. Для этого релиза plugin
-   distribution version — `0.2.49` в `.claude-plugin/plugin.json` и в entry
+   distribution version — `0.2.50` в `.claude-plugin/plugin.json` и в entry
    `plugins[0].version` каталога; package version — `0.2.33` в
    `testy-mcp/pyproject.toml`.
 2. Любое пользовательское изменение плагина — скиллы, документация, манифесты,
@@ -263,12 +271,12 @@ uv run --project testy-mcp python -m unittest discover -s .omp/skills/testy-case
 3. Версия плагина задаёт identity установки и кэш OMP:
    `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
    Python-пакета, поэтому для этого релиза он должен сообщать `0.2.33`, а
-   identity установки и каталога — `0.2.49`.
+   identity установки и каталога — `0.2.50`.
 4. Добавить запись о релизе в `CHANGELOG.md` (тем же коммитом, что и повышение
    версий).
 5. Создать annotated tag `v<plugin version>` на коммите релиза. Опубликованный
    тег не переставляется, не пересоздаётся и не переиспользуется: новая правка —
-   тег `v0.2.16` … `v0.2.49` уже опубликованы).
+   тег `v0.2.16` … `v0.2.50` уже опубликованы).
 6. Перед публикацией выполнить машинную проверку метаданных, package identity и
    согласованности релиза:
 

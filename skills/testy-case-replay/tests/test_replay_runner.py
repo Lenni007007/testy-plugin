@@ -405,6 +405,13 @@ class ProvisionAnchorTests(unittest.TestCase):
         result.update(extra)
         return result
 
+    def test_label_objects_and_names_are_both_accepted(self) -> None:
+        """Метки ревью принимаются и объектами, и именами"""
+
+        self.assertEqual(self.provision(self.valid_result(review_labels=[{"id": 9, "name": "status:new"}])), 0)
+        binding = json.loads(self.binding_path.read_text(encoding="utf-8"))
+        self.assertEqual(binding["review_case_id"], 5501)
+
     def test_usable_provisioning_updates_the_binding(self) -> None:
         """Корректный provisioning пишет id якоря, ревью и доказательство фикстуры"""
 
@@ -1481,7 +1488,7 @@ class ScenarioCatalogGateTests(unittest.TestCase):
             "def test_alpha():\n    pass\n\n\nclass TestBeta:\n    def test_gamma(self):\n        pass\n",
             encoding="utf-8",
         )
-        self.catalog_dir = self.repo / ".omp/skills/testy-case-replay"
+        self.catalog_dir = self.repo / "skills/testy-case-replay"
         self.catalog_dir.mkdir(parents=True)
         self.catalog_path = self.catalog_dir / "business_scenarios.jsonl"
         self.cases_path = self.repo / "cases.jsonl"
@@ -2303,7 +2310,7 @@ class ClassifyScenariosTests(unittest.TestCase):
         )
         self.snapshot = self.tmp / "snapshot.json"
         self.snapshot.write_text(json.dumps(self.snapshot_payload()), encoding="utf-8")
-        self.service = Path(__file__).resolve().parents[4] / "testy-mcp/testy_mcp/_service.py"
+        self.service = Path(__file__).resolve().parents[3] / "testy-mcp/testy_mcp/_service.py"
 
     def snapshot_payload(self) -> dict:
         """Собирает минимальный upstream-снимок с одним коллекционным маршрутом"""
@@ -2447,7 +2454,7 @@ class ClassifyScenariosTests(unittest.TestCase):
     def test_worksheet_must_stay_outside_the_repository(self) -> None:
         """Worksheet внутри репозитория отвергается проверкой области"""
 
-        repo = Path(__file__).resolve().parents[4]
+        repo = Path(__file__).resolve().parents[3]
         self.write(self.row(CLASSIFY_CASE_ROW))
         stream = io.StringIO()
         with contextlib.redirect_stdout(stream):

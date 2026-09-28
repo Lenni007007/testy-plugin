@@ -1,7 +1,7 @@
 ---
 name: testy-create-skill
-description: Repository-local authoring workflow for creating a complete shipped Testy plugin capability from a user request, reusing or extending the existing Testy MCP server as required. Use explicitly in the testy-plugin source repository.
-compatibility: Requires the testy-plugin source repository, uv, and Python 3.12 for repository checks.
+description: Repository tooling for the testy plugin source. Turn one user request into one shipped Testy capability — a consumer skill and, only when the current catalog cannot serve the request, the minimal extension of the single testy-mcp server — and carry it through the machine gates to a release commit and an annotated tag. Use when a request must become a shipped Testy capability, or when an existing MCP surface must grow one.
+compatibility: Requires the testy-plugin source repository: the git checkout with testy-mcp/, plus uv, git, and Python 3.12 for the repository checks.
 disable-model-invocation: true
 ---
 
@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 Turn one user request into one shipped Testy capability: a consumer skill under `skills/` and, only when the current catalog cannot serve the request, the minimal extension of the single `testy-mcp` server that skill needs. The workflow owns the whole cutover — skill, MCP service, server, client, tests, package and plugin versions, release commit and annotated tag.
 
-Run it only inside the `testy-plugin` source repository, invoked explicitly as `/skill:testy-create-skill <request>`. It is developer tooling, not a consumer skill: it lives in `.omp/skills/`, the installed plugin discovers only the root `skills/` tree, and it is never added to the README skill table. The built-in `manage_skill`/`learn` helpers are not a substitute: they write to `~/.omp/agent/managed-skills`, emit a reduced frontmatter, and cannot edit an authored skill.
+Run it only inside the `testy-plugin` source repository, invoked explicitly as `/skill:testy-create-skill <request>`. It is a contributor skill, not a consumer skill: it ships inside the plugin but is hidden from automatic invocation by `disable-model-invocation: true`, so it runs only when the user asks for it by the explicit command. The built-in `manage_skill`/`learn` helpers are not a substitute: they write to `~/.omp/agent/managed-skills`, emit a reduced frontmatter, and cannot edit an authored skill.
 
 ## Input
 
@@ -42,7 +42,7 @@ Read before step 1:
 The source of truth for what Testy can do is the current checkout, not the plugin mounted in this session: the mounted copy can lag the working branch. Read the catalog of the checkout with the gate command and use it for every tool decision:
 
 ```
-uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/skill_gate.py catalog --repo-root .
+uv run --project testy-mcp python skills/testy-create-skill/scripts/skill_gate.py catalog --repo-root .
 ```
 
 It prints `{"status": "ready", "tools": [{"name": ..., "description": ..., "required": [...], "properties": [...], "read_only": ..., "destructive": ..., "idempotent": ..., "open_world": ...}]}` and imports `tool_definitions()` from `<repo-root>/testy-mcp` with `TESTY_ENV_FILE` pointed at a missing path, so it reads no credentials and creates no settings file. Build the mapping `user operation → existing testy_* tool → required inputs → readOnly/destructive/idempotent` from that output.
@@ -58,14 +58,14 @@ The authored skill itself never calls Testy directly. It reaches Testy only thro
    - `skill-only` — every operation is already covered by an existing tool with the needed safety contract;
    - `mcp-extension` — the operation is missing, or client-side orchestration cannot deliver one verified and idempotent write, a concurrency gate, or safe partial-failure behaviour. Extend the existing `testy-mcp` server with a full canonical cutover; never add a second server.
 5. Reuse existing owners first: metadata binding through `testy_autotest_metadata_sync`, the current plan-test status through `testy_plan_test_status_set`, a complete review payload through `testy_review_bundle`, an offline case envelope through `testy_case_snapshot`. In `mcp-extension` the new compound tool gets one subject-matter owner method in `TestyService`; no skill-side copy of that logic.
-6. Create `skills/<name>/SKILL.md` per the standard. Declare the inputs as prose in `## Input` and let the MCP tool schema validate them: never place a harness argument placeholder (`$ARGUMENTS`, `$N`, `$@`, `${CLAUDE_*}`) in the skill text, because only Claude Code and the OMP command layer substitute it and every other harness leaves it literal. Add `references/<topic>_standard.md` only for normative rules, tables, or an output format, and `scripts/*.py` only for deterministic local processing of non-Test data: standard library only, no Testy or HTTP access, invoked by a path relative to the skill root. Every remote Testy operation stays an MCP call.
+6. Create `skills/<name>/SKILL.md` per the standard. Declare the inputs as prose in `## Input` and let the MCP tool schema validate them: never place a harness argument placeholder — the Claude Code named-argument and indexed forms, a `${CLAUDE_*}` variable, or the OMP command form — in the skill text, because only Claude Code and the OMP command layer substitute it and every other harness leaves it literal. The standard lists the exact rejected spellings. Add `references/<topic>_standard.md` only for normative rules, tables, or an output format, and `scripts/*.py` only for deterministic local processing of non-Test data: standard library only, no Testy or HTTP access, invoked by a path relative to the skill root. Every remote Testy operation stays an MCP call.
 7. Read the neighbouring `skills/*/SKILL.md`. When the new owner becomes the next stage of an existing workflow, update that skill's `Workflow` and `Related Sources`. When the contract belongs to `testy-case-contract`, or a write belongs to `testy-autotest-metadata`, the new skill delegates instead of restating normative text or a write sequence.
 8. Run the draft gate with the chosen scope:
 
 ```
-uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/skill_gate.py check \
+uv run --project testy-mcp python skills/testy-create-skill/scripts/skill_gate.py check \
   --repo-root . --skill testy-<name> --scope skill-only --phase draft --base-ref HEAD
-uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/skill_gate.py check \
+uv run --project testy-mcp python skills/testy-create-skill/scripts/skill_gate.py check \
   --repo-root . --skill testy-<name> --scope mcp-extension \
   --tool testy_<name> --capability <domain>:<operation> --phase draft --base-ref HEAD
 ```
@@ -74,10 +74,10 @@ Fix every reported error and re-run until `status` is `ready`. Then update the r
 9. Run the release gate, then the authoring-gate unit tests, the package suite, and the README release-metadata check:
 
 ```
-uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/skill_gate.py check \
+uv run --project testy-mcp python skills/testy-create-skill/scripts/skill_gate.py check \
   --repo-root . --skill testy-<name> --scope <scope> [--tool testy_<name> --capability <domain>:<operation>] \
   --phase release --base-ref HEAD
-uv run --project testy-mcp python -m unittest discover -s .omp/skills/testy-create-skill/tests -p 'test_*.py'
+uv run --project testy-mcp python -m unittest discover -s skills/testy-create-skill/tests -p 'test_*.py'
 cd testy-mcp && uv run --extra dev pytest tests -q && cd ..
 git diff --check
 ```
@@ -85,8 +85,8 @@ git diff --check
 Then run the README heredoc "release metadata" verbatim. For `mcp-extension` run the live smoke runner, which drives the checkout as a STDIO MCP server over the protocol:
 
 ```
-uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smoke.py --repo-root .
-uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smoke.py --repo-root . \
+uv run --project testy-mcp python skills/testy-create-skill/scripts/mcp_smoke.py --repo-root .
+uv run --project testy-mcp python skills/testy-create-skill/scripts/mcp_smoke.py --repo-root . \
   --case-id <reversible case id> --allow-write
 ```
 
@@ -113,10 +113,11 @@ A blocked request is one JSON object and no file change:
 - Never write a file before the request is resolved: an unresolved request is `blocked`, not a draft.
 - Never create a second MCP server, a second server key, or a direct HTTP fallback, and never mock, stub, or no-op a Testy operation.
 - Never guess a missing input, a project id, or which "status" resource the user meant.
-- Never rely on a harness argument placeholder in a shipped skill: inputs are prose, the MCP tool schema is the validator, and the `arguments` check rejects `$ARGUMENTS`, `$N`, `$@`, and `${CLAUDE_*}`.
+- Never rely on a harness argument placeholder in a shipped skill: inputs are prose, the MCP tool schema is the validator, and the `arguments` check rejects the Claude Code, OMP, and `${CLAUDE_*}` forms listed in the standard.
+- Never ship a write capability without the write-safety contract of the standard: explicit user authorization, a fresh read of the current version before the write, verification by re-reading the written resource, the stop-after-error behaviour, the partial-failure behaviour of the sequence, and every safety argument the tool schema requires.
 - Never keep a compatibility alias, a deprecated schema, or a skill-side copy of logic that moved into `TestyService`: a cutover migrates every caller.
 - Never bump a version without a green release gate, and never move, recreate, or reuse a published tag.
-- Never add the authoring skill to the README skill table and never add a shipped skill to `.omp/skills/`.
+- Never let a contributor capability pass as a consumer one or the reverse: an authoring or repository-measurement skill keeps `disable-model-invocation: true` and is invoked only as `/skill:<name>`, while a consumer capability never carries that field.
 - Report the gate output verbatim; never summarize a red gate as ready.
 
 ## Related Sources

@@ -414,7 +414,7 @@ def source_presence(repo_root: Path | None, snapshot_paths: set[str] | None, sou
         return None
     if not (repo_root / relative).is_file():
         return f"{relative} is absent from the checkout"
-    if kind == "shipped_skill" and not (relative.startswith("skills/") or relative.startswith(".omp/skills/")):
+    if kind == "shipped_skill" and not relative.startswith("skills/"):
         return f"{relative} is not a shipped skill path"
     return None
 
@@ -804,7 +804,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="Check the replay corpus against the tool catalog")
     parser.add_argument("--repo-root", default=".")
-    parser.add_argument("--cases", default=".omp/skills/testy-case-replay/cases.jsonl")
+    parser.add_argument("--cases", default="skills/testy-case-replay/cases.jsonl")
     parser.add_argument("--scenario-catalog", default=None)
     parser.add_argument("--upstream-snapshot", default=None)
     parser.add_argument("--require-approved", action="store_true")

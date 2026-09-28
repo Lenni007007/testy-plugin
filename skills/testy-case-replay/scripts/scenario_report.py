@@ -1240,12 +1240,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repo-root", default=".", help="checkout whose catalog the runtime must match")
     parser.add_argument(
         "--upstream-snapshot",
-        default=".omp/skills/testy-case-replay/references/upstream_testy_snapshot.json",
+        default="skills/testy-case-replay/references/upstream_testy_snapshot.json",
         help="pinned upstream snapshot JSON",
     )
     parser.add_argument(
         "--scenario-catalog",
-        default=".omp/skills/testy-case-replay/business_scenarios.jsonl",
+        default="skills/testy-case-replay/business_scenarios.jsonl",
         help="canonical business scenario catalog (JSONL)",
     )
     parser.add_argument("--corpus-gate", default=None, help="corpus_gate.py JSON output")

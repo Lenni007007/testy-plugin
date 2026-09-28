@@ -1731,10 +1731,19 @@ def write_snapshot(path: Path, snapshot: dict[str, Any]) -> None:
 
 
 def default_repo_root() -> Path | None:
-    """Репозиторий относительно scripts/upstream_inventory.py"""
+    """Ищет корень checkout подъёмом от scripts/upstream_inventory.py
 
-    candidate = Path(__file__).resolve().parents[4]
-    return candidate if (candidate / "testy-mcp").is_dir() else None
+    Скрипт поставляется внутри скилла и лежит в дереве `skills/`, поэтому жёсткая
+    глубина вида `repo/skills/<skill>/scripts/` не годится: подъём ищет каталог,
+    который содержит `testy-mcp/` и является корнем git-чекаута. Вне чекаута —
+    например в установленной копии плагина, где нет ни `testy-mcp/`, ни истории —
+    возвращается None, и вызывающие решают сами.
+    """
+
+    for candidate in Path(__file__).resolve().parents:
+        if (candidate / "testy-mcp").is_dir() and (candidate / ".git").exists():
+            return candidate
+    return None
 
 
 # --------------------------------------------------------------------------

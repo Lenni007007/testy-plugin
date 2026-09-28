@@ -12,5 +12,4 @@ dist/
 build/
 
 # OMP runtime state: project-scoped plugin installs and their lockfile.
-# Authored .omp content (.omp/skills/, rules, hooks, tools, settings) stays tracked.
 .omp/plugins/

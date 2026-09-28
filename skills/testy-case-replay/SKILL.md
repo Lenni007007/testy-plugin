@@ -1,7 +1,7 @@
 ---
 name: testy-case-replay
-description: Repository-local measurement workflow that replays the Testy plugin MCP surface as a corpus of user-level cases, each in a fresh OMP session, and reports where the plugin falls short. Use explicitly in the testy-plugin source repository.
-compatibility: Requires the testy-plugin source repository, OMP, uv, and Python 3.12; a live Testy instance is required for a run.
+description: Repository tooling for the testy plugin source. Replay the plugin's MCP surface as a corpus of user-level cases, each in a fresh OMP session, and report where the plugin falls short. Use when the shipped surface must be measured, or when the case corpus must be run, extended, or re-checked against the current catalog.
+compatibility: Requires the testy-plugin source repository: the git checkout with testy-mcp/ and skills/, plus OMP, uv, and Python 3.12; a live Testy instance is required for a run.
 disable-model-invocation: true
 ---
 
@@ -14,9 +14,10 @@ it records metrics, violations, and the agent's own review; verdicts are written
 operator afterwards.
 
 Run it only inside the `testy-plugin` source repository, invoked explicitly as
-`/skill:testy-case-replay <request>`. It is developer tooling, not a consumer skill: it
-lives in `.omp/skills/`, the installed plugin discovers only the root `skills/` tree, and
-it is never added to the README skill table.
+`/skill:testy-case-replay <request>`. It is a contributor skill, not a consumer skill: it
+ships inside the plugin but is hidden from automatic invocation by
+`disable-model-invocation: true`, so it runs only when the user asks for it by the explicit
+command.
 
 ## Input
 
@@ -76,8 +77,8 @@ the binding before launching a session.
    anchor is reused and stays visible; one-off fixtures are created and removed inside the
    run, and a write case never touches an entity it did not create.
 5. Run the corpus: `uv run --project testy-mcp python
-   .omp/skills/testy-case-replay/scripts/replay_runner.py --repo-root . --cases
-   .omp/skills/testy-case-replay/cases.jsonl --binding <file> --out <dir>
+   skills/testy-case-replay/scripts/replay_runner.py --repo-root . --cases
+   skills/testy-case-replay/cases.jsonl --binding <file> --out <dir>
    [--stage <n>] [--case <id>]... [--allow-write] [--allow-irreversible]`. A write run is
    bracketed by two read-only sandbox snapshots, and a difference between them fails the
    run; an interrupted run is re-checked with `--snapshot`, whose gate passes only on
@@ -164,6 +165,8 @@ only `observed` says what the run really exercised.
 - `business_scenarios.jsonl` — canonical scenario catalog with owner-review status and evidence requirements
 - `scripts/classify_scenarios.py` — cluster classification and the signable owner worksheet
 - `references/upstream_testy_snapshot.json` — pinned upstream denominator; rebuild/check with `scripts/upstream_inventory.py`
+- `references/upstream_route_fingerprint.json` — pinned route fingerprint of the pinned upstream commit, rebuilt by the same script and checked by `scripts/corpus_gate.py`
+- `scripts/corpus_gate.py` — corpus gate: the corpus against the checkout catalog and the pinned upstream snapshot
 - `scripts/scenario_report.py` — redacted join-report for scenario specification and live evidence
 - `scripts/replay_runner.py` — the runner
-- `.omp/skills/testy-create-skill/scripts/mcp_smoke.py` — the credential-scope rule reused here
+- `testy-create-skill` — the sibling contributor skill whose `mcp_smoke.py` defines the credential-scope rule reused here

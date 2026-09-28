@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Проверяет структуру, MCP-поверхности и релизные метаданные авторского скилла Testy
+"""Проверяет структуру, MCP-поверхности и релизные метаданные скиллов Testy
+
+Гейт знает два класса скиллов: consumer — поставляемый скилл, который ходит в Testy
+только через MCP-сервер плагина, и contributor — инструмент разработчика самого
+плагина, помеченный `disable-model-invocation: true`. Класс задаёт контракт
+frontmatter и набор применимых проверок: правила доступа к Testy и запрет
+нестандартных импортов в скриптах — контракт consumer-класса.
 
 Гейты работают только на стандартной библиотеке. Каталог инструментов читается
 импортом текущего checkout, base-снимки — через `git show`, без импорта и
@@ -28,6 +34,9 @@ NAME_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 DESCRIPTION_PREFIX = "Shipped by the testy plugin and needs its MCP server."
 COMPATIBILITY_PREFIX = "Requires the testy plugin:"
 FRONTMATTER_FIELDS = ("name", "description", "compatibility")
+CONTRIBUTOR_FIELD = "disable-model-invocation"
+CONTRIBUTOR_DESCRIPTION_PREFIX = "Repository tooling for the testy plugin source."
+CONTRIBUTOR_COMPATIBILITY_PREFIX = "Requires the testy-plugin source repository:"
 REQUIRED_SECTIONS = ("Input", "Testy access", "Workflow", "Output", "Rules", "Related Sources")
 SECTION_ORDER = ("Input", "Required Context", "Testy access", "Workflow", "Output", "Rules", "Related Sources")
 CALL_SECTIONS = ("Testy access", "Workflow")
@@ -73,9 +82,9 @@ COMMON_RELEASE_PATHS = (
     "README.md",
     "CHANGELOG.md",
     "AGENTS.md",
+    ".gitignore",
     ".claude-plugin/plugin.json",
     ".claude-plugin/marketplace.json",
-    ".omp/skills/",
 )
 ALLOWED_RELEASE_PATHS = {
     "skill-only": COMMON_RELEASE_PATHS,
@@ -154,9 +163,27 @@ def _git_show(repo_root: Path, base_ref: str, relative: str) -> str | None:
 
 
 def changed_paths(repo_root: Path, base_ref: str) -> set[str]:
-    """Возвращает пути, отличающиеся от base-ref, вместе с неотслеживаемыми файлами"""
+    """Возвращает пути, отличающиеся от base-ref, вместе с неотслеживаемыми файлами
+
+    Переименования раскрываются намеренно: гейт видит и старый, и новый путь, поэтому
+    перенос файла из `testy-mcp/` не спрячется за парой.
+    """
 
     tracked = _run_git(repo_root, "diff", "--name-only", "--no-renames", base_ref).splitlines()
+    untracked = _run_git(repo_root, "ls-files", "--others", "--exclude-standard").splitlines()
+    return {line.strip() for line in (*tracked, *untracked) if line.strip()}
+
+
+def released_paths(repo_root: Path, base_ref: str) -> set[str]:
+    """Возвращает пути для проверки релизной области: переименование — это новый путь
+
+    Здесь переименования определяются, а не раскрываются: перенос файла внутри
+    разрешённых путей виден одним новым путём, поэтому переезд скилла в `skills/` не
+    читается как изменение вне области. Удаление файла без пары остаётся изменением и
+    по-прежнему проверяется.
+    """
+
+    tracked = _run_git(repo_root, "diff", "--name-only", base_ref).splitlines()
     untracked = _run_git(repo_root, "ls-files", "--others", "--exclude-standard").splitlines()
     return {line.strip() for line in (*tracked, *untracked) if line.strip()}
 
@@ -391,10 +418,8 @@ def _parse_body(body: str) -> SkillBody:
 
 def _declared_skills(repo_root: Path) -> dict[str, list[str]]:
     declared: dict[str, list[str]] = {}
-    for base in ("skills", ".omp/skills"):
-        root = repo_root / base
-        if not root.is_dir():
-            continue
+    root = repo_root / "skills"
+    if root.is_dir():
         for path in sorted(root.glob("*/SKILL.md")):
             try:
                 name = parse_frontmatter(path).get("name", "")
@@ -441,10 +466,24 @@ def _validate_name(report: Report, repo_root: Path, skill_name: str) -> bool:
     return True
 
 
+def skill_class(fields: dict[str, str]) -> str:
+    """Определяет класс скилла по frontmatter: consumer или contributor
+
+    Класс задаёт единственное поле: contributor-скилл помечен
+    `disable-model-invocation: true`, поэтому модель не вызывает его сама, и запуск
+    возможен только явной командой `/skill:<name>`. Любое другое значение поля —
+    в том числе `false` — класса не объявляет, и поле становится недопустимым.
+    """
+
+    return "contributor" if fields.get(CONTRIBUTOR_FIELD) == "true" else "consumer"
+
+
 def _validate_frontmatter(report: Report, skill_name: str, fields: dict[str, str]) -> str:
     report.check("frontmatter")
+    contributor = skill_class(fields) == "contributor"
+    allowed = set(FRONTMATTER_FIELDS) | ({CONTRIBUTOR_FIELD} if contributor else set())
     missing = [name for name in FRONTMATTER_FIELDS if name not in fields]
-    extra = sorted(set(fields) - set(FRONTMATTER_FIELDS))
+    extra = sorted(set(fields) - allowed)
     if missing:
         report.fail("frontmatter", f"missing fields: {', '.join(missing)}")
     if extra:
@@ -452,19 +491,21 @@ def _validate_frontmatter(report: Report, skill_name: str, fields: dict[str, str
     if fields.get("name") != skill_name:
         report.fail("frontmatter", f"name must equal the skill directory name {skill_name!r}")
     description = fields.get("description", "")
-    if not description.startswith(DESCRIPTION_PREFIX):
-        report.fail("frontmatter", f"description must start with {DESCRIPTION_PREFIX!r}")
+    description_prefix = CONTRIBUTOR_DESCRIPTION_PREFIX if contributor else DESCRIPTION_PREFIX
+    if not description.startswith(description_prefix):
+        report.fail("frontmatter", f"description must start with {description_prefix!r}")
     if "Use when" not in description:
         report.fail("frontmatter", "description must contain 'Use when'")
     if len(description) > 1024:
         report.fail("frontmatter", f"description is {len(description)} characters; the limit is 1024")
     compatibility = fields.get("compatibility", "")
-    if not compatibility.startswith(COMPATIBILITY_PREFIX):
-        report.fail("frontmatter", f"compatibility must start with {COMPATIBILITY_PREFIX!r}")
+    compatibility_prefix = CONTRIBUTOR_COMPATIBILITY_PREFIX if contributor else COMPATIBILITY_PREFIX
+    if not compatibility.startswith(compatibility_prefix):
+        report.fail("frontmatter", f"compatibility must start with {compatibility_prefix!r}")
     return description
 
 
-def _validate_sections(report: Report, parsed: SkillBody, text: str) -> None:
+def _validate_sections(report: Report, parsed: SkillBody, text: str, *, contributor: bool) -> None:
     report.check("sections")
     if len(parsed.titles) != 1:
         report.fail("sections", f"the body needs exactly one '# ' title, found {len(parsed.titles)}")
@@ -485,6 +526,12 @@ def _validate_sections(report: Report, parsed: SkillBody, text: str) -> None:
     for name in REQUIRED_SECTIONS:
         if name in parsed.sections and not parsed.sections[name]:
             report.fail("sections", f"the section '## {name}' is empty")
+    if contributor:
+        return
+    # Правила доступа ниже — контракт consumer-скилла: он ходит в Testy только через
+    # MCP-сервер. Contributor-скилл работает с исходником плагина, поэтому он вправе
+    # называть upstream-эндпоинты, путь binding'а в домашнем каталоге и запрещённый
+    # fallback (`curl`) — на них эти же правила и ссылаются.
     access = parsed.sections.get("Testy access", "")
     if "testy_config" not in access:
         report.fail("sections", "'## Testy access' must read the connection context with testy_config")
@@ -511,6 +558,12 @@ def _validate_argument_placeholders(report: Report, text: str) -> None:
             )
 
 
+def _skill_files(root: Path) -> list[Path]:
+    """Перечисляет файлы подсистемы скилла, пропуская байткод-кэш"""
+
+    return [path for path in sorted(root.rglob("*")) if path.is_file() and "__pycache__" not in path.parts]
+
+
 def _validate_assets(report: Report, directory: Path, text: str) -> None:
     report.check("assets")
     referenced = set(ASSET_REFERENCE.findall(text))
@@ -524,21 +577,17 @@ def _validate_assets(report: Report, directory: Path, text: str) -> None:
         root = directory / base
         if not root.is_dir():
             continue
-        present.update(
-            str(path.relative_to(directory)) for path in sorted(root.rglob("*")) if path.is_file()
-        )
+        present.update(str(path.relative_to(directory)) for path in _skill_files(root))
     for orphan in sorted(present - referenced):
         report.fail("assets", f"{orphan} is not mentioned in SKILL.md")
 
 
-def _validate_scripts(report: Report, directory: Path) -> None:
+def _validate_scripts(report: Report, directory: Path, *, contributor: bool) -> None:
     report.check("scripts")
     root = directory / "scripts"
     if not root.is_dir():
         return
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
+    for path in _skill_files(root):
         relative = path.relative_to(directory)
         if path.suffix != ".py":
             report.fail("scripts", f"{relative} must be a Python file")
@@ -547,6 +596,12 @@ def _validate_scripts(report: Report, directory: Path) -> None:
             tree = ast.parse(path.read_text(encoding="utf-8"))
         except (SyntaxError, UnicodeDecodeError) as error:
             report.fail("scripts", f"{relative} is not valid Python: {error}")
+            continue
+        if contributor:
+            # Инструмент репозитория по устройству импортирует соседние скрипты того же
+            # скилла, пакет `testy_mcp` и MCP SDK: он собирает и измеряет checkout, а не
+            # ходит в Testy через MCP. Запрет на нестандартные импорты — контракт
+            # consumer-скилла.
             continue
         for module in _imported_modules(tree):
             top = module.split(".")[0]
@@ -604,7 +659,7 @@ def _validate_changed_paths(
     if phase != "release":
         return
     allowed = ALLOWED_RELEASE_PATHS[scope]
-    for path in sorted(changed_paths(repo_root, base_ref)):
+    for path in sorted(released_paths(repo_root, base_ref)):
         if not any(path == entry or path.startswith(entry) for entry in allowed):
             report.fail("changed-paths", f"{path} is outside the {scope} release scope")
 
@@ -791,11 +846,12 @@ def validate_draft(
         report.fail("frontmatter", str(error))
         return report
     description = _validate_frontmatter(report, skill_name, fields)
+    contributor = skill_class(fields) == "contributor"
     parsed = _parse_body(body)
-    _validate_sections(report, parsed, text)
+    _validate_sections(report, parsed, text, contributor=contributor)
     _validate_argument_placeholders(report, text)
     _validate_assets(report, skill_file.parent, text)
-    _validate_scripts(report, skill_file.parent)
+    _validate_scripts(report, skill_file.parent, contributor=contributor)
     _validate_tool_catalog(report, parsed, text, description, catalog_index)
     _validate_changed_paths(report, repo_root, scope, base_ref, phase)
     if scope == "mcp-extension":
@@ -948,6 +1004,29 @@ def _blocked_payload(phase: str, scope: str, skill: str, tools: list[str], messa
     }
 
 
+def repository_error(repo_root: Path) -> str | None:
+    """Проверяет, что --repo-root указывает на git-чекаут исходников плагина
+
+    Скилл поставляется в составе плагина, поэтому его скрипт можно запустить и из
+    установленной копии, где нет ни `testy-mcp/`, ни git-истории: тогда гейт обязан
+    ответить понятной ошибкой вместо стектрейса `git`.
+    """
+
+    if not (repo_root / "testy-mcp").is_dir():
+        return f"{repo_root} is not a testy-plugin source checkout: testy-mcp/ is missing"
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as error:
+        return f"git is not available: {error}"
+    if completed.returncode != 0 or completed.stdout.strip() != "true":
+        return f"{repo_root} is not a git checkout: the gate reads base snapshots from git"
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Machine gates for authoring Testy plugin skills")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -963,6 +1042,11 @@ def main(argv: list[str] | None = None) -> int:
     check_parser.add_argument("--capability", action="append", default=[])
     arguments = parser.parse_args(argv)
     repo_root = Path(arguments.repo_root).resolve()
+    root_error = repository_error(repo_root)
+    if root_error is not None:
+        payload = {"status": "blocked", "command": arguments.command, "checks": [], "errors": [root_error]}
+        print(json.dumps(payload, ensure_ascii=False))
+        return 1
     if arguments.command == "catalog":
         catalog = collect_tool_catalog(repo_root)
         print(json.dumps({"status": "ready", "tools": [_public_tool(item) for item in catalog]}, ensure_ascii=False))

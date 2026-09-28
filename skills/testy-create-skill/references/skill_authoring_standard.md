@@ -1,6 +1,6 @@
 # Shipped Skill Authoring Standard
 
-Normative rules for a capability created through `/skill:testy-create-skill`. The authoring `SKILL.md` holds the procedure; this file holds the rules that procedure enforces. Everything here is repository-local developer tooling: a shipped skill never depends on this file, and this file never becomes part of the installed plugin.
+Normative rules for a capability created through `/skill:testy-create-skill`. The authoring `SKILL.md` holds the procedure; this file holds the rules that procedure enforces. This file ships inside the plugin as the reference of a contributor skill, but a consumer skill never depends on it: it carries every rule it needs in its own `SKILL.md` or `references/`.
 
 ## 1. Admission and ownership
 
@@ -10,6 +10,8 @@ A new skill enters the root `skills/` tree only when every statement below holds
 - it needs no file from this repository and no file from a consuming repository, with one exception: a project calibration ships inside the skill that reads it (`skills/<name>/references/`), declares the project it calibrates, and is treated as not applicable elsewhere;
 - it owns a contract or a write sequence that no existing skill already owns;
 - every operation it needs either exists in the current MCP catalog or can be added to the existing `testy-mcp` server.
+
+A contributor skill is admitted by a different test: it exists to build, verify, or measure this plugin's own source, it must stay self-contained inside the plugin — it may require `testy-mcp/`, the shared `skills/` tree, and its own `references/`, but nothing outside the repository — and it declares its class in the frontmatter. Everything else in this section describes a consumer capability.
 
 Ownership is exclusive. Before creating a skill, name the existing owners of the neighbouring surfaces and delegate to them instead of restating them:
 
@@ -45,7 +47,9 @@ A request that leaves both meanings possible is `ambiguous_request`. Authoring a
 
 ### Frontmatter
 
-Exactly three single-line fields, in this order:
+Two classes of shipped skill exist, and the frontmatter declares which one is meant:
+
+- **consumer** — a Testy-specific, repository-independent capability. Exactly three single-line fields, in this order:
 
 ```
 ---
@@ -55,9 +59,22 @@ compatibility: Requires the testy plugin: <the MCP tools or resources it needs>.
 ---
 ```
 
+- **contributor** — repository tooling that builds, verifies, or measures this plugin's own source. The same three fields plus one:
+
+```
+---
+name: <name>
+description: Repository tooling for the testy plugin source. <what it does>. Use when <triggers>.
+compatibility: Requires the testy-plugin source repository: <what it needs from the checkout>.
+disable-model-invocation: true
+---
+```
+
+`disable-model-invocation: true` is the only field that establishes the contributor class, and it is the reason the harness never offers such a skill for automatic invocation: only an explicit `/skill:<name>` runs it. Any other value leaves the class undeclared, so the field is not part of the frontmatter of any class and the gate reports it as `unsupported fields`.
+
 - `name` equals the directory name, starts with `testy-`, matches `^[a-z0-9]+(?:-[a-z0-9]+)*$`, and is at most 64 characters.
-- `description` is at most 1024 characters, starts with the fixed provenance sentence `Shipped by the testy plugin and needs its MCP server.`, and contains `Use when` followed by the trigger phrases. A read-only skill says so in the description.
-- `compatibility` starts with `Requires the testy plugin:` and names the requirement, for example the MCP server that provides the tools the skill calls.
+- `description` is at most 1024 characters, starts with the provenance sentence of its class — `Shipped by the testy plugin and needs its MCP server.` for a consumer skill, `Repository tooling for the testy plugin source.` for a contributor one — and contains `Use when` followed by the trigger phrases. A read-only skill says so in the description.
+- `compatibility` starts with `Requires the testy plugin:` for a consumer skill and with `Requires the testy-plugin source repository:` for a contributor one, and names the requirement, for example the MCP server that provides the tools the skill calls or the checkout it reads.
 - No other frontmatter field is allowed.
 
 ### Body
@@ -90,6 +107,8 @@ No other `##` section is allowed, every required section is non-empty, and no he
 
 ### Testy access
 
+This canon is the consumer canon: it exists because a consumer skill reaches Testy only through the plugin's MCP server. A contributor skill reaches the checkout instead, so its `## Testy access` states how it reads and drives the source — the gate command, the catalog import, the runner — and names no connection-context stop path.
+
 - The first Testy call is `testy_config`. When it returns `configured: false`, the skill names `settings_template`, `TESTY_URL`, and `TESTY_PROJECT_ID`, tells the user to fill them, and stops.
 - Direct HTTP, a raw request tool, reading `.env`, reading the home settings file, reading environment variables, and a fixed project id are all prohibited. The settings chain belongs to the MCP server.
 - A read-only skill uses only tools annotated `readOnlyHint=true`.
@@ -98,10 +117,10 @@ No other `##` section is allowed, every required section is non-empty, and no he
 ### Inputs, paths, and assets
 
 - Every input and every ambiguity is named explicitly; a missing value is asked for, never guessed or defaulted.
-- Inputs are prose. The skill names them in `## Input`, the model resolves them from the request text, and the MCP tool schema is the validator: a value that needs real validation, such as a project status name, is passed to the tool as-is and checked there. A harness argument placeholder is prohibited, because it is a Claude Code or OMP extension that silently stays literal in the other harnesses: `$ARGUMENTS`, `$ARGUMENTS[N]`, `$N`, `$@`, and a `${CLAUDE_*}` variable are all rejected by the `arguments` check. The harness-only frontmatter fields `argument-hint` and `arguments` are rejected by the `frontmatter` check.
+- Inputs are prose. The skill names them in `## Input`, the model resolves them from the request text, and the MCP tool schema is the validator: a value that needs real validation, such as a project status name, is passed to the tool as-is and checked there. A harness argument placeholder is prohibited, because it is a Claude Code or OMP extension that silently stays literal in the other harnesses: `$ARGUMENTS`, `$ARGUMENTS[N]`, `$N`, `$@`, and a `${CLAUDE_*}` variable are all prohibited, and the `arguments` check rejects each form it finds in the text. The harness-only frontmatter fields `argument-hint` and `arguments` are rejected by the `frontmatter` check.
 - A caller-supplied path such as `--codebase <path>` is a valid input, but a shipped skill must not require a specific consumer tree, must not store its path, and must not store its contract inside the plugin.
 - Reference files and scripts live inside the skill root (`references/`, `scripts/`), are referenced from `SKILL.md` by a path relative to the skill root, and no file under those directories may be unreferenced. Path traversal outside the skill root is prohibited.
-- A skill script is a Python file that imports only the standard library, uses no network module, and never talks to Testy or any HTTP endpoint. All remote Testy operations are MCP calls.
+- A consumer script is a Python file that imports only the standard library, uses no network module, and never talks to Testy or any HTTP endpoint: all its remote Testy operations are MCP calls. A contributor script is repository tooling — it may import its sibling scripts, the `testy_mcp` package, and the packages the checkout declares, because it builds and measures that checkout.
 - Every sibling skill named in `SKILL.md` exists.
 
 ### Write safety
@@ -130,8 +149,8 @@ Automatic retry after a `conflict` or a blocked result is prohibited. A skill th
 7. After the suite is green, run the live smoke runner, which raises the current checkout as a STDIO MCP server, confirms the handshake package version and `tools/list` against the checkout catalog, and then calls the surface over the protocol:
 
 ```
-uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smoke.py --repo-root .
-uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/mcp_smoke.py --repo-root . \
+uv run --project testy-mcp python skills/testy-create-skill/scripts/mcp_smoke.py --repo-root .
+uv run --project testy-mcp python skills/testy-create-skill/scripts/mcp_smoke.py --repo-root . \
   --case-id <reversible case id> --allow-write
 ```
 
@@ -140,18 +159,18 @@ A read tool is called on a real safe input; a write tool is called with `dry_run
 
 ## 4. Gate contract
 
-`.omp/skills/testy-create-skill/scripts/skill_gate.py` is the machine gate. It uses only the standard library, reads the tool catalog by importing `tool_definitions()` from the current checkout with `TESTY_ENV_FILE` pointed at a missing path, and reads base snapshots through `git show <base-ref>:<path>` without importing or executing base code.
+`skills/testy-create-skill/scripts/skill_gate.py` is the machine gate. It uses only the standard library, reads the tool catalog by importing `tool_definitions()` from the current checkout with `TESTY_ENV_FILE` pointed at a missing path, and reads base snapshots through `git show <base-ref>:<path>` without importing or executing base code.
 
-`.omp/skills/testy-create-skill/scripts/mcp_smoke.py` is the second authoring script and the only one that speaks the MCP protocol: it reuses the gate's catalog reader, drives the real STDIO server, and never writes a file. It takes its credentials and its reversible case id from outside the repository, prints one JSON object, and exits 0 only for `status: verified`. Its offline branches are covered by `.omp/skills/testy-create-skill/tests/test_mcp_smoke.py`.
+`skills/testy-create-skill/scripts/mcp_smoke.py` is the second authoring script and the only one that speaks the MCP protocol: it reuses the gate's catalog reader, drives the real STDIO server, and never writes a file. It takes its credentials and its reversible case id from outside the repository, prints one JSON object, and exits 0 only for `status: verified`. Its offline branches are covered by `skills/testy-create-skill/tests/test_mcp_smoke.py`.
 
 ```
-uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/skill_gate.py catalog --repo-root .
-uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/skill_gate.py check \
+uv run --project testy-mcp python skills/testy-create-skill/scripts/skill_gate.py catalog --repo-root .
+uv run --project testy-mcp python skills/testy-create-skill/scripts/skill_gate.py check \
   --repo-root . --skill testy-<name> --scope skill-only --phase draft --base-ref HEAD
-uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/skill_gate.py check \
+uv run --project testy-mcp python skills/testy-create-skill/scripts/skill_gate.py check \
   --repo-root . --skill testy-<name> --scope mcp-extension \
   --tool testy_<name> --capability <domain>:<operation> --phase draft --base-ref HEAD
-uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/skill_gate.py check \
+uv run --project testy-mcp python skills/testy-create-skill/scripts/skill_gate.py check \
   --repo-root . --skill testy-<name> --scope <scope> [--tool testy_<name> --capability <domain>:<operation>] \
   --phase release --base-ref HEAD
 ```
@@ -164,14 +183,16 @@ uv run --project testy-mcp python .omp/skills/testy-create-skill/scripts/skill_g
 
 Checks reported under each name:
 
+A check applies to both classes unless the row says otherwise. `--repo-root` must be a git checkout of the plugin source with `testy-mcp/`; for any other directory the gate reports `blocked` with one clear error instead of raising `git`.
+
 | Check | Contract |
 | --- | --- |
-| `name` | `testy-` prefix, kebab-case, at most 64 characters, `skills/<name>/SKILL.md` present, name declared by exactly one skill (root `skills/` and `.omp/skills/`) |
-| `frontmatter` | exactly `name`, `description`, `compatibility`; description prefix, `Use when`, and the 1024-character bound; compatibility prefix |
-| `sections` | one title, non-empty ownership paragraph, the canonical sections in order and no others, non-empty required sections, the `testy_config` stop path in `## Testy access`, and no prohibited access pattern |
+| `name` | `testy-` prefix, kebab-case, at most 64 characters, `skills/<name>/SKILL.md` present, name declared by exactly one skill in the shared `skills/` tree |
+| `frontmatter` | the three required fields, the description prefix and the compatibility prefix of the skill's class, `Use when`, and the 1024-character bound; `disable-model-invocation: true` for a contributor skill, and no other field |
+| `sections` | one title, non-empty ownership paragraph, the canonical sections in order and no others, non-empty required sections; for a consumer skill also the `testy_config` stop path in `## Testy access` and no prohibited access pattern |
 | `arguments` | no harness argument placeholder in the skill text — `$ARGUMENTS`, `$ARGUMENTS[N]`, `$N`, `$@`, or `${CLAUDE_*}`: inputs are prose and the MCP tool schema validates them |
 | `assets` | every referenced `references/` and `scripts/` path exists inside the skill root, no traversal, no unreferenced file |
-| `scripts` | Python only, standard library only, no network module |
+| `scripts` | Python only; for a consumer skill also standard library only and no network module |
 | `tool-catalog` | every `testy_*` reference exists in the catalog; read-only claims use only read-only tools; a write workflow documents authorization, fresh read, verification, stop-after-error, partial failure, and every required safety argument |
 | `mcp-surfaces` | for each `--tool`: declared and new or changed against `--base-ref`, closed schema, annotations set with `openWorldHint=false`, exactly one `call_tool` key mapping to exactly one existing `TestyService` method, exactly one public `TestyMcpClient` caller (new tool: the derived name; changed tool: the preserved name), the `--capability` pair in `capabilities()`, updated `tests/test_server.py` contracts, `.mcp.json` still single-keyed on `api`, removed tools unreferenced, no alias or deprecated surface |
 | `changed-paths` | `skill-only` never touches `testy-mcp/**` or `.mcp.json`; the release phase stays inside the scope's allowed paths |
@@ -181,16 +202,18 @@ Checks reported under each name:
 
 `--tool` and `--capability` are repeatable, must be given in pairs, and are required for `mcp-extension`; `skill-only` rejects them.
 
-The authoring gate is itself covered by `unittest` fixtures in `.omp/skills/testy-create-skill/tests/test_skill_gate.py`, and the package suite owns the catalog-to-dispatch invariant for every declared tool.
+The authoring gate is itself covered by `unittest` fixtures in `skills/testy-create-skill/tests/test_skill_gate.py`, and the package suite owns the catalog-to-dispatch invariant for every declared tool.
 
 ## 5. Release contract
 
 | Scope | Version changes | Allowed diff |
 | --- | --- | --- |
-| `skill-only` | plugin patch +1 | `skills/**`, `README.md`, `CHANGELOG.md`, `AGENTS.md`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.omp/skills/**` |
+| `skill-only` | plugin patch +1 | `skills/**`, `README.md`, `CHANGELOG.md`, `AGENTS.md`, `.gitignore`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` |
 | `mcp-extension` | package patch +1 and plugin patch +1 | the `skill-only` set plus `.mcp.json`, `testy-mcp/pyproject.toml`, `testy-mcp/uv.lock`, `testy-mcp/testy_mcp/**`, `testy-mcp/tests/**` |
 
-`.omp/skills/**` is the repository-local authoring workflow and its gate. It is not installed, but a canon change ships in the same release commit as the skill it governs.
+The allowed diff is checked with rename detection: a relocation inside the allowed paths counts as its new path only, so moving a file into `skills/` never reads as a change outside the scope, while a deletion without a counterpart is still a change and is checked. The draft-phase guard on `testy-mcp/**` keeps the expanded view, so a file moved out of the package cannot hide behind its old path.
+
+The authoring workflow and its gate are themselves shipped contributor skills under `skills/testy-create-skill/**` and `skills/testy-case-replay/**`, so they need no separate allowance: a canon change ships in the same release commit as the skill it governs. A contributor skill still obeys the release rules — a user-visible change raises the plugin patch — and its diffs are ordinary `skills/**` diffs.
 
 One release commit carries the version bumps, the `CHANGELOG.md` entry, the current-release values, and the shipped change. It is tagged with an annotated `v<plugin version>`; the tag is never moved, recreated, or reused, and the release is never pushed by this workflow.
 
