@@ -778,6 +778,109 @@ class TestyMcpClient:
             {"result_id": result_id, "expected_version": expected_version, "confirmation": confirmation},
         )
 
+    def test_run_list(
+        self,
+        *,
+        project_id: int | None = None,
+        plan_id: int | None = None,
+        test_id: int | None = None,
+        add_tests_count: bool = False,
+        page: int = 1,
+        page_size: int = 100,
+    ) -> dict[str, Any]:
+        """Возвращает одну страницу прогонов проекта"""
+
+        arguments: dict[str, Any] = {"page": page, "page_size": page_size}
+        if project_id is not None:
+            arguments["project_id"] = project_id
+        if plan_id is not None:
+            arguments["plan_id"] = plan_id
+        if test_id is not None:
+            arguments["test_id"] = test_id
+        if add_tests_count:
+            arguments["add_tests_count"] = True
+        return self.call_tool("testy_test_run_list", arguments)
+
+    def test_run_get(self, run_id: int) -> dict[str, Any]:
+        """Возвращает один прогон"""
+
+        return self.call_tool("testy_test_run_get", {"run_id": run_id})
+
+    def test_run_create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Создаёт прогон и подтверждает запись чтением"""
+
+        return self.call_tool("testy_test_run_create", {"payload": payload})
+
+    def test_run_rename(
+        self,
+        run_id: int,
+        name: str,
+        *,
+        expected_name: str,
+        merge_on_conflict: bool = False,
+        plan_id: int | None = None,
+        include_descendants: bool = False,
+    ) -> dict[str, Any]:
+        """Переименовывает прогон, сверяя текущее имя"""
+
+        arguments: dict[str, Any] = {"run_id": run_id, "name": name, "expected_name": expected_name}
+        if merge_on_conflict:
+            arguments["merge_on_conflict"] = True
+        if plan_id is not None:
+            arguments["plan_id"] = plan_id
+        if include_descendants:
+            arguments["include_descendants"] = True
+        return self.call_tool("testy_test_run_rename", arguments)
+
+    def test_run_add_tests(
+        self,
+        run_id: int,
+        payload: dict[str, Any],
+        *,
+        expected_tests_count: int,
+        confirmation: str,
+    ) -> dict[str, Any]:
+        """Добавляет тесты в прогон после сверки счётчика"""
+
+        return self.call_tool(
+            "testy_test_run_add_tests",
+            {
+                "run_id": run_id,
+                "payload": payload,
+                "expected_tests_count": expected_tests_count,
+                "confirmation": confirmation,
+            },
+        )
+
+    def test_run_remove_tests(
+        self,
+        run_id: int,
+        payload: dict[str, Any],
+        *,
+        expected_tests_count: int,
+        dry_run: bool,
+        confirmation: str | None = None,
+    ) -> dict[str, Any]:
+        """Снимает тесты с прогона после превью и подтверждения"""
+
+        arguments: dict[str, Any] = {
+            "run_id": run_id,
+            "payload": payload,
+            "expected_tests_count": expected_tests_count,
+            "dry_run": dry_run,
+        }
+        if confirmation is not None:
+            arguments["confirmation"] = confirmation
+        return self.call_tool("testy_test_run_remove_tests", arguments)
+
+    def test_run_delete(self, run_id: int, *, dry_run: bool, confirmation: str | None = None) -> dict[str, Any]:
+        """Удаляет прогон после превью и подтверждения"""
+
+        arguments: dict[str, Any] = {"run_id": run_id, "dry_run": dry_run}
+        if confirmation is not None:
+            arguments["confirmation"] = confirmation
+        return self.call_tool("testy_test_run_delete", arguments)
+
     def comment_list(self, model: str, object_id: int, *, page: int = 1, page_size: int = 100) -> dict[str, Any]:
         """Возвращает комментарии выбранного объекта"""
 
@@ -1014,10 +1117,15 @@ class TestyMcpClient:
 
         return self.call_tool("testy_case_tests", {"case_id": case_id, "page": page, "page_size": page_size})
 
-    def result_list(self, test_id: int, *, page: int = 1, page_size: int = 100) -> dict[str, Any]:
-        """Возвращает результаты записи тест-плана"""
+    def result_list(
+        self, test_id: int, *, test_run_id: int | None = None, page: int = 1, page_size: int = 100
+    ) -> dict[str, Any]:
+        """Возвращает результаты записи тест-плана, при необходимости только одного прогона"""
 
-        return self.call_tool("testy_result_list", {"test_id": test_id, "page": page, "page_size": page_size})
+        arguments: dict[str, Any] = {"test_id": test_id, "page": page, "page_size": page_size}
+        if test_run_id is not None:
+            arguments["test_run_id"] = test_run_id
+        return self.call_tool("testy_result_list", arguments)
 
     def test_results_union(self, test_id: int) -> dict[str, Any]:
         """Возвращает результаты и комментарии записи тест-плана"""

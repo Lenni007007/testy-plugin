@@ -992,10 +992,15 @@ def build_routes(files: dict[str, str]) -> tuple[list[dict[str, Any]], list[dict
             if info is None:
                 raise UpstreamError(f"{urls_path} registers unknown view {view_class}")
             allowed = info["http_method_names"]
+            # http_method_names разбирается в нижнем регистре: сравнивать с ним нужно так же,
+            # иначе вся CRUD-поверхность ViewSet с явным списком методов выпадает из снимка.
+            allowed_set = {method.upper() for method in allowed} if allowed is not None else None
             prefix = registration["prefix"].strip("/")
-            list_methods = ["GET", "POST"] if allowed is None else [m for m in ("GET", "POST") if m in allowed]
+            list_methods = ["GET", "POST"] if allowed_set is None else [m for m in ("GET", "POST") if m in allowed_set]
             detail_methods = (
-                ["GET", "PUT", "PATCH", "DELETE"] if allowed is None else [m for m in ("GET", "PUT", "PATCH", "DELETE") if m in allowed]
+                ["GET", "PUT", "PATCH", "DELETE"]
+                if allowed_set is None
+                else [m for m in ("GET", "PUT", "PATCH", "DELETE") if m in allowed_set]
             )
             add(f"/api/v2/{prefix}/", list_methods, view_class, None, urls_path)
             add(f"/api/v2/{prefix}/{{pk}}/", detail_methods, view_class, None, urls_path)

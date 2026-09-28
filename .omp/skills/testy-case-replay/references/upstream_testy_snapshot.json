@@ -1966,6 +1966,20 @@
       "view": "AttachmentViewSet"
     },
     {
+      "method": "GET",
+      "name": null,
+      "path": "/api/v2/cases/",
+      "source": "backend/testy/tests_description/api/v2/urls.py",
+      "view": "TestCaseViewSet"
+    },
+    {
+      "method": "POST",
+      "name": null,
+      "path": "/api/v2/cases/",
+      "source": "backend/testy/tests_description/api/v2/urls.py",
+      "view": "TestCaseViewSet"
+    },
+    {
       "method": "POST",
       "name": null,
       "path": "/api/v2/cases/add-to-testplans-tree/",
@@ -2019,6 +2033,27 @@
       "name": null,
       "path": "/api/v2/cases/search/",
       "source": "backend/testy/tests_description/api/v2/views.py",
+      "view": "TestCaseViewSet"
+    },
+    {
+      "method": "DELETE",
+      "name": null,
+      "path": "/api/v2/cases/{pk}/",
+      "source": "backend/testy/tests_description/api/v2/urls.py",
+      "view": "TestCaseViewSet"
+    },
+    {
+      "method": "GET",
+      "name": null,
+      "path": "/api/v2/cases/{pk}/",
+      "source": "backend/testy/tests_description/api/v2/urls.py",
+      "view": "TestCaseViewSet"
+    },
+    {
+      "method": "PUT",
+      "name": null,
+      "path": "/api/v2/cases/{pk}/",
+      "source": "backend/testy/tests_description/api/v2/urls.py",
       "view": "TestCaseViewSet"
     },
     {
@@ -2939,6 +2974,34 @@
       "view": "TestPlanViewSet"
     },
     {
+      "method": "GET",
+      "name": null,
+      "path": "/api/v2/testrun/",
+      "source": "backend/testy/tests_representation/api/v2/urls.py",
+      "view": "TestRunViewSet"
+    },
+    {
+      "method": "POST",
+      "name": null,
+      "path": "/api/v2/testrun/",
+      "source": "backend/testy/tests_representation/api/v2/urls.py",
+      "view": "TestRunViewSet"
+    },
+    {
+      "method": "DELETE",
+      "name": null,
+      "path": "/api/v2/testrun/{pk}/",
+      "source": "backend/testy/tests_representation/api/v2/urls.py",
+      "view": "TestRunViewSet"
+    },
+    {
+      "method": "GET",
+      "name": null,
+      "path": "/api/v2/testrun/{pk}/",
+      "source": "backend/testy/tests_representation/api/v2/urls.py",
+      "view": "TestRunViewSet"
+    },
+    {
       "method": "POST",
       "name": null,
       "path": "/api/v2/testrun/{pk}/add-tests/",
@@ -2974,6 +3037,20 @@
       "view": "TestRunViewSet"
     },
     {
+      "method": "GET",
+      "name": null,
+      "path": "/api/v2/tests/",
+      "source": "backend/testy/tests_representation/api/v2/urls.py",
+      "view": "TestViewSet"
+    },
+    {
+      "method": "POST",
+      "name": null,
+      "path": "/api/v2/tests/",
+      "source": "backend/testy/tests_representation/api/v2/urls.py",
+      "view": "TestViewSet"
+    },
+    {
       "method": "PUT",
       "name": null,
       "path": "/api/v2/tests/bulk-update-tree/",
@@ -2992,6 +3069,27 @@
       "name": null,
       "path": "/api/v2/tests/bulk-update/excluded-results/",
       "source": "backend/testy/tests_representation/api/v2/views.py",
+      "view": "TestViewSet"
+    },
+    {
+      "method": "GET",
+      "name": null,
+      "path": "/api/v2/tests/{pk}/",
+      "source": "backend/testy/tests_representation/api/v2/urls.py",
+      "view": "TestViewSet"
+    },
+    {
+      "method": "PATCH",
+      "name": null,
+      "path": "/api/v2/tests/{pk}/",
+      "source": "backend/testy/tests_representation/api/v2/urls.py",
+      "view": "TestViewSet"
+    },
+    {
+      "method": "PUT",
+      "name": null,
+      "path": "/api/v2/tests/{pk}/",
+      "source": "backend/testy/tests_representation/api/v2/urls.py",
       "view": "TestViewSet"
     },
     {

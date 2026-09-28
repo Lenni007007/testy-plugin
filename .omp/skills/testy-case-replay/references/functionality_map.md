@@ -183,6 +183,33 @@ an upstream limit.
 | group | read one | `GET /api/v2/groups/{id}/` | `testy_group_get` | — | covered |
 | project | cases of a project | `GET /api/v2/projects/{id}/cases/` | — | `testy_case_list(project_id=...)` covers it | absent |
 
+## Test runs
+
+| Entity | Operation | Path + verb | Plugin tool | Safety contract | Status |
+| --- | --- | --- | --- | --- | --- |
+| test run | list | `GET /api/v2/testrun/` | `testy_test_run_list` | `plan_id`, `test_id`, and `add_tests_count` filters | covered |
+| test run | read one | `GET /api/v2/testrun/{id}/` | `testy_test_run_get` | — | covered |
+| test run | create | `POST /api/v2/testrun/` | `testy_test_run_create` | the name is checked against the project first, so a duplicate is `conflict` before any write; the run is read back and verified | covered |
+| test run | rename | `POST /api/v2/testrun/{id}/rename/` | `testy_test_run_rename` | `expected_name`; `merge_on_conflict` merges the run away and the result is `partial_mutation` with `merged_into` | covered |
+| test run | add tests | `POST /api/v2/testrun/{id}/add-tests/` | `testy_test_run_add_tests` | `expected_tests_count` snapshot + `confirmation` equal to the run id | covered |
+| test run | remove tests | `POST /api/v2/testrun/{id}/remove-tests/` | `testy_test_run_remove_tests` | required `dry_run` through `/remove-tests-preview/` first, then `expected_tests_count` + `confirmation`; the resulting count is verified against the preview length | covered |
+| test run | remove preview | `POST /api/v2/testrun/{id}/remove-tests-preview/` | `testy_test_run_remove_tests` (`dry_run=true`) | — | covered |
+| test run | delete | `DELETE /api/v2/testrun/{id}/` | `testy_test_run_delete` | required `dry_run` through `/delete/preview/` first, then `confirmation`; the default run of a project is refused with `conflict` before the call and the run must be gone afterwards | covered |
+| test run | delete preview | `GET /api/v2/testrun/{id}/delete/preview/` | `testy_test_run_delete` (`dry_run=true`) | — | covered |
+| test run | membership read | — | — | `tests_count` from `testy_test_run_list` is the only run membership signal the API exposes; there is no route for the tests of a run, so the concurrency snapshot is the count, not a test id list | absent |
+
+Run membership deserves an explicit note: `add-tests` and `remove-tests` take the same selection payload as creation
+(`select_all`, `included_tests`, `included_plans`, and the exclusions), while the only readable membership signal is the
+`tests_count` annotation on the list serializer. The plugin therefore takes the complete count as its concurrency
+snapshot and verifies the count after the write instead of pretending to compare test id lists.
+
+**Live status: the `testrun` subsystem is absent from the checked instance.** Every probed path under
+`/api/v2/testrun/` answers `404 text/html`, including the collection itself, so the whole Test Runs surface is
+declared by the pinned upstream commit but not served by `https://<internal host>`. The route fingerprint reports
+exactly this as `drift:removed` for `/api/v2/testrun/`, which keeps the join report at `not_proven` instead of
+calling the missing tools a plugin defect. The tools stay in the catalog because the pinned denominator and the
+shipped package must expose the same surface; they cannot be verified live until the instance is upgraded.
+
 ## Composite and review
 
 | Entity | Operation | Path + verb | Plugin tool | Safety contract | Status |

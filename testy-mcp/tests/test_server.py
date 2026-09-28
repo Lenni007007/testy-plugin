@@ -5459,3 +5459,244 @@ def test_every_new_read_tool_is_declared_read_only_and_closed():
     assert tools["testy_plan_assignee_progress"].input_schema["required"] == ["project_id", "parent", "assignee"]
     assert tools["testy_suite_union"].input_schema["required"] == []
     assert tools["testy_case_search"].input_schema["required"] == ["search"]
+
+
+class RunRecordingClient:
+    """Ведёт прогоны проекта как upstream: список, создание, переименование и слияние"""
+
+    config = type("Config", (), {"project_id": 13, "page_size": 100})()
+
+    def __init__(self, *, runs=None, default_only=True):
+        self.runs = {int(run["id"]): dict(run) for run in (runs or [])}
+        self.default_only = default_only
+        self.calls = []
+
+    @staticmethod
+    def _run_id(path: str) -> int:
+        """Возвращает id прогона из пути /api/v2/testrun/{id}/..."""
+
+        return int(path.strip("/").split("/")[3])
+
+    def _page(self, params):
+        runs = list(self.runs.values())
+        if params.get("default_only"):
+            runs = runs[:1]
+        return {"results": runs, "next_page": None, "total": len(runs)}
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        self.calls.append((method, path, json, operation, params))
+        if method == "GET" and path == "/api/v2/testrun/":
+            return {"id": 5, "name": "created", "project": 13}
+        if method == "POST" and path == "/api/v2/testrun/":
+            run_id = max(self.runs, default=0) + 1
+            self.runs[run_id] = {"id": run_id, "name": json["name"], "project": 13, "tests_count": 0}
+            return dict(self.runs[run_id])
+        if path.endswith("/delete/preview/") or path.endswith("/remove-tests-preview/"):
+            return [{"id": 1, "name": "test"}]
+        if method == "POST" and path.endswith("/remove-tests/"):
+            run = self.runs[self._run_id(path)]
+            run["tests_count"] = max(0, run["tests_count"] - 1)
+            return None
+        if method == "POST" and path.endswith("/rename/"):
+            run_id = self._run_id(path)
+            self.runs[run_id]["name"] = json["name"]
+            return dict(self.runs[run_id])
+        if method == "POST" and path.endswith("/add-tests/"):
+            self.runs[self._run_id(path)]["tests_count"] += 1
+            return dict(self.runs[self._run_id(path)])
+        if method == "DELETE" and path.startswith("/api/v2/testrun/"):
+            self.runs.pop(self._run_id(path), None)
+            return None
+        if method == "GET" and path.startswith("/api/v2/testrun/"):
+            run_id = self._run_id(path)
+            if run_id not in self.runs:
+                raise transport_module.TestyError(
+                    "not_found", "Testy resource was not found", operation=operation, status_code=404
+                )
+            return dict(self.runs[run_id])
+        return {"results": []}
+
+    def paginate(self, path, *, params=None, page=1, page_size=None, operation, include_total=False, **_kwargs):
+        self.calls.append(("GET", path, None, operation, params))
+        body = self._page(params or {})
+        if include_total:
+            body["total"] = len(body["results"])
+        return body
+
+    def close(self):
+        pass
+
+
+def test_test_run_surface_reads_writes_and_verifies():
+    """Прогоны: список, чтение, создание с проверкой имени, переименование и удаление"""
+
+    client = RunRecordingClient(runs=[{"id": 5, "name": "default", "project": 13, "tests_count": 3}])
+    service = service_module.TestyService(client)
+
+    listed = service.test_run_list(plan_id=233, test_id=16351)
+    assert listed["total"] == 1
+    assert ("GET", "/api/v2/testrun/", None, "test_run_list", {"project": 13, "plan": 233, "test": 16351}) in client.calls
+
+    assert service.test_run_get(5)["name"] == "default"
+
+    with pytest.raises(transport_module.TestyError) as conflict:
+        service.test_run_create({"name": "default", "project": 13})
+    assert conflict.value.code == "conflict"
+
+    created = service.test_run_create({"name": "created", "project": 13})
+    assert created["verification_status"] == "verified"
+    assert created["after"]["name"] == "created"
+
+    renamed = service.test_run_rename(6, "renamed", expected_name="created")
+    assert renamed["verification_status"] == "verified"
+    assert renamed["name"] == "renamed"
+
+    with pytest.raises(transport_module.TestyError) as stale:
+        service.test_run_rename(6, "again", expected_name="created")
+    assert stale.value.code == "conflict"
+
+
+def test_test_run_add_and_remove_tests_verify_the_count():
+    """Добавление и снятие тестов сверяют счётчик прогона и требуют подтверждения"""
+
+    client = RunRecordingClient(runs=[{"id": 5, "name": "run", "project": 13, "tests_count": 2}])
+    service = service_module.TestyService(client)
+
+    added = service.test_run_add_tests(5, {"select_all": True}, expected_tests_count=2, confirmation="5")
+    assert added["verification_status"] == "verified"
+    assert added["tests_count_before"] == 2 and added["tests_count_after"] == 3
+
+    with pytest.raises(transport_module.TestyError) as mismatch:
+        service.test_run_add_tests(5, {"select_all": True}, expected_tests_count=99, confirmation="5")
+    assert mismatch.value.code == "conflict"
+
+    with pytest.raises(transport_module.TestyError) as wrong_confirmation:
+        service.test_run_add_tests(5, {"select_all": True}, expected_tests_count=3, confirmation="4")
+    assert wrong_confirmation.value.code == "validation_error"
+
+    preview = service.test_run_remove_tests(5, {"included_tests": [1]}, expected_tests_count=3, dry_run=True)
+    assert preview["verification_status"] == "dry_run"
+    assert preview["preview"] == [{"id": 1, "name": "test"}]
+
+    removed = service.test_run_remove_tests(
+        5, {"included_tests": [1]}, expected_tests_count=3, dry_run=False, confirmation="5"
+    )
+    assert removed["verification_status"] == "verified"
+
+    with pytest.raises(transport_module.TestyError) as empty_selection:
+        service.test_run_remove_tests(5, {}, expected_tests_count=3, dry_run=True)
+    assert empty_selection.value.code == "validation_error"
+
+
+def test_test_run_delete_refuses_the_default_run_and_verifies_removal():
+    """Удаление прогона отвергает прогон по умолчанию и подтверждает исчезновение"""
+
+    client = RunRecordingClient(
+        runs=[{"id": 5, "name": "default", "project": 13, "tests_count": 2}, {"id": 6, "name": "extra", "project": 13}]
+    )
+    service = service_module.TestyService(client)
+
+    with pytest.raises(transport_module.TestyError) as refused:
+        service.test_run_delete(5, dry_run=False, confirmation="5")
+    assert refused.value.code == "conflict"
+
+    preview = service.test_run_delete(6, dry_run=True)
+    assert preview == {"id": 6, "dry_run": True, "preview": [{"id": 1, "name": "test"}], "verification_status": "dry_run"}
+
+    with pytest.raises(transport_module.TestyError) as wrong_confirmation:
+        service.test_run_delete(6, dry_run=False, confirmation="5")
+    assert wrong_confirmation.value.code == "validation_error"
+
+    removed = service.test_run_delete(6, dry_run=False, confirmation="6")
+    assert removed["verification_status"] == "verified"
+
+
+def test_test_run_rename_merge_reports_partial_mutation():
+    """Слияние при конфликте имён возвращает partial_mutation и цель слияния"""
+
+    client = RunRecordingClient(runs=[{"id": 5, "name": "target", "project": 13}, {"id": 6, "name": "source", "project": 13}])
+
+    def rename_with_merge(method, path, *, json=None, operation, params=None):
+        """Сливает исходный прогон в целевой: после вызова исходный id исчезает"""
+
+        if method == "POST" and path.endswith("/rename/"):
+            client.calls.append((method, path, json, operation, params))
+            client.runs.pop(RunRecordingClient._run_id(path), None)
+            return dict(client.runs[5])
+        return RunRecordingClient.request(client, method, path, json=json, operation=operation, params=params)
+
+    client.request = rename_with_merge
+    service = service_module.TestyService(client)
+
+    merged = service.test_run_rename(6, "target", expected_name="source", merge_on_conflict=True)
+    assert merged["verification_status"] == "partial_mutation"
+    assert merged["merged_into"] == 5
+
+
+def test_public_client_maps_the_test_run_surface(monkeypatch):
+    """Публичные обёртки прогонов передают аргументы один в один"""
+
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"id": 1}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.test_run_list(project_id=13, plan_id=233, test_id=16351, add_tests_count=True)
+    client.test_run_get(5)
+    client.test_run_create({"name": "run"})
+    client.test_run_rename(5, "renamed", expected_name="run", merge_on_conflict=True, plan_id=233)
+    client.test_run_add_tests(5, {"select_all": True}, expected_tests_count=2, confirmation="5")
+    client.test_run_remove_tests(5, {"included_tests": [1]}, expected_tests_count=3, dry_run=True)
+    client.test_run_delete(5, dry_run=True)
+    client.result_list(16351, test_run_id=5)
+
+    assert captured == [
+        ("testy_test_run_list", {"page": 1, "page_size": 100, "project_id": 13, "plan_id": 233, "test_id": 16351, "add_tests_count": True}),
+        ("testy_test_run_get", {"run_id": 5}),
+        ("testy_test_run_create", {"payload": {"name": "run"}}),
+        (
+            "testy_test_run_rename",
+            {"run_id": 5, "name": "renamed", "expected_name": "run", "merge_on_conflict": True, "plan_id": 233},
+        ),
+        (
+            "testy_test_run_add_tests",
+            {"run_id": 5, "payload": {"select_all": True}, "expected_tests_count": 2, "confirmation": "5"},
+        ),
+        (
+            "testy_test_run_remove_tests",
+            {"run_id": 5, "payload": {"included_tests": [1]}, "expected_tests_count": 3, "dry_run": True},
+        ),
+        ("testy_test_run_delete", {"run_id": 5, "dry_run": True}),
+        ("testy_result_list", {"test_id": 16351, "page": 1, "page_size": 100, "test_run_id": 5}),
+    ]
+
+
+def test_test_run_tools_are_declared_after_the_read_surface():
+    """Инструменты прогонов объявлены read-only либо destructive по смыслу операции"""
+
+    tools = {tool.name: tool for tool in server_module.tool_definitions()}
+    for name in ("testy_test_run_list", "testy_test_run_get"):
+        assert tools[name].annotations.read_only_hint is True
+        assert tools[name].input_schema["additionalProperties"] is False
+    for name in (
+        "testy_test_run_create",
+        "testy_test_run_rename",
+        "testy_test_run_add_tests",
+        "testy_test_run_remove_tests",
+        "testy_test_run_delete",
+    ):
+        assert tools[name].annotations.read_only_hint is False
+    assert tools["testy_test_run_delete"].annotations.destructive_hint is True
+    assert tools["testy_test_run_remove_tests"].input_schema["required"] == [
+        "run_id",
+        "payload",
+        "expected_tests_count",
+        "dry_run",
+    ]
+    assert "test_run" in service_module.TestyService(
+        type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+    ).capabilities()

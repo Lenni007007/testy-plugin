@@ -69,3 +69,11 @@ class TestyApiEndpoints:
     groups = "/api/v2/groups/"
     group_detail = "/api/v2/groups/{group_id}/"
     case_search = "/api/v2/cases/search/"
+
+    test_runs = "/api/v2/testrun/"
+    test_run_detail = "/api/v2/testrun/{run_id}/"
+    test_run_rename = "/api/v2/testrun/{run_id}/rename/"
+    test_run_add_tests = "/api/v2/testrun/{run_id}/add-tests/"
+    test_run_remove_tests = "/api/v2/testrun/{run_id}/remove-tests/"
+    test_run_remove_preview = "/api/v2/testrun/{run_id}/remove-tests-preview/"
+    test_run_delete_preview = "/api/v2/testrun/{run_id}/delete/preview/"

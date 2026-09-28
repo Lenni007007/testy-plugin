@@ -198,6 +198,120 @@ def tool_definitions() -> list[types.Tool]:
             idempotent=True,
         ),
         _tool(
+            "testy_test_run_list",
+            "List one page of Testy test runs of a project. `plan_id` and `test_id` filter the page; "
+            "`add_tests_count` makes upstream annotate how many tests could still be added.",
+            _schema(
+                {
+                    "project_id": ID,
+                    "plan_id": ID,
+                    "test_id": ID,
+                    "add_tests_count": {"type": "boolean", "default": False},
+                    "page": PAGE,
+                    "page_size": PAGE_SIZE,
+                }
+            ),
+            read_only=True,
+        ),
+        _tool(
+            "testy_test_run_get",
+            "Get one Testy test run: id, name, status, project, and timestamps.",
+            _schema({"run_id": ID}, ["run_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_test_run_create",
+            "Create a test run. The name is checked against the runs of the project first, so a duplicate "
+            "fails with `conflict` before any write; the created run is then read back and verified. "
+            "`add_to_existing_run` reuses the run with that name instead of failing.",
+            _schema(
+                {
+                    "payload": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1},
+                            "project": ID,
+                            "status": {"type": "integer"},
+                            "included_tests": {"type": "array", "items": ID},
+                            "included_plans": {"type": "array", "items": ID},
+                            "excluded_tests": {"type": "array", "items": ID},
+                            "excluded_plans": {"type": "array", "items": ID},
+                            "select_all": {"type": "boolean"},
+                            "filter_conditions": {"type": "object"},
+                            "add_to_existing_run": {"type": "boolean"},
+                        },
+                        "required": ["name"],
+                    }
+                },
+                ["payload"],
+            ),
+        ),
+        _tool(
+            "testy_test_run_rename",
+            "Rename a test run after checking that it still carries `expected_name`. With "
+            "`merge_on_conflict` a name already used in the project merges the run away instead of failing, "
+            "and the result then reports `partial_mutation` with the `merged_into` run id.",
+            _schema(
+                {
+                    "run_id": ID,
+                    "name": {"type": "string", "minLength": 1},
+                    "expected_name": {"type": "string", "minLength": 1},
+                    "merge_on_conflict": {"type": "boolean", "default": False},
+                    "plan_id": ID,
+                    "include_descendants": {"type": "boolean", "default": False},
+                },
+                ["run_id", "name", "expected_name"],
+            ),
+        ),
+        _tool(
+            "testy_test_run_add_tests",
+            "Add tests to a test run. `payload` is the upstream selection (select_all or included_tests/"
+            "included_plans with optional exclusions); `expected_tests_count` is the complete current count "
+            "of the run and a mismatch fails with `conflict` before any write; `confirmation` must equal the "
+            "run id. The count is read from the run list, because no route exposes run membership.",
+            _schema(
+                {
+                    "run_id": ID,
+                    "payload": {"type": "object"},
+                    "expected_tests_count": {"type": "integer", "minimum": 0},
+                    "confirmation": {"type": "string"},
+                },
+                ["run_id", "payload", "expected_tests_count", "confirmation"],
+            ),
+        ),
+        _tool(
+            "testy_test_run_remove_tests",
+            "Remove tests from a test run. `dry_run` is required: true returns the preview from "
+            "`/remove-tests-preview/` and changes nothing; false requires `confirmation` equal to the run id, "
+            "re-checks `expected_tests_count`, and verifies the resulting count against the preview length.",
+            _schema(
+                {
+                    "run_id": ID,
+                    "payload": {"type": "object"},
+                    "expected_tests_count": {"type": "integer", "minimum": 0},
+                    "dry_run": {"type": "boolean"},
+                    "confirmation": {"type": "string"},
+                },
+                ["run_id", "payload", "expected_tests_count", "dry_run"],
+            ),
+        ),
+        _tool(
+            "testy_test_run_delete",
+            "Delete a test run. `dry_run` is required: true returns the preview from "
+            "`/delete/preview/` and changes nothing; false requires `confirmation` equal to the run id and "
+            "verifies the run is gone afterwards. The default run of a project is refused with `conflict` "
+            "before the call, because upstream refuses to delete it.",
+            _schema(
+                {
+                    "run_id": ID,
+                    "dry_run": {"type": "boolean"},
+                    "confirmation": {"type": "string"},
+                },
+                ["run_id", "dry_run"],
+            ),
+            destructive=True,
+        ),
+        _tool(
             "testy_instance_info",
             "Attest the live instance against the pinned upstream route fingerprint: the plugin version, the "
             "base URL, the default project, a version-like field of the system statistics if one exists, and "
@@ -1206,8 +1320,9 @@ def tool_definitions() -> list[types.Tool]:
             "list once and slices it locally: `page` and `page_size` (capped at 200) select the slice, "
             "`meta.total` is the number of results, `meta.next_page` is the next page number as an "
             "integer, and a page beyond the last one returns an empty list with the same `total` instead "
-            "of an error. Every returned result carries `version` for a safe delete.",
-            _schema({"test_id": ID, "page": PAGE, "page_size": PAGE_SIZE}, ["test_id"]),
+            "of an error. Every returned result carries `version` for a safe delete. `test_run_id` adds "
+            "the upstream `test_runs` filter.",
+            _schema({"test_id": ID, "test_run_id": ID, "page": PAGE, "page_size": PAGE_SIZE}, ["test_id"]),
             read_only=True,
         ),
         _tool(
@@ -1352,6 +1467,35 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
         try:
             dispatch = {
                 "testy_capabilities": lambda: service.capabilities(),
+                "testy_test_run_list": lambda: service.test_run_list(**arguments),
+                "testy_test_run_get": lambda: service.test_run_get(arguments["run_id"]),
+                "testy_test_run_create": lambda: service.test_run_create(arguments["payload"]),
+                "testy_test_run_rename": lambda: service.test_run_rename(
+                    arguments["run_id"],
+                    arguments["name"],
+                    expected_name=arguments["expected_name"],
+                    merge_on_conflict=arguments.get("merge_on_conflict", False),
+                    plan_id=arguments.get("plan_id"),
+                    include_descendants=arguments.get("include_descendants", False),
+                ),
+                "testy_test_run_add_tests": lambda: service.test_run_add_tests(
+                    arguments["run_id"],
+                    arguments["payload"],
+                    expected_tests_count=arguments["expected_tests_count"],
+                    confirmation=arguments["confirmation"],
+                ),
+                "testy_test_run_remove_tests": lambda: service.test_run_remove_tests(
+                    arguments["run_id"],
+                    arguments["payload"],
+                    expected_tests_count=arguments["expected_tests_count"],
+                    dry_run=arguments["dry_run"],
+                    confirmation=arguments.get("confirmation"),
+                ),
+                "testy_test_run_delete": lambda: service.test_run_delete(
+                    arguments["run_id"],
+                    dry_run=arguments["dry_run"],
+                    confirmation=arguments.get("confirmation"),
+                ),
                 "testy_plan_breadcrumbs": lambda: service.plan_breadcrumbs(**arguments),
                 "testy_plan_ancestors": lambda: service.plan_ancestors(**arguments),
                 "testy_plan_subtree": lambda: service.plan_subtree(**arguments),
@@ -1537,6 +1681,7 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
                 ),
                 "testy_result_list": lambda: service.result_list(
                     arguments["test_id"],
+                    test_run_id=arguments.get("test_run_id"),
                     page=arguments.get("page", 1),
                     page_size=arguments.get("page_size"),
                 ),

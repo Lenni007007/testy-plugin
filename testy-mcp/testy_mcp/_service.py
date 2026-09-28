@@ -54,6 +54,16 @@ PARAMETER_MUTABLE_FIELDS = {"data", "group_name"}
 TEST_MUTABLE_FIELDS = {"assignee"}
 
 COMMENT_MODELS = {"testcase", "test", "testresult", "testplan"}
+
+# Поля выбора тестов, которые принимает TestRunTestsSelectSerializer.
+TEST_RUN_SELECTION_FIELDS = (
+    "included_tests",
+    "included_plans",
+    "excluded_tests",
+    "excluded_plans",
+    "select_all",
+    "filter_conditions",
+)
 MAX_PAGINATION_PAGES = 1_000
 
 AUTOTEST_METADATA_OPERATION = "autotest_metadata_sync"
@@ -811,6 +821,7 @@ class TestyService:
             "role": ["list", "get", "permissions"],
             "group": ["list", "get"],
             "instance": ["info"],
+            "test_run": ["list", "get", "create", "rename", "add_tests", "remove_tests", "delete"],
             "unsupported": ["user_manage"],
             "constraints": {
                 "case_update": {
@@ -2687,6 +2698,324 @@ class TestyService:
             "response": response,
         }
 
+
+    def _test_runs_by_id(self, project_id: int, *, add_tests_count: bool = False) -> dict[int, dict[str, Any]]:
+        """Читает прогоны проекта одним проходом по страницам, чтобы сверить счётчики тестов"""
+
+        params: dict[str, Any] = {"project": project_id}
+        if add_tests_count:
+            params["add_tests_count"] = "true"
+        runs: dict[int, dict[str, Any]] = {}
+        for page in self._all_results(
+            lambda number: self.client.paginate(
+                EPs.test_runs, params=params, page=number, page_size=200, operation="test_run_list"
+            )
+        ):
+            if isinstance(page, dict) and page.get("id") is not None:
+                runs[int(page["id"])] = page
+        return runs
+
+    def _test_run_default_id(self, project_id: int) -> int | None:
+        """Возвращает прогон, который upstream считает прогоном по умолчанию"""
+
+        page = self.client.paginate(
+            EPs.test_runs,
+            params={"project": project_id, "default_only": "true"},
+            page=1,
+            page_size=1,
+            operation="test_run_list",
+        )
+        results = page.get("results") if isinstance(page, dict) else None
+        if isinstance(results, list) and results and results[0].get("id") is not None:
+            return int(results[0]["id"])
+        return None
+
+    def test_run_list(
+        self,
+        *,
+        project_id: int | str | None = None,
+        plan_id: int | None = None,
+        test_id: int | None = None,
+        add_tests_count: bool = False,
+        page: int = 1,
+        page_size: int | None = None,
+    ) -> dict[str, Any]:
+        """Возвращает страницу прогонов проекта с фильтрами плана и теста"""
+
+        params: dict[str, Any] = {"project": self._project(project_id)}
+        if plan_id is not None:
+            params["plan"] = plan_id
+        if test_id is not None:
+            params["test"] = test_id
+        if add_tests_count:
+            params["add_tests_count"] = "true"
+        return self.client.paginate(
+            EPs.test_runs, params=params, page=page, page_size=page_size, operation="test_run_list"
+        )
+
+    def test_run_get(self, run_id: int) -> dict[str, Any]:
+        """Возвращает один прогон с полями TestRun"""
+
+        return self.client.request("GET", EPs.test_run_detail.format(run_id=run_id), operation="test_run_get")
+
+    def test_run_create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Создаёт прогон после проверки имени в проекте и подтверждает запись чтением"""
+
+        name = payload.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise TestyError("validation_error", "A test run needs a non-empty name", operation="test_run_create")
+        project_id = self._project(payload.get("project"))
+        for run in self._test_runs_by_id(int(project_id)).values():
+            if str(run.get("name")) == name:
+                raise TestyError(
+                    "conflict",
+                    f"A test run named {name!r} already exists in project {project_id}",
+                    operation="test_run_create",
+                    data={"run_id": run.get("id")},
+                )
+        body = {**payload, "project": project_id}
+        created = self.client.request("POST", EPs.test_runs, json=body, operation="test_run_create")
+        run_id = created.get("id") if isinstance(created, dict) else None
+        if run_id is None:
+            raise TestyError("upstream_error", "Testy returned an invalid test run", operation="test_run_create")
+        after = self.test_run_get(int(run_id))
+        verified = str(after.get("name")) == name and str(after.get("project")) == str(project_id)
+        return {
+            "id": int(run_id),
+            "after": after,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": created,
+        }
+
+    def test_run_rename(
+        self,
+        run_id: int,
+        name: str,
+        *,
+        expected_name: str,
+        merge_on_conflict: bool = False,
+        plan_id: int | None = None,
+        include_descendants: bool = False,
+    ) -> dict[str, Any]:
+        """Переименовывает прогон, сверяя текущее имя, и различает слияние с существующим прогоном"""
+
+        if not name.strip():
+            raise TestyError("validation_error", "A test run needs a non-empty name", operation="test_run_rename")
+        before = self.test_run_get(run_id)
+        if str(before.get("name")) != expected_name:
+            raise TestyError(
+                "conflict",
+                f"Test run {run_id} is named {before.get('name')!r}, not {expected_name!r}",
+                operation="test_run_rename",
+            )
+        project_id = int(before.get("project")) if before.get("project") is not None else None
+        target_id = None
+        if project_id is not None and not merge_on_conflict:
+            for run in self._test_runs_by_id(project_id).values():
+                if run.get("id") != run_id and str(run.get("name")) == name:
+                    raise TestyError(
+                        "conflict",
+                        f"A test run named {name!r} already exists in project {project_id}",
+                        operation="test_run_rename",
+                        data={"run_id": run.get("id")},
+                    )
+        elif project_id is not None:
+            for run in self._test_runs_by_id(project_id).values():
+                if run.get("id") != run_id and str(run.get("name")) == name:
+                    target_id = int(run["id"])
+        body: dict[str, Any] = {"name": name}
+        if plan_id is not None:
+            body["plan"] = plan_id
+        if include_descendants:
+            body["include_descendants"] = True
+        if merge_on_conflict:
+            body["merge_on_conflict"] = True
+        response = self.client.request(
+            "POST", EPs.test_run_rename.format(run_id=run_id), json=body, operation="test_run_rename"
+        )
+        try:
+            after = self.test_run_get(run_id)
+        except TestyError as error:
+            if error.code != "not_found":
+                raise
+            return {
+                "id": run_id,
+                "name": name,
+                "merged_into": target_id,
+                "verification_status": "partial_mutation",
+                "response": response,
+            }
+        verified = str(after.get("name")) == name
+        return {
+            "id": run_id,
+            "name": name,
+            "after": after,
+            "merged_into": target_id if target_id != run_id else None,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": response,
+        }
+
+    def _test_run_selection(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Проверяет закрытый набор полей выбора тестов для прогона"""
+
+        unknown = sorted(set(payload) - set(TEST_RUN_SELECTION_FIELDS))
+        if unknown:
+            raise TestyError(
+                "validation_error",
+                f"Unsupported test run selection fields: {', '.join(unknown)}",
+                operation="test_run_add_tests",
+            )
+        selection = {key: value for key, value in payload.items() if value is not None}
+        if not selection.get("select_all") and not (
+            selection.get("included_tests") or selection.get("included_plans")
+        ):
+            raise TestyError(
+                "validation_error",
+                "A test run selection needs select_all or at least one of included_tests and included_plans",
+                operation="test_run_add_tests",
+            )
+        return selection
+
+    def _test_run_count(self, run_id: int, project_id: int) -> int | None:
+        """Возвращает число тестов прогона из списка, где upstream отдаёт счётчик"""
+
+        run = self._test_runs_by_id(project_id, add_tests_count=True).get(run_id)
+        count = run.get("tests_count") if isinstance(run, dict) else None
+        return int(count) if isinstance(count, int) and not isinstance(count, bool) else None
+
+    def test_run_add_tests(
+        self,
+        run_id: int,
+        payload: dict[str, Any],
+        *,
+        expected_tests_count: int,
+        confirmation: str,
+    ) -> dict[str, Any]:
+        """Добавляет тесты в прогон после сверки счётчика и подтверждения"""
+
+        if str(confirmation) != str(run_id):
+            raise TestyError(
+                "validation_error",
+                "confirmation must equal the test run id",
+                operation="test_run_add_tests",
+            )
+        before = self.test_run_get(run_id)
+        project_id = int(before["project"])
+        selection = self._test_run_selection(payload)
+        current = self._test_run_count(run_id, project_id)
+        if current is not None and current != expected_tests_count:
+            raise TestyError(
+                "conflict",
+                f"Test run {run_id} carries {current} tests, not the expected {expected_tests_count}",
+                operation="test_run_add_tests",
+            )
+        self.client.request(
+            "POST", EPs.test_run_add_tests.format(run_id=run_id), json=selection, operation="test_run_add_tests"
+        )
+        after_count = self._test_run_count(run_id, project_id)
+        return {
+            "id": run_id,
+            "tests_count_before": current,
+            "tests_count_after": after_count,
+            "verification_status": "verified" if after_count is None or current is None or after_count >= current else "mismatch",
+            "selection": sorted(selection),
+        }
+
+    def test_run_remove_tests(
+        self,
+        run_id: int,
+        payload: dict[str, Any],
+        *,
+        expected_tests_count: int,
+        dry_run: bool,
+        confirmation: str | None = None,
+    ) -> dict[str, Any]:
+        """Считает снимаемые тесты превью, а удаляет их только после подтверждения"""
+
+        before = self.test_run_get(run_id)
+        project_id = int(before["project"])
+        selection = self._test_run_selection(payload)
+        current = self._test_run_count(run_id, project_id)
+        if dry_run:
+            preview = self.client.request(
+                "POST",
+                EPs.test_run_remove_preview.format(run_id=run_id),
+                json=selection,
+                operation="test_run_remove_preview",
+            )
+            return {
+                "id": run_id,
+                "dry_run": True,
+                "tests_count_before": current,
+                "preview": preview,
+                "verification_status": "dry_run",
+            }
+        if str(confirmation or "") != str(run_id):
+            raise TestyError(
+                "validation_error",
+                "confirmation must equal the test run id",
+                operation="test_run_remove_tests",
+            )
+        if current is not None and current != expected_tests_count:
+            raise TestyError(
+                "conflict",
+                f"Test run {run_id} carries {current} tests, not the expected {expected_tests_count}",
+                operation="test_run_remove_tests",
+            )
+        preview = self.client.request(
+            "POST",
+            EPs.test_run_remove_preview.format(run_id=run_id),
+            json=selection,
+            operation="test_run_remove_preview",
+        )
+        response = self.client.request(
+            "POST", EPs.test_run_remove_tests.format(run_id=run_id), json=selection, operation="test_run_remove_tests"
+        )
+        after_count = self._test_run_count(run_id, project_id)
+        removed = len(preview) if isinstance(preview, list) else None
+        expected_after = None if current is None or removed is None else max(0, current - removed)
+        verified = after_count is None or expected_after is None or after_count == expected_after
+        return {
+            "id": run_id,
+            "dry_run": False,
+            "tests_count_before": current,
+            "tests_count_after": after_count,
+            "preview": preview,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": response,
+        }
+
+    def test_run_delete(self, run_id: int, *, dry_run: bool, confirmation: str | None = None) -> dict[str, Any]:
+        """Считает превью удаления прогона, а удаляет только после подтверждения"""
+
+        before = self.test_run_get(run_id)
+        project_id = int(before["project"])
+        if self._test_run_default_id(project_id) == run_id:
+            raise TestyError(
+                "conflict",
+                f"Test run {run_id} is the default run of project {project_id}; upstream refuses to delete it",
+                operation="test_run_delete",
+            )
+        if dry_run:
+            preview = self.client.request(
+                "GET", EPs.test_run_delete_preview.format(run_id=run_id), operation="test_run_delete_preview"
+            )
+            return {"id": run_id, "dry_run": True, "preview": preview, "verification_status": "dry_run"}
+        if str(confirmation or "") != str(run_id):
+            raise TestyError(
+                "validation_error", "confirmation must equal the test run id", operation="test_run_delete"
+            )
+        response = self.client.request(
+            "DELETE", EPs.test_run_detail.format(run_id=run_id), operation="test_run_delete"
+        )
+        try:
+            self.test_run_get(run_id)
+        except TestyError as error:
+            if error.code != "not_found":
+                raise
+            return {"id": run_id, "dry_run": False, "verification_status": "verified", "response": response}
+        return {"id": run_id, "dry_run": False, "verification_status": "mismatch", "response": response}
+
     def comment_get(self, comment_id: int) -> dict[str, Any]:
         """Возвращает комментарий"""
 
@@ -3428,13 +3757,23 @@ class TestyService:
             operation="case_tests",
         )
 
-    def result_list(self, test_id: int, *, page: int = 1, page_size: int | None = None) -> dict[str, Any]:
+    def result_list(
+        self,
+        test_id: int,
+        *,
+        test_run_id: int | None = None,
+        page: int = 1,
+        page_size: int | None = None,
+    ) -> dict[str, Any]:
         """Возвращает страницу результатов выполнения записи тест-плана"""
 
         target = self.plan_test_get(test_id)
+        params: dict[str, Any] = {"project": int(target["project"]), "test": test_id}
+        if test_run_id is not None:
+            params["test_runs"] = test_run_id
         payload = self.client.paginate(
             EPs.results,
-            params={"project": int(target["project"]), "test": test_id},
+            params=params,
             page=1,
             page_size=200,
             operation="result_list",

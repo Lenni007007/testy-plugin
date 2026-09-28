@@ -6,6 +6,10 @@
     },
     {
       "expected_exists": true,
+      "path": "/api/v2/cases/"
+    },
+    {
+      "expected_exists": true,
       "path": "/api/v2/comments/"
     },
     {
@@ -61,6 +65,14 @@
       "path": "/api/v2/testplans/"
     },
     {
+      "expected_exists": true,
+      "path": "/api/v2/testrun/"
+    },
+    {
+      "expected_exists": true,
+      "path": "/api/v2/tests/"
+    },
+    {
       "expected_exists": false,
       "path": "/api/v2/this-route-does-not-exist-xyz/"
     },
@@ -70,5 +82,5 @@
     }
   ],
   "ref": "b7dd0ee5",
-  "sha256": "sha256:720faee12467dbb5594b48dc993f1793fc72f4bc66a05d2fd482b148a67a8e88"
+  "sha256": "sha256:c3063684dc2d02fa494e580e75b883c847765917a72a20e7769d35e57060ba2f"
 }

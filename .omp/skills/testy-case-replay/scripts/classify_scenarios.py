@@ -232,6 +232,11 @@ ACTION_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/v2/projects/{pk}/progress/"): "project.progress",
     ("GET", "/api/v2/roles/permissions/"): "role.permissions",
     ("GET", "/api/v2/tests/{pk}/results-union/"): "plan_test.results_union",
+    ("POST", "/api/v2/testrun/{pk}/rename/"): "test_run.rename",
+    ("POST", "/api/v2/testrun/{pk}/add-tests/"): "test_run.add_tests",
+    ("POST", "/api/v2/testrun/{pk}/remove-tests/"): "test_run.remove_tests",
+    ("POST", "/api/v2/testrun/{pk}/remove-tests-preview/"): "test_run.remove_tests",
+    ("GET", "/api/v2/testrun/{pk}/delete/preview/"): "test_run.delete",
     ("GET", "/api/v2/testplans/union-count/"): "plan.statistics",
 }
 
