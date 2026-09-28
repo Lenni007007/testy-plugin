@@ -62,6 +62,7 @@ an upstream limit.
 
 | Entity | Operation | Path + verb | Plugin tool | Safety contract | Status |
 | --- | --- | --- | --- | --- | --- |
+| case | server search | `GET /api/v2/cases/search/` | `testy_case_search` | the upstream nested tree is returned as it arrives, without local flattening; `testy_case_list(search_backend="server")` returns the same tree with `backend: server` | covered |
 | case | list | `GET /api/v2/cases/` | `testy_case_list` | unknown label name or numeric id → `not_found` before any lookup; plain paging returns an upstream URL `next_page`, local `search_case_insensitive`/`archived_only` slices return an integer `next_page` | covered |
 | case | stats | `GET /api/v2/cases/` (all pages) | `testy_case_stats` | — | covered |
 | case | automation coverage | composite over `case_list` | `testy_automation_coverage` | requires `functional_coverage` | covered |
@@ -91,10 +92,10 @@ an upstream limit.
 
 | Entity | Operation | Path + verb | Plugin tool | Safety contract | Status |
 | --- | --- | --- | --- | --- | --- |
-| plan | list | `GET /api/v2/testplans` | `testy_plan_list` | — | covered |
+| plan | list | `GET /api/v2/testplans` | `testy_plan_list` | `search` and `parameter` filter the server page | covered |
 | plan | read one | `GET /api/v2/testplans/{id}/` | `testy_plan_get` | — | covered |
 | plan | tree | `GET /plugins/test-plan-exporter/api/plan/{id}/tests/hierarchy/` | `testy_plan_tree` | — | covered |
-| plan | records list | `GET /api/v2/testplans/union` | `testy_plan_tests_list` | local integer `next_page` slice over the resolved records | covered |
+| plan | records list | `GET /api/v2/testplans/union` | `testy_plan_tests_list` | local integer `next_page` slice over the resolved records; `status` resolves the project dictionary, `assignee`, `search`, and `ordering` filter and sort that list | covered |
 | plan | create | `POST /api/v2/testplans/` | `testy_plan_create` | — | covered |
 | plan | delete | `DELETE /api/v2/testplans/{id}/` | `testy_plan_delete` | `expected_case_ids` + `confirmation` | covered |
 | plan | copy | `POST /api/v2/testplans/copy/` | `testy_plan_copy` | — | covered |
@@ -104,7 +105,14 @@ an upstream limit.
 | plan | progress | `GET /api/v2/testplans/{id}/progress/` | `testy_plan_progress` | — | covered |
 | plan | statistics | `GET /api/v2/testplans/{id}/statistics/` | `testy_plan_statistics` | — | covered |
 | plan | statuses | `GET /api/v2/testplans/{id}/statuses/` | `testy_plan_statuses` | — | covered |
-| plan | tests of a plan | `GET /api/v2/testplans/{id}/tests/` | — | the union route covers it | api-only |
+| plan | tests of a plan | `GET /api/v2/testplans/{id}/tests/` | `testy_plan_tests_list` | the union route covers it | covered |
+| plan | breadcrumbs | `GET /api/v2/testplans/{id}/breadcrumbs/` | `testy_plan_breadcrumbs` | — | covered |
+| plan | ancestors | `GET /api/v2/testplans/{id}/ancestors/` | `testy_plan_ancestors` | — | covered |
+| plan | subtree | `GET /api/v2/testplans/{id}/descendants-tree/` | `testy_plan_subtree` | — | covered |
+| plan | activity | `GET /api/v2/testplans/{id}/activity/` | `testy_plan_activity` | `statuses_only` reads `/activity/statuses/` | covered |
+| plan | histogram | `GET /api/v2/testplans/{id}/histogram/` | `testy_plan_histogram` | upstream requires `start_date` and `end_date` | covered |
+| plan | project statistics | `GET /api/v2/testplans/statistics/` | `testy_plan_statistics_project` | upstream requires `project` or `parent` | covered |
+| plan | assignee progress | `GET /api/v2/testplans/assignee-progress/` | `testy_plan_assignee_progress` | upstream requires `project`, `parent`, and `assignee` | covered |
 
 ## Plan-test (record) and result
 
@@ -137,9 +145,14 @@ an upstream limit.
 | suite | create | `POST /api/v2/suites/` | `testy_suite_create` | — | covered |
 | suite | update | `PATCH /api/v2/suites/{id}/` | `testy_suite_update` | — | covered |
 | suite | delete | `DELETE /api/v2/suites/{id}/` | `testy_suite_delete` | `confirmation` | covered |
-| suite | cases of a suite | `GET /api/v2/suites/{id}/cases/` | — | `testy_case_list(suite_id=...)` covers it | api-only |
+| suite | cases of a suite | `GET /api/v2/suites/{id}/cases/` | `testy_case_list` | `suite_id` restricts the page | covered |
+| suite | breadcrumbs | `GET /api/v2/suites/{id}/breadcrumbs/` | `testy_suite_breadcrumbs` | — | covered |
+| suite | ancestors | `GET /api/v2/suites/{id}/ancestors/` | `testy_suite_ancestors` | — | covered |
+| suite | subtree | `GET /api/v2/suites/{id}/descendants-tree/` | `testy_suite_subtree` | — | covered |
+| suite | plans of a suite | `GET /api/v2/suites/{id}/plans/` | `testy_suite_plans` | returns the `plan_ids` list | covered |
+| suite | project union | `GET /api/v2/suites/union/` | `testy_suite_union` | `count_only` reads `count` from the union response, because `/suites/union-count/` answers 404 on the live instance | covered |
 | label | list | `GET /api/v2/labels/` | `testy_label_list` | — | covered |
-| label | read one | `GET /api/v2/labels/{id}/` | — | read internally by create/update/delete | api-only |
+| label | read one | `GET /api/v2/labels/{id}/` | `testy_label_get` | — | covered |
 | label | create | `POST /api/v2/labels/` | `testy_label_create` | — | covered |
 | label | update | `PATCH /api/v2/labels/{id}/` | `testy_label_update` | — | covered |
 | label | delete | `DELETE /api/v2/labels/{id}/` | `testy_label_delete` | `confirmation` | covered |
@@ -159,7 +172,15 @@ an upstream limit.
 | attachment | delete | `DELETE /api/v2/attachments/{id}/` | `testy_attachment_delete` | `confirmation` | covered |
 | attachment | download binary | `GET /api/v2/attachments/{id}/download/` | — | prohibited by the server instructions | absent |
 | project | list | `GET /api/v2/projects/` | `testy_project_list` | `project_id` filters the full available collection, not one page | covered |
-| project | read one | `GET /api/v2/projects/{id}/` | — | no tool reads a single project | api-only |
+| project | read one | `GET /api/v2/projects/{id}/` | `testy_project_get` | — | covered |
+| project | members | `GET /api/v2/projects/{id}/members/` | `testy_project_members` | a member list the caller may not read fails with `permission_denied` | covered |
+| project | progress | `GET /api/v2/projects/{id}/progress/` | `testy_project_progress` | — | covered |
+| user | read one | `GET /api/v2/users/{id}/` | `testy_user_get` | — | covered |
+| role | list | `GET /api/v2/roles/` | `testy_role_list` | — | covered |
+| role | read one | `GET /api/v2/roles/{id}/` | `testy_role_get` | returns the permission ids of the role | covered |
+| role | permission dictionary | `GET /api/v2/roles/permissions/` | `testy_role_permissions` | — | covered |
+| group | list | `GET /api/v2/groups/` | `testy_group_list` | — | covered |
+| group | read one | `GET /api/v2/groups/{id}/` | `testy_group_get` | — | covered |
 | project | cases of a project | `GET /api/v2/projects/{id}/cases/` | — | `testy_case_list(project_id=...)` covers it | absent |
 
 ## Composite and review

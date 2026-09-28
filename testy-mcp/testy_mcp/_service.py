@@ -746,6 +746,7 @@ class TestyService:
             "case": [
                 "list",
                 "stats",
+                "search",
                 "get",
                 "history",
                 "create",
@@ -771,6 +772,13 @@ class TestyService:
                 "statuses",
                 "progress",
                 "statistics",
+                "statistics_project",
+                "breadcrumbs",
+                "ancestors",
+                "subtree",
+                "activity",
+                "histogram",
+                "assignee_progress",
                 "create",
                 "delete",
                 "copy",
@@ -781,14 +789,27 @@ class TestyService:
             "plan_test": ["get", "resolve_case", "update", "results_union", "status_set"],
             "result": ["list", "get", "create", "update", "delete"],
             "status": ["list", "get", "create", "update", "delete"],
-            "suite": ["get", "list", "create", "update", "delete"],
-            "label": ["list", "create", "update", "delete"],
+            "suite": [
+                "get",
+                "list",
+                "create",
+                "update",
+                "delete",
+                "breadcrumbs",
+                "ancestors",
+                "subtree",
+                "plans",
+                "union",
+            ],
+            "label": ["list", "get", "create", "update", "delete"],
             "comment": ["list", "get", "create", "update", "delete"],
             "parameter": ["list", "create", "update", "delete", "get"],
             "attachment": ["upload", "get", "list", "delete"],
-            "project": ["list"],
-            "user": ["list"],
+            "project": ["list", "get", "members", "progress"],
+            "user": ["list", "get"],
             "coverage": ["automation"],
+            "role": ["list", "get", "permissions"],
+            "group": ["list", "get"],
             "instance": ["info"],
             "unsupported": ["user_manage"],
             "constraints": {
@@ -895,6 +916,164 @@ class TestyService:
             },
         }
 
+
+    def plan_breadcrumbs(self, plan_id: int) -> dict[str, Any]:
+        """Возвращает хлебные крошки тест-плана"""
+
+        return self.client.request("GET", EPs.plan_breadcrumbs.format(plan_id=plan_id), operation="plan_breadcrumbs")
+
+    def plan_ancestors(self, plan_id: int) -> list[Any]:
+        """Возвращает предков тест-плана"""
+
+        return self.client.request("GET", EPs.plan_ancestors.format(plan_id=plan_id), operation="plan_ancestors")
+
+    def plan_subtree(self, plan_id: int) -> list[Any]:
+        """Возвращает поддерево тест-плана от самого плана"""
+
+        return self.client.request("GET", EPs.plan_subtree.format(plan_id=plan_id), operation="plan_subtree")
+
+    def plan_activity(self, plan_id: int, *, statuses_only: bool = False) -> Any:
+        """Возвращает ленту активности плана или только использованные статусы"""
+
+        path = EPs.plan_activity_statuses if statuses_only else EPs.plan_activity
+        return self.client.request("GET", path.format(plan_id=plan_id), operation="plan_activity")
+
+    def plan_histogram(self, plan_id: int, *, start_date: str, end_date: str) -> list[Any]:
+        """Возвращает гистограмму результатов плана за интервал дат"""
+
+        return self.client.request(
+            "GET",
+            EPs.plan_histogram.format(plan_id=plan_id),
+            params={"start_date": start_date, "end_date": end_date},
+            operation="plan_histogram",
+        )
+
+    def plan_statistics_project(self, *, project_id: int | str | None = None) -> list[Any]:
+        """Возвращает статистику планов проекта одним уровнем"""
+
+        return self.client.request(
+            "GET",
+            EPs.plan_statistics_project,
+            params={"project": self._project(project_id)},
+            operation="plan_statistics_project",
+        )
+
+    def plan_assignee_progress(self, *, project_id: int | str | None, parent: int, assignee: int) -> list[Any]:
+        """Возвращает прогресс назначенного исполнителя внутри проекта и плана"""
+
+        return self.client.request(
+            "GET",
+            EPs.plan_assignee_progress,
+            params={"project": self._project(project_id), "parent": parent, "assignee": assignee},
+            operation="plan_assignee_progress",
+        )
+
+    def suite_breadcrumbs(self, suite_id: int) -> dict[str, Any]:
+        """Возвращает хлебные крошки тест-набора"""
+
+        return self.client.request(
+            "GET", EPs.suite_breadcrumbs.format(suite_id=suite_id), operation="suite_breadcrumbs"
+        )
+
+    def suite_ancestors(self, suite_id: int) -> list[Any]:
+        """Возвращает предков тест-набора"""
+
+        return self.client.request("GET", EPs.suite_ancestors.format(suite_id=suite_id), operation="suite_ancestors")
+
+    def suite_subtree(self, suite_id: int) -> list[Any]:
+        """Возвращает поддерево тест-набора от самого набора"""
+
+        return self.client.request("GET", EPs.suite_subtree.format(suite_id=suite_id), operation="suite_subtree")
+
+    def suite_plans(self, suite_id: int) -> dict[str, Any]:
+        """Возвращает тест-планы, которые ссылаются на набор"""
+
+        return self.client.request("GET", EPs.suite_plans.format(suite_id=suite_id), operation="suite_plans")
+
+    def suite_union(self, *, project_id: int | str | None = None, count_only: bool = False) -> Any:
+        """Возвращает объединение наборов проекта или только их число"""
+
+        page = self.client.paginate(
+            EPs.suite_union,
+            params={"project": self._project(project_id)},
+            page=1,
+            page_size=1,
+            include_total=True,
+            operation="suite_union",
+        )
+        if count_only:
+            return {"project_id": self._project(project_id), "count": page.get("total")}
+        return page
+
+    def project_get(self, project_id: int | str) -> dict[str, Any]:
+        """Возвращает проект по идентификатору"""
+
+        return self.client.request(
+            "GET", EPs.project_detail.format(project_id=project_id), operation="project_get"
+        )
+
+    def project_members(self, *, project_id: int | str, page: int = 1, page_size: int | None = None) -> dict[str, Any]:
+        """Возвращает участников проекта"""
+
+        return self.client.paginate(
+            EPs.project_members.format(project_id=project_id),
+            page=page,
+            page_size=page_size,
+            operation="project_members",
+        )
+
+    def project_progress(self, project_id: int | str) -> list[Any]:
+        """Возвращает прогресс тест-планов проекта"""
+
+        return self.client.request(
+            "GET", EPs.project_progress.format(project_id=project_id), operation="project_progress"
+        )
+
+    def user_get(self, user_id: int) -> dict[str, Any]:
+        """Возвращает пользователя по идентификатору"""
+
+        return self.client.request("GET", EPs.user_detail.format(user_id=user_id), operation="user_get")
+
+    def label_get(self, label_id: int) -> dict[str, Any]:
+        """Возвращает метку проекта по идентификатору"""
+
+        return self.client.request("GET", EPs.labels_detail.format(label_id=label_id), operation="label_get")
+
+    def role_list(self, *, page: int = 1, page_size: int | None = None) -> dict[str, Any]:
+        """Возвращает роли Testy"""
+
+        return self.client.paginate(EPs.roles, page=page, page_size=page_size, operation="role_list")
+
+    def role_get(self, role_id: int) -> dict[str, Any]:
+        """Возвращает роль с её списком прав"""
+
+        return self.client.request("GET", EPs.role_detail.format(role_id=role_id), operation="role_get")
+
+    def role_permissions(self) -> list[Any]:
+        """Возвращает словарь прав, которые можно выдать роли"""
+
+        return self.client.request("GET", EPs.role_permissions, operation="role_permissions")
+
+    def group_list(self, *, page: int = 1, page_size: int | None = None) -> dict[str, Any]:
+        """Возвращает группы пользователей"""
+
+        return self.client.paginate(EPs.groups, page=page, page_size=page_size, operation="group_list")
+
+    def group_get(self, group_id: int) -> dict[str, Any]:
+        """Возвращает группу пользователей по идентификатору"""
+
+        return self.client.request("GET", EPs.group_detail.format(group_id=group_id), operation="group_get")
+
+    def case_search(self, *, search: str, project_id: int | str | None = None) -> list[Any]:
+        """Возвращает серверное дерево поиска кейсов, не разбирая его локально"""
+
+        return self.client.request(
+            "GET",
+            EPs.case_search,
+            params={"project": self._project(project_id), "search": search},
+            operation="case_search",
+        )
+
     def case_list(
         self,
         *,
@@ -902,6 +1081,7 @@ class TestyService:
         suite_id: int | None = None,
         search: str | None = None,
         search_case_insensitive: bool = False,
+        search_backend: str = "local",
         labels: str | None = None,
         is_archive: bool = False,
         archived_only: bool = False,
@@ -911,6 +1091,25 @@ class TestyService:
     ) -> dict[str, Any]:
         """Возвращает страницу кейсов проекта с фильтрами сьюта, поиска, меток и архива"""
 
+        if search_backend not in ("local", "server"):
+            raise TestyError(
+                "validation_error",
+                "search_backend must be local or server",
+                operation="case_list",
+            )
+        if search_backend == "server":
+            if not search:
+                raise TestyError(
+                    "validation_error",
+                    "search_backend=server requires search",
+                    operation="case_list",
+                )
+            return {
+                "results": self.case_search(search=search, project_id=project_id),
+                "next_page": None,
+                "total": None,
+                "backend": "server",
+            }
         projection = _case_projection(fields)
         params: dict[str, Any] = {"project": self._project(project_id), "ordering": "id"}
         if suite_id is not None:
@@ -1943,13 +2142,24 @@ class TestyService:
         return suite
 
     def plan_list(
-        self, *, project_id: int | None = None, page: int = 1, page_size: int | None = None
+        self,
+        *,
+        project_id: int | None = None,
+        search: str | None = None,
+        parameter: int | None = None,
+        page: int = 1,
+        page_size: int | None = None,
     ) -> dict[str, Any]:
-        """Возвращает страницу тест-планов выбранного проекта"""
+        """Возвращает страницу тест-планов выбранного проекта с фильтрами поиска и параметра"""
 
+        params: dict[str, Any] = {"project": self._project(project_id)}
+        if search is not None:
+            params["search"] = search
+        if parameter is not None:
+            params["parameter"] = parameter
         return self.client.paginate(
             EPs.testplans,
-            params={"project": self._project(project_id)},
+            params=params,
             page=page,
             page_size=page_size,
             operation="plan_list",
@@ -1993,17 +2203,40 @@ class TestyService:
         self.plan_get(plan_id)
         return self.client.request("GET", EPs.plan_hierarchy.format(plan_id=plan_id), operation="plan_tree")
 
+    def _ordered_plan_tests(self, records: list[dict[str, Any]], ordering: str) -> list[dict[str, Any]]:
+        """Сортирует записи плана по одному названному полю, отвергая неизвестное поле"""
+
+        field = ordering[1:] if ordering.startswith("-") else ordering
+        if field not in {"id", "name", "status", "assignee"}:
+            raise TestyError(
+                "validation_error",
+                f"Unsupported plan-test ordering: {ordering}",
+                operation="plan_tests_list",
+            )
+
+        def key(record: dict[str, Any]) -> tuple[bool, Any]:
+            """Ставит записи без значения в конец независимо от направления"""
+
+            value = record.get(field)
+            return (value is None, value if value is not None else 0)
+
+        return sorted(records, key=key, reverse=ordering.startswith("-"))
+
     def plan_tests_list(
         self,
         plan_id: int,
         *,
         project_id: int | None = None,
+        status: str | None = None,
+        assignee: int | None = None,
+        search: str | None = None,
+        ordering: str | None = None,
         page: int = 1,
         page_size: int | None = None,
         direct: bool = False,
         fields: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Возвращает страницу записей всего поддерева или только одного плана"""
+        """Возвращает страницу записей всего поддерева или только одного плана с фильтрами"""
 
         resolved_project_id = project_id
         if resolved_project_id is None:
@@ -2012,6 +2245,27 @@ class TestyService:
             records = self._plan_direct_records(plan_id, resolved_project_id)
         else:
             records = self._plan_test_records(plan_id, resolved_project_id)
+        if status is not None:
+            wanted = str(status).strip().casefold()
+            status_id, status_name = self._resolve_status_id(resolved_project_id, status)
+            records = [
+                record
+                for record in records
+                if str(record.get("last_status")) == str(status_id)
+                or str(record.get("last_status_name") or "").strip().casefold() in {wanted, status_name.casefold()}
+            ]
+        if assignee is not None:
+            records = [record for record in records if str(record.get("assignee")) == str(assignee)]
+        if search is not None:
+            needle = search.strip().casefold()
+            records = [
+                record
+                for record in records
+                if needle in str(record.get("name") or "").casefold()
+                or needle in str(record.get("case_name") or "").casefold()
+            ]
+        if ordering is not None:
+            records = self._ordered_plan_tests(records, ordering)
 
         selected_fields: tuple[str, ...] | None = None
         if fields is not None:

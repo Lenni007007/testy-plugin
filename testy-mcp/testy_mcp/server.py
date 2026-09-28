@@ -209,6 +209,144 @@ def tool_definitions() -> list[types.Tool]:
             idempotent=True,
         ),
         _tool(
+            "testy_plan_breadcrumbs",
+            'Get the breadcrumb chain of one Testy plan.',
+            _schema({"plan_id": ID}, ["plan_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_plan_ancestors",
+            'Get the ancestor plans of one Testy plan.',
+            _schema({"plan_id": ID}, ["plan_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_plan_subtree",
+            'Get the descendant tree of one Testy plan, including the plan itself and its `has_children` marker.',
+            _schema({"plan_id": ID}, ["plan_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_plan_activity",
+            'Get the activity feed of one Testy plan, or with `statuses_only` only the statuses it used.',
+            _schema({"plan_id": ID, "statuses_only": {"type": "boolean", "default": False, "description": "Return only the statuses used by the plan activity"}}, ["plan_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_plan_histogram",
+            'Get the result histogram of one Testy plan between `start_date` and `end_date`; upstream requires the date interval.',
+            _schema({"plan_id": ID, "start_date": {"type": "string"}, "end_date": {"type": "string"}}, ["plan_id", "start_date", "end_date"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_plan_statistics_project",
+            'Get the project-level plan statistics in one level, grouped by status.',
+            _schema({"project_id": ID}, ["project_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_plan_assignee_progress",
+            'Get the progress of one assignee inside a plan; upstream requires the project, the parent plan, and the assignee.',
+            _schema({"project_id": ID, "parent": ID, "assignee": ID}, ["project_id", "parent", "assignee"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_suite_breadcrumbs",
+            'Get the breadcrumb chain of one Testy suite.',
+            _schema({"suite_id": ID}, ["suite_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_suite_ancestors",
+            'Get the ancestor suites of one Testy suite.',
+            _schema({"suite_id": ID}, ["suite_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_suite_subtree",
+            'Get the descendant tree of one Testy suite, including the suite itself.',
+            _schema({"suite_id": ID}, ["suite_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_suite_plans",
+            'Get the plan ids that reference one Testy suite.',
+            _schema({"suite_id": ID}, ["suite_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_suite_union",
+            'Get the full union of Testy suites of a project, or with `count_only` only their number. The count is read from the union response, because the pinned `/suites/union-count/` route answers 404 on the live instance.',
+            _schema({"project_id": ID, "count_only": {"type": "boolean", "default": False, "description": "Return only the number of suites in the project union"}}, []),
+            read_only=True,
+        ),
+        _tool(
+            "testy_project_get",
+            'Get one Testy project.',
+            _schema({"project_id": ID}, ["project_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_project_members",
+            'List the members of one Testy project. A member list the caller may not read fails with `permission_denied`.',
+            _schema({**list_schema["properties"], "project_id": ID}, ["project_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_project_progress",
+            'Get the progress of the plans of one Testy project.',
+            _schema({"project_id": ID}, ["project_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_user_get",
+            'Get one Testy user.',
+            _schema({"user_id": ID}, ["user_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_label_get",
+            'Get one Testy label by id.',
+            _schema({"label_id": ID}, ["label_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_role_list",
+            'List Testy roles.',
+            _schema({"page": PAGE, "page_size": PAGE_SIZE}, []),
+            read_only=True,
+        ),
+        _tool(
+            "testy_role_get",
+            'Get one Testy role with its permission ids.',
+            _schema({"role_id": ID}, ["role_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_role_permissions",
+            'List the permission dictionary a role can carry: id, name, and codename.',
+            _schema({}, []),
+            read_only=True,
+        ),
+        _tool(
+            "testy_group_list",
+            'List Testy user groups.',
+            _schema({"page": PAGE, "page_size": PAGE_SIZE}, []),
+            read_only=True,
+        ),
+        _tool(
+            "testy_group_get",
+            'Get one Testy user group.',
+            _schema({"group_id": ID}, ["group_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_case_search",
+            'Search Testy cases on the server: the upstream route returns a nested tree of suites and cases and the tree is returned as it arrives, without local flattening.',
+            _schema({"search": {"type": "string", "minLength": 1}, "project_id": ID}, ["search"]),
+            read_only=True,
+        ),
+        _tool(
             "testy_config",
             (
                 "Return the resolved non-secret Testy configuration: the settings file that supplied values, the "
@@ -249,6 +387,12 @@ def tool_definitions() -> list[types.Tool]:
                         "type": "boolean",
                         "default": False,
                         "description": "Match the case name substring with Unicode casefolding across the selected archive scope",
+                    },
+                    "search_backend": {
+                        "type": "string",
+                        "enum": ["local", "server"],
+                        "default": "local",
+                        "description": "'local' keeps plugin paging and casefolding; 'server' asks GET /api/v2/cases/search/ and returns its nested tree in results with next_page=null and backend=server",
                     },
                     "labels": {
                         "type": "string",
@@ -322,7 +466,19 @@ def tool_definitions() -> list[types.Tool]:
             read_only=True,
         ),
         _tool("testy_suite_get", "Get one Testy suite.", _schema({"suite_id": ID}, ["suite_id"]), read_only=True),
-        _tool("testy_plan_list", "List Testy plans.", list_schema, read_only=True),
+        _tool(
+            "testy_plan_list",
+            "List Testy plans. `search` matches the plan name on the server; `parameter` restricts the "
+            "page to plans that carry the parameter id.",
+            _schema(
+                {
+                    **list_schema["properties"],
+                    "search": {"type": "string"},
+                    "parameter": ID,
+                }
+            ),
+            read_only=True,
+        ),
         _tool("testy_plan_get", "Get one Testy plan.", _schema({"plan_id": ID}, ["plan_id"]), read_only=True),
         _tool(
             "testy_plan_tree",
@@ -334,6 +490,9 @@ def tool_definitions() -> list[types.Tool]:
         _tool(
             "testy_plan_tests_list",
             "List plan-test records of the whole plan subtree, or of one plan when direct is true. "
+            "`status` resolves the project status dictionary and filters by it, `assignee` filters by user "
+            "id, `search` matches the record name and case name locally, and `ordering` sorts by id, name, "
+            "status, or assignee with an optional leading minus. "
             "`fields` projects each record; compact is id, case (id and name), name, and plan. "
             "Pagination is local: `page` and `page_size` slice the resolved record list, `meta.total` is "
             "the number of records, `meta.next_page` is the next page number as an integer, and a page "
@@ -343,6 +502,13 @@ def tool_definitions() -> list[types.Tool]:
                 {
                     "plan_id": ID,
                     **list_schema["properties"],
+                    "status": {"type": ["string", "integer"]},
+                    "assignee": ID,
+                    "search": {"type": "string"},
+                    "ordering": {
+                        "type": "string",
+                        "enum": ["id", "-id", "name", "-name", "status", "-status", "assignee", "-assignee"],
+                    },
                     "direct": {"type": "boolean"},
                     "fields": {
                         "type": "array",
@@ -1186,6 +1352,29 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
         try:
             dispatch = {
                 "testy_capabilities": lambda: service.capabilities(),
+                "testy_plan_breadcrumbs": lambda: service.plan_breadcrumbs(**arguments),
+                "testy_plan_ancestors": lambda: service.plan_ancestors(**arguments),
+                "testy_plan_subtree": lambda: service.plan_subtree(**arguments),
+                "testy_plan_histogram": lambda: service.plan_histogram(**arguments),
+                "testy_plan_statistics_project": lambda: service.plan_statistics_project(**arguments),
+                "testy_plan_assignee_progress": lambda: service.plan_assignee_progress(**arguments),
+                "testy_suite_breadcrumbs": lambda: service.suite_breadcrumbs(**arguments),
+                "testy_suite_ancestors": lambda: service.suite_ancestors(**arguments),
+                "testy_suite_subtree": lambda: service.suite_subtree(**arguments),
+                "testy_suite_plans": lambda: service.suite_plans(**arguments),
+                "testy_project_get": lambda: service.project_get(**arguments),
+                "testy_project_members": lambda: service.project_members(**arguments),
+                "testy_project_progress": lambda: service.project_progress(**arguments),
+                "testy_user_get": lambda: service.user_get(**arguments),
+                "testy_label_get": lambda: service.label_get(**arguments),
+                "testy_role_list": lambda: service.role_list(**arguments),
+                "testy_role_get": lambda: service.role_get(**arguments),
+                "testy_role_permissions": lambda: service.role_permissions(**arguments),
+                "testy_group_list": lambda: service.group_list(**arguments),
+                "testy_group_get": lambda: service.group_get(**arguments),
+                "testy_case_search": lambda: service.case_search(**arguments),
+                "testy_plan_activity": lambda: service.plan_activity(arguments["plan_id"], statuses_only=arguments.get("statuses_only", False)),
+                "testy_suite_union": lambda: service.suite_union(project_id=arguments.get("project_id"), count_only=arguments.get("count_only", False)),
                 "testy_instance_info": lambda: service.instance_info(),
                 "testy_config": lambda: service.config(),
                 "testy_case_list": lambda: service.case_list(**arguments),

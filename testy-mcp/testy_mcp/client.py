@@ -247,6 +247,143 @@ class TestyMcpClient:
         if shutdown_error is not None:
             raise RuntimeError("Testy MCP server shutdown failed") from shutdown_error
 
+    def plan_breadcrumbs(self, plan_id: int) -> Any:
+        """Возвращает хлебные крошки тест-плана"""
+
+        return self.call_tool("testy_plan_breadcrumbs", {"plan_id": plan_id})
+
+    def plan_ancestors(self, plan_id: int) -> Any:
+        """Возвращает предков тест-плана"""
+
+        return self.call_tool("testy_plan_ancestors", {"plan_id": plan_id})
+
+    def plan_subtree(self, plan_id: int) -> Any:
+        """Возвращает поддерево тест-плана"""
+
+        return self.call_tool("testy_plan_subtree", {"plan_id": plan_id})
+
+    def suite_breadcrumbs(self, suite_id: int) -> Any:
+        """Возвращает хлебные крошки тест-набора"""
+
+        return self.call_tool("testy_suite_breadcrumbs", {"suite_id": suite_id})
+
+    def suite_ancestors(self, suite_id: int) -> Any:
+        """Возвращает предков тест-набора"""
+
+        return self.call_tool("testy_suite_ancestors", {"suite_id": suite_id})
+
+    def suite_subtree(self, suite_id: int) -> Any:
+        """Возвращает поддерево тест-набора"""
+
+        return self.call_tool("testy_suite_subtree", {"suite_id": suite_id})
+
+    def suite_plans(self, suite_id: int) -> Any:
+        """Возвращает планы, ссылающиеся на набор"""
+
+        return self.call_tool("testy_suite_plans", {"suite_id": suite_id})
+
+    def project_get(self, project_id: int) -> Any:
+        """Возвращает проект"""
+
+        return self.call_tool("testy_project_get", {"project_id": project_id})
+
+    def project_progress(self, project_id: int) -> Any:
+        """Возвращает прогресс планов проекта"""
+
+        return self.call_tool("testy_project_progress", {"project_id": project_id})
+
+    def user_get(self, user_id: int) -> Any:
+        """Возвращает пользователя"""
+
+        return self.call_tool("testy_user_get", {"user_id": user_id})
+
+    def label_get(self, label_id: int) -> Any:
+        """Возвращает метку проекта"""
+
+        return self.call_tool("testy_label_get", {"label_id": label_id})
+
+    def role_get(self, role_id: int) -> Any:
+        """Возвращает роль с её правами"""
+
+        return self.call_tool("testy_role_get", {"role_id": role_id})
+
+    def group_get(self, group_id: int) -> Any:
+        """Возвращает группу пользователей"""
+
+        return self.call_tool("testy_group_get", {"group_id": group_id})
+
+    def plan_activity(self, plan_id: int, *, statuses_only: bool = False) -> Any:
+        """Возвращает ленту активности плана или только использованные статусы"""
+
+        arguments: dict[str, Any] = {"plan_id": plan_id}
+        if statuses_only:
+            arguments["statuses_only"] = True
+        return self.call_tool("testy_plan_activity", arguments)
+
+    def plan_histogram(self, plan_id: int, *, start_date: str, end_date: str) -> Any:
+        """Возвращает гистограмму результатов плана за интервал дат"""
+
+        return self.call_tool(
+            "testy_plan_histogram",
+            {"plan_id": plan_id, "start_date": start_date, "end_date": end_date},
+        )
+
+    def plan_statistics_project(self, project_id: int) -> Any:
+        """Возвращает статистику планов проекта одним уровнем"""
+
+        return self.call_tool("testy_plan_statistics_project", {"project_id": project_id})
+
+    def plan_assignee_progress(self, *, project_id: int, parent: int, assignee: int) -> Any:
+        """Возвращает прогресс исполнителя внутри проекта и плана"""
+
+        return self.call_tool(
+            "testy_plan_assignee_progress",
+            {"project_id": project_id, "parent": parent, "assignee": assignee},
+        )
+
+    def suite_union(self, *, project_id: int | None = None, count_only: bool = False) -> Any:
+        """Возвращает объединение наборов проекта или только их число"""
+
+        arguments: dict[str, Any] = {}
+        if project_id is not None:
+            arguments["project_id"] = project_id
+        if count_only:
+            arguments["count_only"] = True
+        return self.call_tool("testy_suite_union", arguments)
+
+    def project_members(
+        self, project_id: int, *, page: int = 1, page_size: int = 100
+    ) -> dict[str, Any]:
+        """Возвращает участников проекта"""
+
+        return self.call_tool(
+            "testy_project_members",
+            {"project_id": project_id, "page": page, "page_size": page_size},
+        )
+
+    def role_list(self, *, page: int = 1, page_size: int = 100) -> dict[str, Any]:
+        """Возвращает роли Testy"""
+
+        return self.call_tool("testy_role_list", {"page": page, "page_size": page_size})
+
+    def role_permissions(self) -> list[Any]:
+        """Возвращает словарь прав, которые можно выдать роли"""
+
+        return self.call_tool("testy_role_permissions", {})
+
+    def group_list(self, *, page: int = 1, page_size: int = 100) -> dict[str, Any]:
+        """Возвращает группы пользователей"""
+
+        return self.call_tool("testy_group_list", {"page": page, "page_size": page_size})
+
+    def case_search(self, search: str, *, project_id: int | None = None) -> list[Any]:
+        """Возвращает серверное дерево поиска кейсов"""
+
+        arguments: dict[str, Any] = {"search": search}
+        if project_id is not None:
+            arguments["project_id"] = project_id
+        return self.call_tool("testy_case_search", arguments)
+
     def case_get(self, case_id: int, *, version: int | str | None = None) -> dict[str, Any]:
         """Возвращает актуальную или выбранную отображаемую версию кейса Testy"""
 
@@ -272,6 +409,7 @@ class TestyMcpClient:
         suite_id: int | None = None,
         search: str | None = None,
         search_case_insensitive: bool = False,
+        search_backend: str = "local",
         labels: str | None = None,
         is_archive: bool = False,
         archived_only: bool = False,
@@ -282,6 +420,8 @@ class TestyMcpClient:
         """Возвращает одну страницу кейсов Testy с явными фильтрами сьюта, поиска, меток и архива"""
 
         arguments: dict[str, Any] = {"page": page, "page_size": page_size, "is_archive": is_archive}
+        if search_backend != "local":
+            arguments["search_backend"] = search_backend
         if project_id is not None:
             arguments["project_id"] = project_id
         if suite_id is not None:
@@ -420,13 +560,23 @@ class TestyMcpClient:
         return self.call_tool("testy_case_review_finish", arguments)
 
     def plan_list(
-        self, *, project_id: int | None = None, page: int = 1, page_size: int = 100
+        self,
+        *,
+        project_id: int | None = None,
+        search: str | None = None,
+        parameter: int | None = None,
+        page: int = 1,
+        page_size: int = 100,
     ) -> dict[str, Any]:
-        """Возвращает одну страницу тест-планов проекта"""
+        """Возвращает одну страницу тест-планов проекта с фильтрами поиска и параметра"""
 
-        arguments = {"page": page, "page_size": page_size}
+        arguments: dict[str, Any] = {"page": page, "page_size": page_size}
         if project_id is not None:
             arguments["project_id"] = project_id
+        if search is not None:
+            arguments["search"] = search
+        if parameter is not None:
+            arguments["parameter"] = parameter
         return self.call_tool("testy_plan_list", arguments)
 
     def plan_create(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -449,16 +599,28 @@ class TestyMcpClient:
         plan_id: int,
         *,
         project_id: int | None = None,
+        status: str | None = None,
+        assignee: int | None = None,
+        search: str | None = None,
+        ordering: str | None = None,
         page: int = 1,
         page_size: int = 100,
         direct: bool = False,
         fields: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Возвращает одну страницу записей тест-плана"""
+        """Возвращает одну страницу записей тест-плана с фильтрами статуса, исполнителя, поиска и порядка"""
 
-        arguments = {"plan_id": plan_id, "page": page, "page_size": page_size}
+        arguments: dict[str, Any] = {"plan_id": plan_id, "page": page, "page_size": page_size}
         if project_id is not None:
             arguments["project_id"] = project_id
+        if status is not None:
+            arguments["status"] = status
+        if assignee is not None:
+            arguments["assignee"] = assignee
+        if search is not None:
+            arguments["search"] = search
+        if ordering is not None:
+            arguments["ordering"] = ordering
         if direct:
             arguments["direct"] = True
         if fields is not None:

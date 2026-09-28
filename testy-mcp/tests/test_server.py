@@ -253,7 +253,22 @@ def test_capabilities_list_every_exposed_operation():
     assert "list" in capabilities["suite"]
     assert "get" in capabilities["parameter"]
     assert "get" in capabilities["attachment"]
-    assert capabilities["user"] == ["list"]
+    assert capabilities["user"] == ["list", "get"]
+    assert "search" in capabilities["case"]
+    assert capabilities["project"] == ["list", "get", "members", "progress"]
+    assert capabilities["role"] == ["list", "get", "permissions"]
+    assert capabilities["group"] == ["list", "get"]
+    assert {
+        "breadcrumbs",
+        "ancestors",
+        "subtree",
+        "activity",
+        "histogram",
+        "statistics_project",
+        "assignee_progress",
+    } <= set(capabilities["plan"])
+    assert {"breadcrumbs", "ancestors", "subtree", "plans", "union"} <= set(capabilities["suite"])
+    assert "info" in capabilities["instance"]
 
 
 def test_capabilities_meta_reports_the_configured_project_id():
@@ -5168,3 +5183,279 @@ def test_comment_get_and_instance_info_survive_the_mcp_dispatch():
     data = attested.structured_content["data"]
     assert data["route_fingerprint"]["match"] == "match"
     assert data["route_fingerprint"]["sha256"] == payload["sha256"]
+
+
+class ReadSurfaceClient:
+    """Отвечает на новые чтения фиксированными формами без сети"""
+
+    config = type("Config", (), {"project_id": 13, "page_size": 100})()
+
+    def __init__(self):
+        self.calls = []
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        self.calls.append((operation, path, params))
+        if operation in {"suite_union", "role_list", "group_list", "project_members"}:
+            return {"count": 2, "results": [{"id": 1}, {"id": 2}]}
+        return {"operation": operation}
+
+    def paginate(self, path, *, params=None, page=1, page_size=None, operation, include_total=False):
+        self.calls.append((operation, path, params))
+        body = {"results": [{"id": 1}, {"id": 2}], "next_page": None}
+        if include_total:
+            body["total"] = 2
+        return body
+
+    def close(self):
+        pass
+
+
+def test_new_reads_hit_their_documented_routes():
+    """23 новых чтения вызывают свои маршруты и параметры, включая обязательные фильтры"""
+
+    client = ReadSurfaceClient()
+    service = service_module.TestyService(client)
+
+    assert service.plan_breadcrumbs(233) == {"operation": "plan_breadcrumbs"}
+    assert service.plan_ancestors(233) == {"operation": "plan_ancestors"}
+    assert service.plan_subtree(233) == {"operation": "plan_subtree"}
+    service.plan_activity(233)
+    service.plan_activity(233, statuses_only=True)
+    service.plan_histogram(233, start_date="2026-01-01", end_date="2026-02-01")
+    service.plan_statistics_project(project_id=13)
+    service.plan_assignee_progress(project_id=13, parent=233, assignee=11)
+    service.suite_breadcrumbs(741)
+    service.suite_ancestors(741)
+    service.suite_subtree(741)
+    service.suite_plans(741)
+    service.suite_union(project_id=13)
+    service.suite_union(project_id=13, count_only=True)
+    service.project_get(13)
+    service.project_members(project_id=13)
+    service.project_progress(13)
+    service.user_get(35)
+    service.label_get(1)
+    service.role_list()
+    service.role_get(1)
+    service.role_permissions()
+    service.group_list()
+    service.group_get(2)
+    service.case_search(search="country", project_id=13)
+
+    assert client.calls[:3] == [
+        ("plan_breadcrumbs", "/api/v2/testplans/233/breadcrumbs/", None),
+        ("plan_ancestors", "/api/v2/testplans/233/ancestors/", None),
+        ("plan_subtree", "/api/v2/testplans/233/descendants-tree/", None),
+    ]
+    assert ("plan_activity", "/api/v2/testplans/233/activity/", None) in client.calls
+    assert ("plan_activity", "/api/v2/testplans/233/activity/statuses/", None) in client.calls
+    assert ("plan_histogram", "/api/v2/testplans/233/histogram/", {"start_date": "2026-01-01", "end_date": "2026-02-01"}) in client.calls
+    assert ("plan_statistics_project", "/api/v2/testplans/statistics/", {"project": 13}) in client.calls
+    assert (
+        "plan_assignee_progress",
+        "/api/v2/testplans/assignee-progress/",
+        {"project": 13, "parent": 233, "assignee": 11},
+    ) in client.calls
+    assert ("suite_subtree", "/api/v2/suites/741/descendants-tree/", None) in client.calls
+    assert ("suite_plans", "/api/v2/suites/741/plans/", None) in client.calls
+    assert ("project_members", "/api/v2/projects/13/members/", None) in client.calls
+    assert ("role_permissions", "/api/v2/roles/permissions/", None) in client.calls
+    assert ("case_search", "/api/v2/cases/search/", {"project": 13, "search": "country"}) in client.calls
+
+
+def test_suite_union_count_is_read_from_the_union_response():
+    """Число наборов берётся из ответа объединения, а не из отсутствующего маршрута"""
+
+    client = ReadSurfaceClient()
+    service = service_module.TestyService(client)
+
+    assert service.suite_union(project_id=13, count_only=True) == {"project_id": 13, "count": 2}
+    assert not any("union-count" in str(call) for call in client.calls)
+
+
+def test_plan_tests_list_filters_and_ordering_are_local():
+    """Статус, исполнитель, поиск и порядок записей применяются к разрешённому списку"""
+
+    class RecordsClient:
+        config = type("Config", (), {"project_id": 13, "page_size": 100})()
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            if operation == "plan_get":
+                return {"id": 233, "project": 13}
+            if operation in {"status_list"}:
+                return {"results": [{"id": 1, "name": "Passed"}], "next_page": None, "total": 1}
+            return {"results": []}
+
+        def paginate(self, path, *, params=None, page=1, page_size=None, operation, include_total=False, **_kwargs):
+            return {
+                "results": [
+                    {"id": 3, "case": 9, "case_name": "beta", "name": "beta", "plan": 233, "status": 1, "assignee": 11},
+                    {"id": 2, "case": 8, "case_name": "Alpha", "name": "Alpha", "plan": 233, "status": 1, "assignee": 12},
+                    {"id": 1, "case": 7, "case_name": "gamma", "name": "gamma", "plan": 233, "status": 4, "assignee": 11},
+                ],
+                "next_page": None,
+                "total": 3,
+            }
+
+        def close(self):
+            pass
+
+    service = service_module.TestyService(RecordsClient())
+
+    assert [item["id"] for item in service.plan_tests_list(233, direct=True, assignee=11)["results"]] == [3, 1]
+    assert [item["id"] for item in service.plan_tests_list(233, direct=True, search="alph")["results"]] == [2]
+    assert [item["id"] for item in service.plan_tests_list(233, direct=True, ordering="name")["results"]] == [2, 3, 1]
+    assert [item["id"] for item in service.plan_tests_list(233, direct=True, ordering="-name")["results"]] == [1, 3, 2]
+
+    with pytest.raises(transport_module.TestyError) as raised:
+        service.plan_tests_list(233, direct=True, ordering="name; drop")
+    assert raised.value.code == "validation_error"
+
+
+def test_case_list_server_search_uses_the_search_route():
+    """search_backend=server уходит в серверный поиск и помечает ответ"""
+
+    client = ReadSurfaceClient()
+    service = service_module.TestyService(client)
+
+    payload = service.case_list(search="ui", search_backend="server")
+
+    assert payload["backend"] == "server"
+    assert payload["next_page"] is None
+    assert client.calls == [("case_search", "/api/v2/cases/search/", {"project": 13, "search": "ui"})]
+
+    with pytest.raises(transport_module.TestyError) as raised:
+        service.case_list(search="ui", search_backend="unknown")
+    assert raised.value.code == "validation_error"
+
+
+def test_public_client_maps_the_new_read_surface(monkeypatch):
+    """Публичные обёртки передают аргументы всех новых чтений один в один"""
+
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"id": 1}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.plan_breadcrumbs(233)
+    client.plan_ancestors(233)
+    client.plan_subtree(233)
+    client.plan_activity(233, statuses_only=True)
+    client.plan_histogram(233, start_date="2026-01-01", end_date="2026-02-01")
+    client.plan_statistics_project(13)
+    client.plan_assignee_progress(project_id=13, parent=233, assignee=11)
+    client.suite_breadcrumbs(741)
+    client.suite_ancestors(741)
+    client.suite_subtree(741)
+    client.suite_plans(741)
+    client.suite_union(project_id=13, count_only=True)
+    client.project_get(13)
+    client.project_members(13, page=2)
+    client.project_progress(13)
+    client.user_get(35)
+    client.label_get(1)
+    client.role_list(page=2, page_size=5)
+    client.role_get(1)
+    client.role_permissions()
+    client.group_list()
+    client.group_get(2)
+    client.case_search("ui", project_id=13)
+    client.plan_list(search="regress", parameter=7)
+    client.plan_tests_list(233, status="Passed", assignee=11, search="a", ordering="-id")
+    client.case_list(search="ui", search_backend="server")
+
+    assert captured == [
+        ("testy_plan_breadcrumbs", {"plan_id": 233}),
+        ("testy_plan_ancestors", {"plan_id": 233}),
+        ("testy_plan_subtree", {"plan_id": 233}),
+        ("testy_plan_activity", {"plan_id": 233, "statuses_only": True}),
+        ("testy_plan_histogram", {"plan_id": 233, "start_date": "2026-01-01", "end_date": "2026-02-01"}),
+        ("testy_plan_statistics_project", {"project_id": 13}),
+        ("testy_plan_assignee_progress", {"project_id": 13, "parent": 233, "assignee": 11}),
+        ("testy_suite_breadcrumbs", {"suite_id": 741}),
+        ("testy_suite_ancestors", {"suite_id": 741}),
+        ("testy_suite_subtree", {"suite_id": 741}),
+        ("testy_suite_plans", {"suite_id": 741}),
+        ("testy_suite_union", {"project_id": 13, "count_only": True}),
+        ("testy_project_get", {"project_id": 13}),
+        ("testy_project_members", {"project_id": 13, "page": 2, "page_size": 100}),
+        ("testy_project_progress", {"project_id": 13}),
+        ("testy_user_get", {"user_id": 35}),
+        ("testy_label_get", {"label_id": 1}),
+        ("testy_role_list", {"page": 2, "page_size": 5}),
+        ("testy_role_get", {"role_id": 1}),
+        ("testy_role_permissions", {}),
+        ("testy_group_list", {"page": 1, "page_size": 100}),
+        ("testy_group_get", {"group_id": 2}),
+        ("testy_case_search", {"search": "ui", "project_id": 13}),
+        ("testy_plan_list", {"page": 1, "page_size": 100, "search": "regress", "parameter": 7}),
+        (
+            "testy_plan_tests_list",
+            {"plan_id": 233, "page": 1, "page_size": 100, "status": "Passed", "assignee": 11, "search": "a", "ordering": "-id"},
+        ),
+        ("testy_case_list", {"page": 1, "page_size": 100, "is_archive": False, "search": "ui", "search_backend": "server"}),
+    ]
+
+
+def test_extended_lists_forward_their_new_filters_through_the_catalog():
+    """testy_plan_list, testy_plan_tests_list и testy_case_list доходят с новыми фильтрами"""
+
+    tools = {tool.name: tool for tool in server_module.tool_definitions()}
+    assert "search" in tools["testy_plan_list"].input_schema["properties"]
+    assert "parameter" in tools["testy_plan_list"].input_schema["properties"]
+    assert {"status", "assignee", "search", "ordering"} <= set(tools["testy_plan_tests_list"].input_schema["properties"])
+    assert tools["testy_case_list"].input_schema["properties"]["search_backend"]["enum"] == ["local", "server"]
+
+    client = ReadSurfaceClient()
+    service = service_module.TestyService(client)
+    server = server_module.build_server(lambda: service)
+
+    plan = invoke(server, "testy_plan_list", {"project_id": 13, "search": "regress", "parameter": 7})
+    assert plan.is_error is False
+    records = invoke(server, "testy_plan_tests_list", {"plan_id": 233, "project_id": 13, "ordering": "-id"})
+    assert records.is_error is False
+    cases = invoke(server, "testy_case_list", {"search": "ui", "search_backend": "server"})
+    assert cases.is_error is False
+    assert cases.structured_content["data"]["backend"] == "server"
+
+
+def test_every_new_read_tool_is_declared_read_only_and_closed():
+    """Новые чтения объявлены read-only, закрытыми и различаются по обязательным аргументам"""
+
+    tools = {tool.name: tool for tool in server_module.tool_definitions()}
+    for name in (
+        "testy_plan_breadcrumbs",
+        "testy_plan_ancestors",
+        "testy_plan_subtree",
+        "testy_plan_activity",
+        "testy_plan_histogram",
+        "testy_plan_statistics_project",
+        "testy_plan_assignee_progress",
+        "testy_suite_breadcrumbs",
+        "testy_suite_ancestors",
+        "testy_suite_subtree",
+        "testy_suite_plans",
+        "testy_suite_union",
+        "testy_project_get",
+        "testy_project_members",
+        "testy_project_progress",
+        "testy_user_get",
+        "testy_label_get",
+        "testy_role_list",
+        "testy_role_get",
+        "testy_role_permissions",
+        "testy_group_list",
+        "testy_group_get",
+        "testy_case_search",
+    ):
+        tool = tools[name]
+        assert tool.annotations.read_only_hint is True
+        assert tool.input_schema["additionalProperties"] is False
+    assert tools["testy_plan_histogram"].input_schema["required"] == ["plan_id", "start_date", "end_date"]
+    assert tools["testy_plan_assignee_progress"].input_schema["required"] == ["project_id", "parent", "assignee"]
+    assert tools["testy_suite_union"].input_schema["required"] == []
+    assert tools["testy_case_search"].input_schema["required"] == ["search"]
