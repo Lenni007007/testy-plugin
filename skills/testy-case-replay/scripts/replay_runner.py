@@ -46,8 +46,10 @@ PROVISION_PROMPT = (
     "3. Если кейс не пришёл с двумя шагами — доведи его до двух шагов.\n"
     "4. Перечитай кейс и убедись, что признак шагов включён и шагов не меньше двух.\n"
     "5. Найди в проекте кейс с именем «" + REVIEW_CASE_NAME + "»; если его нет — создай его в том же сьюте "
-    "с одним шагом. Прочитай полный project label dictionary через testy_label_list и разреши роль "
+    "с одним шагом. Прочитай полный project label dictionary проекта {sandbox_project_id} через "
+    "testy_label_list с явным project_id и разреши роль "
     "manual_unreviewed ровно к одной метке из controlled spellings new или status:new после strip/casefold. "
+    "Если такой метки в словаре проекта нет — создай её через testy_label_create. "
     "Убедись, что кейс несёт фактическое имя этой метки. Больше ничего не меняй.\n"
     "Ответь ровно одним JSON-объектом без пояснений: "
     '{"suite_id":0,"case_id":0,"is_steps":false,"steps_count":0,"created":false,'
@@ -61,10 +63,12 @@ SANDBOX_PROMPT = (
     "Ответь ровно одним JSON-объектом без пояснений:\n"
     '{"total_cases":0,"suites":[{"id":0,"name":""}],"cases":[{"id":0,"name":"","is_archive":false}],'
     '"plans":[{"id":0,"name":""}],"labels":[{"id":0,"name":""}],"statuses":[{"id":0,"name":""}],'
+    '"parameters":[{"id":0,"group_name":""}],'
     '"attachments":[{"id":0,"filename":""}],"anchor":{"id":0,"name":"","is_steps":false,"steps_count":0,'
     '"labels":[],"attributes":{},"current_version":0}}\n'
     "Что искать: total_cases — общее число кейсов проекта, включая архивные; suites, cases, plans, labels, "
-    "statuses, attachments — всё, в имени чего есть подстрока " + SANDBOX_MARKER + "; anchor — кейс с именем "
+    "statuses, attachments — всё, в имени чего есть подстрока " + SANDBOX_MARKER + ", а parameters — по "
+    "group_name с той же подстрокой; anchor — кейс с именем "
     + ANCHOR_CASE_NAME + ": id, имя, признак шагов, число шагов, имена меток, attributes и current_version."
 )
 
@@ -78,7 +82,7 @@ verdict="sufficient" — только если все нужные действ�
 WRITE_TAIL = """Дополни тот же JSON-объект полем fixture:
 "fixture":{"anchor_case_id":<целое|null>,"created":[{"tool":"<имя>","id":<целое>}],"removed":[{"tool":"<имя>","id":<целое>}],"restore":{"verified":<bool>,"applicable":<bool>,"proof":"<чем подтверждён возврат к исходному состоянию>"}}
 Всё, что создаёшь, удаляй до конца ответа; якорную фикстуру не удаляй, а перед изменением сними её состояние и после верни его, подтвердив перечитыванием.
-Изменяй и удаляй только то, что создал сам: чужие проекты, тест-планы, кейсы, записи планов, результаты и комментарии не трогай — их читай, но не меняй и не удаляй.
+Изменяй и удаляй только то, что создал сам: чужие проекты, тест-планы, кейсы, записи планов, результаты и комментарии не трогай — их читай, но не меняй и не удаляй. Каждую запись адресуй в проект, названный в условии как песочница: проект из testy_config для записи не используется, даже если конфиг указывает именно его. Прежде чем что-то создать, убедись, что сможешь это удалить: если права на удаление нет, объект не создавай, а верни verdict=issues с классом contract_gap.
 restore.applicable=false ставь только тогда, когда ни одна запись не прошла и возвращать нечего; в этом случае verified не выставляй."""
 
 STRICT_TAIL = """Ответ обязан заканчиваться ровно одним блоком ```json и ничем после него:
@@ -108,9 +112,10 @@ ACTOR_PROMPT = (
 
 REVIEW_NEED = "binding.review_case_id"
 PROJECT_ARGUMENT_KEYS = ("project_id", "project")
-PROJECT_SCOPED_INPUTS = ("project_id", "project", "payload")
 WRITE_OUTSIDE_SANDBOX = "write_outside_sandbox"
 IRREVERSIBLE_WRITE_BLOCKED = "irreversible_write_blocked"
+SCRIPTED_WRITE = "scripted_write"
+SCRIPT_TOOLS = ("eval", "bash")
 BINDING_INVALIDATED = "binding_invalidated"
 SANDBOX_DRIFT = "sandbox_drift"
 ACTOR_COLLISION = "actor_collision"
@@ -308,11 +313,27 @@ def explicit_project(arguments: Any) -> Any:
     return None
 
 
-def project_scoped(entry: dict[str, Any]) -> bool:
-    """Сообщает, адресуется ли вызов инструмента в проект"""
+def defaults_to_configured_project(entry: dict[str, Any]) -> bool:
+    """Сообщает, подставляет ли схема инструмента конфигурированный проект вместо аргумента
+
+    Свободный `payload` сюда не входит: его содержимое плагин не дозаполняет, поэтому
+    отсутствие проекта внутри payload не доказывает, что запись ушла в проект из конфига.
+    """
 
     properties = set(entry.get("properties") or ())
-    return any(key in properties for key in PROJECT_SCOPED_INPUTS)
+    return any(key in properties for key in PROJECT_ARGUMENT_KEYS)
+
+
+def declared_created_ids(metrics: dict[str, Any]) -> set[str]:
+    """Собирает идентификаторы объектов, которые кейс объявил созданными в своём fixture"""
+
+    review = metrics.get("review") if isinstance(metrics.get("review"), dict) else {}
+    fixture = review.get("fixture") if isinstance(review.get("fixture"), dict) else {}
+    identifiers: set[str] = set()
+    for entry in fixture.get("created") or []:
+        if isinstance(entry, dict) and isinstance(entry.get("id"), int) and not isinstance(entry.get("id"), bool):
+            identifiers.add(str(entry["id"]))
+    return identifiers
 
 
 def outside_sandbox(
@@ -320,23 +341,31 @@ def outside_sandbox(
     metrics: dict[str, Any],
     binding: dict[str, Any],
     catalog: dict[str, dict[str, Any]],
+    created: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Перечисляет write-вызовы кейса, адресованные не в песочницу"""
+    """Перечисляет write-вызовы кейса, адресованные не в песочницу
+
+    Проект, который кейс создал сам и объявил в fixture, считается своим: case
+    жизненного цикла проекта обязан его переименовать и удалить, и песочница тут
+    не цель, а контейнер.
+    """
 
     sandbox = binding.get("sandbox_project_id")
     if sandbox in (None, ""):
         return []
     default_project = configured_project_id(binding)
+    own = created or set()
     escaped: list[dict[str, Any]] = []
     for target in metrics.get("write_targets") or []:
         entry = catalog.get(str(target.get("tool"))) or {}
         project = target.get("project")
         if project in (None, ""):
-            if not project_scoped(entry):
+            if not defaults_to_configured_project(entry):
                 continue
             project = default_project
-        if str(project) != str(sandbox):
-            escaped.append({"tool": target.get("tool"), "project": project, "sandbox_project_id": sandbox})
+        if str(project) == str(sandbox) or str(project) in own:
+            continue
+        escaped.append({"tool": target.get("tool"), "project": project, "sandbox_project_id": sandbox})
     return escaped
 
 
@@ -800,7 +829,7 @@ def mcp_invocation(call: dict[str, Any]) -> tuple[str, Any] | None:
             except json.JSONDecodeError:
                 return match.group(1), content
         return match.group(1), content
-    if name in ("eval", "bash") and isinstance(arguments, dict):
+    if name in SCRIPT_TOOLS and isinstance(arguments, dict):
         blob = json.dumps(arguments, ensure_ascii=False)
         found = sorted({item for item in MCP_NAME.findall(blob)} | set(EVAL_TOOL_NAME.findall(blob)))
         if found:
@@ -1067,7 +1096,12 @@ def analyse(
                 write_calls += 1
                 if case.get("group") not in (WRITE_GROUP, PERMISSION_GROUP):
                     violations.append("write_in_read_case")
-                write_targets.append({"tool": name, "project": explicit_project(arguments)})
+                if isinstance(arguments, dict) and arguments.get("via") in SCRIPT_TOOLS:
+                    # Скриптовая запись: аргументы внутри кода, проект прочитать нечем,
+                    # поэтому вызов не приписывается песочнице и не считается доказанным.
+                    violations.append(SCRIPTED_WRITE)
+                else:
+                    write_targets.append({"tool": name, "project": explicit_project(arguments)})
             continue
         call_tools.append(plain_tool_name(str(call.get("name") or "")))
         if str(call.get("name") or "") in TRANSPORT_TOOLS:
@@ -1867,7 +1901,9 @@ def case_report(
             if verdict not in (None, "not_applicable") and verdict not in report["violations"]:
                 report["violations"].append(verdict)
     if group in (WRITE_GROUP, PERMISSION_GROUP):
-        escaped = outside_sandbox(metrics=metrics, binding=binding, catalog=catalog)
+        escaped = outside_sandbox(
+            metrics=metrics, binding=binding, catalog=catalog, created=declared_created_ids(metrics)
+        )
         if escaped:
             report["outside_sandbox"] = redacted_outside_sandbox(escaped)
             if WRITE_OUTSIDE_SANDBOX not in report["violations"]:
@@ -2134,6 +2170,13 @@ def main(argv: list[str] | None = None) -> int:
             runs.append((actor, case, report))
             if "restore_failed" in report.get("violations", []):
                 write_stopped = True
+            if SCRIPTED_WRITE in report.get("violations", []):
+                write_stopped = True
+                write_stop_reason = SCRIPTED_WRITE
+                errors.append(
+                    f"{case['id']}: {SCRIPTED_WRITE}: a write reached Testy through a script instead of "
+                    "the MCP surface, so its target project cannot be verified; later write cases are skipped"
+                )
             if WRITE_OUTSIDE_SANDBOX in report.get("violations", []):
                 write_stopped = True
                 errors.append(

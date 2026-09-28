@@ -132,6 +132,27 @@ class AnalyseTests(unittest.TestCase):
         metrics = self.analyse(assistant(device("testy_case_update", {"case_id": 1})))
         self.assertEqual(metrics["write_calls"], 1)
 
+    def test_scripted_write_is_not_attributed_to_a_project(self) -> None:
+        """Запись через скрипт помечается scripted_write и не приписывается песочнице"""
+
+        metrics = self.analyse(
+            assistant(call("eval", {"code": "await tool.testy_case_update({\"case_id\": 1})"})),
+            case={"id": "w", "group": "write", "budget": 10, "empty_guard": False},
+        )
+        self.assertEqual(metrics["write_calls"], 1)
+        self.assertIn(rr.SCRIPTED_WRITE, metrics["violations"])
+        self.assertEqual(metrics["write_targets"], [])
+
+    def test_scripted_read_is_not_a_write(self) -> None:
+        """Скриптовое чтение остаётся чтением и не даёт нарушения области"""
+
+        metrics = self.analyse(
+            assistant(call("eval", {"code": "await tool.testy_case_list({})"})),
+            case={"id": "w", "group": "write", "budget": 10, "empty_guard": False},
+        )
+        self.assertEqual(metrics["write_calls"], 0)
+        self.assertEqual(metrics["violations"], [])
+
     def test_write_in_read_case_is_a_violation(self) -> None:
         """Запись в read-кейсе помечается нарушением"""
 
@@ -404,6 +425,29 @@ class ProvisionAnchorTests(unittest.TestCase):
         }
         result.update(extra)
         return result
+
+    def test_write_tail_forbids_creating_what_cannot_be_deleted(self) -> None:
+        """Стандартный write-хвост требует сначала проверить право на удаление"""
+
+        self.assertIn("удалить", rr.WRITE_TAIL)
+        self.assertIn("contract_gap", rr.WRITE_TAIL)
+
+    def test_write_tail_pins_writes_to_the_named_sandbox(self) -> None:
+        """Стандартный write-хвост запрещает писать в проект из конфига"""
+
+        self.assertIn("testy_config", rr.WRITE_TAIL)
+        self.assertIn("песочница", rr.WRITE_TAIL)
+
+    def test_sandbox_snapshot_covers_parameters(self) -> None:
+        """Снимок песочницы собирает параметры, иначе возврат к исходному состоянию не доказан"""
+
+        self.assertIn("parameters", rr.SANDBOX_PROMPT)
+        self.assertIn("group_name", rr.SANDBOX_PROMPT)
+
+    def test_provisioning_seeds_a_missing_role_label(self) -> None:
+        """Промпт provisioning велит завести метку роли, если словарь проекта пуст"""
+
+        self.assertIn("testy_label_create", rr.PROVISION_PROMPT)
 
     def test_label_objects_and_names_are_both_accepted(self) -> None:
         """Метки ревью принимаются и объектами, и именами"""
@@ -738,6 +782,70 @@ class CaseHandlingTests(unittest.TestCase):
         report = self.run_offline_case(case, {"sandbox_project_id": 4242, "project_id": 13}, catalog=catalog)
         self.assertIn("write_outside_sandbox", report["violations"])
         self.assertEqual(report["outside_sandbox"][0], {"tool": "testy_case_create", "scope": "outside_sandbox"})
+
+    def test_write_to_a_project_the_case_created_is_in_scope(self) -> None:
+        """Проект, созданный самим кейсом и объявленный в fixture, не считается выходом из песочницы"""
+
+        case = self.write_case("w")
+        self.journal(
+            "w",
+            assistant(device("testy_project_create", {"name": "[replay] project"})),
+            result("write", json.dumps({"ok": True, "data": {"id": 18, "name": "[replay] project"}})),
+            assistant(device("testy_project_update", {"project_id": 18, "patch": {"name": "renamed"}})),
+            result("write", json.dumps({"ok": True, "data": {"id": 18}})),
+            answer(
+                review_block(
+                    "sufficient",
+                    fixture={"created": [{"tool": "testy_project_create", "id": 18}], "restore": {"verified": True}},
+                )
+            ),
+        )
+        catalog = {
+            "testy_project_create": {"read_only": False, "properties": ["name"]},
+            "testy_project_update": {"read_only": False, "properties": ["project_id", "patch"]},
+        }
+        report = self.run_offline_case(case, {"sandbox_project_id": 4242, "project_id": 13}, catalog=catalog)
+        self.assertNotIn("write_outside_sandbox", report["violations"])
+
+    def test_write_to_a_foreign_project_is_still_reported(self) -> None:
+        """Проект, которого кейс не создавал, по-прежнему считается выходом из песочницы"""
+
+        case = self.write_case("w")
+        self.journal(
+            "w",
+            assistant(device("testy_project_update", {"project_id": 18, "patch": {"name": "renamed"}})),
+            result("write", json.dumps({"ok": True, "data": {"id": 18}})),
+            answer(review_block("sufficient", fixture={"created": [], "restore": {"verified": True}})),
+        )
+        catalog = {"testy_project_update": {"read_only": False, "properties": ["project_id", "patch"]}}
+        report = self.run_offline_case(case, {"sandbox_project_id": 4242, "project_id": 13}, catalog=catalog)
+        self.assertIn("write_outside_sandbox", report["violations"])
+
+    def test_payload_driven_write_without_project_is_not_attributed(self) -> None:
+        """Пустой payload не доказывает, что запись ушла в проект из конфига"""
+
+        catalog = {"testy_case_bulk_copy": {"read_only": False, "properties": ["payload", "include_suite_tree"]}}
+        self.journal(
+            "w",
+            assistant(device("testy_case_bulk_copy", {"payload": {}})),
+            result("write", json.dumps({"ok": False, "error": {"code": "validation_error"}}), is_error=True),
+            answer(review_block("sufficient", fixture={"restore": {"verified": True}})),
+        )
+        report = self.run_offline_case(self.write_case("w"), {"sandbox_project_id": 4242, "project_id": 13}, catalog=catalog)
+        self.assertNotIn("write_outside_sandbox", report["violations"])
+
+    def test_payload_project_still_checks_against_the_sandbox(self) -> None:
+        """Проект внутри payload по-прежнему сверяется с песочницей"""
+
+        catalog = {"testy_case_bulk_copy": {"read_only": False, "properties": ["payload"]}}
+        self.journal(
+            "w",
+            assistant(device("testy_case_bulk_copy", {"payload": {"project": 13}})),
+            result("write", json.dumps({"ok": True, "data": {"copied": 1}})),
+            answer(review_block("sufficient", fixture={"restore": {"verified": True}})),
+        )
+        report = self.run_offline_case(self.write_case("w"), {"sandbox_project_id": 4242, "project_id": 13}, catalog=catalog)
+        self.assertIn("write_outside_sandbox", report["violations"])
 
     def test_project_scoped_write_without_project_uses_the_configured_project(self) -> None:
         """Вызов без project_id относится к проекту настроек и сверяется с песочницей"""

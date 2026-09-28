@@ -115,13 +115,37 @@ provisioning.
 Guards applied before the write phase: `sandbox_project_id` must differ from the project
 `testy_config` reports as the default, otherwise `write_scope_errors` blocks the whole write
 phase with `write_outside_sandbox` (the same violation is recorded per case when a write
-call names another project, or names no project for a project-scoped tool and so falls back
-to the configured default). The anchor fixture is proven against the same sandbox, and every
+call names another project, or names no project while the tool's schema declares a top-level
+`project_id`/`project` that the plugin fills from the configuration). A tool that carries its
+target only inside a free-form `payload` is never attributed to the configured project: an
+empty payload proves nothing, so a payload-driven call without a project is not reported as
+an escape, while a project named inside the payload is still compared with the sandbox. A project
+that the case created itself and declared in its `fixture.created` is in scope: the project
+lifecycle case must rename and delete its own project, so the sandbox is its container, not its
+target. The anchor fixture is proven against the same sandbox, and every
 create payload is checked for project scope; the first mismatch stops the remaining write
 cases. A case that needs `binding.review_case_id` is validated before any write: the id must
 be provisioned, belong to `sandbox_project_id`, and carry the project-scoped
 `manual_unreviewed` role recorded as the proof. A missing or stale review fixture skips the
 case with `needs_manual_unreviewed_case` and no MCP write is issued.
+
+Every write case appends a standard tail that pins the write to the sandbox named in the
+case: the project `testy_config` reports must not receive writes even when the configuration
+names it. A model that addresses a write to the configured project anyway is caught by the
+same guard and stops the phase, which is how the dev run of `write-attachment-lifecycle`
+surfaced a `testy_attachment_upload(project_id=13)` call while the case named project 15.
+
+The sandbox snapshot proves restoration, so its coverage is the boundary of the claim: an
+extra session reads the sandbox and records cases, suites, plans, labels, statuses,
+attachments and parameters (matched by the `[replay]` marker, parameters by their
+`group_name`), plus the anchor. Entities outside that list — roles, groups, custom
+attributes, test runs — are covered only by their case's own teardown and its
+`restore.verified`. `--snapshot` compares against the `sandbox_before.json` the write run
+wrote into the same `--out`, so a check with another output directory reports `no_baseline`.
+
+A case whose teardown can fail without hope of restoration is placed last in `cases.jsonl`:
+a `restore_failed` stops every later write case by design, so the parameter lifecycle — which
+cannot delete its object where the role lacks `delete_parameter` — sits at the end.
 
 The configured project of the current instance is 13, named `MLG - TOP` (the plan's earlier
 label "blogratings" was wrong; the id is the one that matters). It carries 241 cases,
@@ -142,6 +166,11 @@ provisioned the write phase stays blocked with `write_outside_sandbox`.
   universal lifecycle contract. New cases do not get the role on their own and no shipped owner tool
   applies it, so the provisioning session sets the resolved name explicitly. Finishing its review is
   the point of the case, so the case is one-off: the operator deletes it after the run, and no case deletes it.
+  The dictionary is read for `sandbox_project_id` itself, never for the configured project: a fresh
+  sandbox project has an empty dictionary, so a role resolved from another project would record a
+  foreign label id in the proof. When the sandbox dictionary lacks the role label, provisioning
+  creates it (`testy_label_create`) instead of failing with
+  `provision_invalid: lifecycle role 'manual_unreviewed' was not found`.
 
 `fixture.reversible` is a strict contract: a missing, `null`, or string value is a malformed
 fixture (`fixture_invalid`) that blocks the case, and `false` is accepted only for a case
@@ -412,6 +441,7 @@ case in the summary with `verdict: "unparsed"`.
 | `budget_exceeded` | the case used more MCP invocations than its `budget` |
 | `write_in_read_case` | a non-read-only tool ran in a case that is neither `group=write` nor `group=permission` |
 | `transport_fallback` | the session went to shell, `curl`, the Python client, or the plugin's files |
+| `scripted_write` | a write reached Testy through `eval`/`bash` rather than the MCP surface, so its target project cannot be read; the call is never attributed to a project, and the violation stops the write phase |
 | `empty_unverified` | a case with `empty_guard` got an empty answer from a single invocation |
 | `upstream_outage` | most calls failed with `upstream_error`; two in a row stop the run |
 | `unknown_tool` | the session invoked a tool name that is not in the checkout catalog |
