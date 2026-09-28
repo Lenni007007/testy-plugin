@@ -766,6 +766,8 @@ class TestyService:
                 "archive",
                 "restore",
                 "copy",
+                "bulk_copy",
+                "add_to_plans",
                 "version_restore",
                 "tests",
                 "labels_add",
@@ -796,7 +798,7 @@ class TestyService:
                 "cases_remove",
                 "cases_replace",
             ],
-            "plan_test": ["get", "resolve_case", "update", "results_union", "status_set"],
+            "plan_test": ["get", "resolve_case", "update", "results_union", "status_set", "bulk_update"],
             "result": ["list", "get", "create", "update", "delete"],
             "status": ["list", "get", "create", "update", "delete"],
             "suite": [
@@ -805,6 +807,7 @@ class TestyService:
                 "create",
                 "update",
                 "delete",
+                "copy",
                 "breadcrumbs",
                 "ancestors",
                 "subtree",
@@ -3015,6 +3018,173 @@ class TestyService:
                 raise
             return {"id": run_id, "dry_run": False, "verification_status": "verified", "response": response}
         return {"id": run_id, "dry_run": False, "verification_status": "mismatch", "response": response}
+
+
+    def case_add_to_plans(
+        self,
+        plan_id: int,
+        payload: dict[str, Any],
+        *,
+        expected_case_ids: list[int],
+        confirmation: str,
+        include_suite_tree: bool = False,
+    ) -> dict[str, Any]:
+        """Добавляет выбранные кейсы в план, не заменяя его состав и не трогая архивные кейсы"""
+
+        if str(confirmation) != str(plan_id):
+            raise TestyError(
+                "validation_error",
+                "confirmation must equal the plan id",
+                operation="case_add_to_plans",
+            )
+        plan = self.plan_get(plan_id)
+        project_id = int(plan["project"])
+        current = self._plan_direct_case_ids(plan_id, project_id)
+        self._assert_expected_cases(current, expected_case_ids, plan_id)
+        for case_id in payload.get("included_cases") or []:
+            target = self.case_get(int(case_id))
+            if isinstance(target, dict) and target.get("is_archive") is True:
+                raise TestyError(
+                    "validation_error",
+                    f"Case {case_id} is archived and cannot join a test plan",
+                    operation="case_add_to_plans",
+                    resource=f"case:{case_id}",
+                )
+        endpoint = EPs.cases_add_to_testplans_tree if include_suite_tree else EPs.cases_add_to_testplans
+        self.client.request(
+            "POST",
+            endpoint,
+            json={**payload, "project": project_id, "test_plans": [plan_id]},
+            operation="case_add_to_plans",
+        )
+        after = self._plan_direct_case_ids(plan_id, project_id)
+        added = sorted(after - current)
+        return {
+            "id": plan_id,
+            "before_case_ids": sorted(current),
+            "after_case_ids": sorted(after),
+            "added_case_ids": added,
+            "verification_status": "verified" if current <= after else "mismatch",
+        }
+
+    def case_bulk_copy(self, payload: dict[str, Any], *, include_suite_tree: bool = False) -> dict[str, Any]:
+        """Копирует выбранные кейсы и подтверждает каждую копию чтением"""
+
+        endpoint = EPs.cases_bulk_copy_tree if include_suite_tree else EPs.cases_bulk_copy
+        response = self.client.request("POST", endpoint, json=payload, operation="case_bulk_copy")
+        copies = response if isinstance(response, list) else []
+        created: list[dict[str, Any]] = []
+        for item in copies:
+            case_id = item.get("id") if isinstance(item, dict) else None
+            if case_id is None:
+                continue
+            after = self.case_get(int(case_id))
+            created.append(
+                {
+                    "id": int(case_id),
+                    "name": after.get("name") if isinstance(after, dict) else None,
+                    "suite": after.get("suite") if isinstance(after, dict) else None,
+                }
+            )
+        by_name: dict[str, list[int]] = {}
+        for item in created:
+            by_name.setdefault(str(item["name"]), []).append(item["id"])
+        source_to_copy: dict[str, int] = {}
+        unmapped: list[int] = []
+        for case_id in payload.get("included_cases") or []:
+            source = self.case_get(int(case_id))
+            name = str(source.get("name")) if isinstance(source, dict) else ""
+            candidates = by_name.get(name, [])
+            if len(candidates) == 1 and int(case_id) != candidates[0]:
+                source_to_copy[str(case_id)] = candidates[0]
+            else:
+                unmapped.append(int(case_id))
+        return {
+            "created": created,
+            "copied_count": len(created),
+            "source_to_copy": source_to_copy,
+            "unmapped_source_ids": unmapped,
+            "verification_status": "verified" if created or not copies else "mismatch",
+        }
+
+    def suite_copy(
+        self,
+        suite_id: int,
+        *,
+        confirmation: str,
+        dst_parent_id: int | None = None,
+        dst_project_id: int | None = None,
+        new_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Копирует набор в выбранное место и подтверждает каждую копию чтением"""
+
+        if str(confirmation) != str(suite_id):
+            raise TestyError(
+                "validation_error", "confirmation must equal the suite id", operation="suite_copy"
+            )
+        body: dict[str, Any] = {"suites": [{"id": suite_id, **({"new_name": new_name} if new_name else {})}]}
+        if dst_project_id is not None:
+            body["dst_project_id"] = dst_project_id
+        if dst_parent_id is not None:
+            body["dst_suite_id"] = dst_parent_id
+        response = self.client.request("POST", EPs.suites_copy, json=body, operation="suite_copy")
+        copies = response if isinstance(response, list) else []
+        created = []
+        for item in copies:
+            copy_id = item.get("id") if isinstance(item, dict) else None
+            if copy_id is None:
+                continue
+            after = self.suite_get(int(copy_id))
+            created.append({"id": int(copy_id), "name": after.get("name") if isinstance(after, dict) else None})
+        return {
+            "source_id": suite_id,
+            "created": created,
+            "verification_status": "verified" if created or not copies else "mismatch",
+        }
+
+    def plan_test_bulk_update(
+        self,
+        payload: dict[str, Any],
+        *,
+        dry_run: bool,
+        confirmation: str | None = None,
+        include_suite_tree: bool = False,
+    ) -> dict[str, Any]:
+        """Считает превью массового изменения записей плана, а применяет его только с подтверждением"""
+
+        project_id = payload.get("project")
+        if project_id is None:
+            raise TestyError(
+                "validation_error",
+                "A bulk update of plan-test records needs the project",
+                operation="plan_test_bulk_update",
+            )
+        if dry_run:
+            preview = self.client.request(
+                "POST",
+                EPs.tests_bulk_update_excluded,
+                json=payload,
+                operation="plan_test_bulk_update_preview",
+            )
+            return {"dry_run": True, "preview": preview, "verification_status": "dry_run"}
+        plan_id = payload.get("plan_id")
+        if plan_id is None or str(confirmation or "") != str(plan_id):
+            raise TestyError(
+                "validation_error",
+                "confirmation must equal the plan id of the bulk update",
+                operation="plan_test_bulk_update",
+            )
+        endpoint = EPs.tests_bulk_update_tree if include_suite_tree else EPs.tests_bulk_update
+        response = self.client.request("PUT", endpoint, json=payload, operation="plan_test_bulk_update")
+        updated = response if isinstance(response, list) else []
+        touched = [item.get("id") for item in updated if isinstance(item, dict) and item.get("id") is not None]
+        return {
+            "dry_run": False,
+            "updated_count": len(touched),
+            "updated_test_ids": sorted(int(item) for item in touched),
+            "verification_status": "verified" if touched or not updated else "mismatch",
+            "note": "the route has no rollback: a failed run leaves the already updated records changed",
+        }
 
     def comment_get(self, comment_id: int) -> dict[str, Any]:
         """Возвращает комментарий"""

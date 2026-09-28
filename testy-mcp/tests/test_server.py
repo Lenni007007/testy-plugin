@@ -5700,3 +5700,237 @@ def test_test_run_tools_are_declared_after_the_read_surface():
     assert "test_run" in service_module.TestyService(
         type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
     ).capabilities()
+
+
+class BulkClient:
+    """Отвечает как upstream на массовые операции с кейсами, наборами и записями плана"""
+
+    config = type("Config", (), {"project_id": 13, "page_size": 100})()
+
+    def __init__(self, *, plan_cases=None, archived=(), copies=None, suite_copies=None, case_names=None):
+        self.calls = []
+        self.plan_cases = set(plan_cases or [])
+        self.archived = set(archived)
+        self.copies = copies or []
+        self.suite_copies = suite_copies or []
+        self.case_names = dict(case_names or {})
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        self.calls.append((method, path, json, operation, params))
+        if operation == "plan_get":
+            return {"id": 233, "project": 13}
+        if operation == "case_get":
+            case_id = int(path.strip("/").split("/")[3])
+            return {
+                "id": case_id,
+                "name": self.case_names.get(case_id, f"case-{case_id}"),
+                "is_archive": case_id in self.archived,
+            }
+        if operation == "suite_get":
+            suite_id = int(path.strip("/").split("/")[3])
+            return {"id": suite_id, "name": f"suite-{suite_id}"}
+        if path.endswith("/add-to-testplans/") or path.endswith("/add-to-testplans-tree/"):
+            self.plan_cases |= {9, 10}
+            return None
+        if path.endswith("/bulk-copy/") or path.endswith("/bulk-copy-tree/"):
+            return self.copies
+        if path.endswith("/suites/copy/"):
+            return self.suite_copies
+        if path.endswith("/tests/bulk-update/excluded-results/"):
+            return [{"id": 1, "name": "excluded"}]
+        if path.endswith("/tests/bulk-update/") or path.endswith("/tests/bulk-update-tree/"):
+            return [{"id": 11}, {"id": 12}]
+        return {"results": []}
+
+    def paginate(self, path, *, params=None, page=1, page_size=None, operation, include_total=False, **_kwargs):
+        self.calls.append(("GET", path, None, operation, params))
+        records = [
+            {"id": case_id, "case": case_id, "case_name": f"case-{case_id}", "plan": 233}
+            for case_id in sorted(self.plan_cases)
+        ]
+        return {"results": records, "next_page": None, "total": len(records)}
+
+    def close(self):
+        pass
+
+
+def test_case_add_to_plans_keeps_membership_and_requires_confirmation():
+    """Массовое добавление кейсов в план не заменяет состав и требует подтверждения плана"""
+
+    client = BulkClient(plan_cases=[1, 2])
+    service = service_module.TestyService(client)
+
+    with pytest.raises(transport_module.TestyError) as stale:
+        service.case_add_to_plans(233, {"included_cases": [9]}, expected_case_ids=[1], confirmation="233")
+    assert stale.value.code == "conflict"
+
+    with pytest.raises(transport_module.TestyError) as wrong_confirmation:
+        service.case_add_to_plans(233, {"included_cases": [9]}, expected_case_ids=[1, 2], confirmation="9")
+    assert wrong_confirmation.value.code == "validation_error"
+
+    clean = BulkClient(plan_cases=[1, 2])
+    service = service_module.TestyService(clean)
+    result = service.case_add_to_plans(233, {"included_cases": [9, 10]}, expected_case_ids=[1, 2], confirmation="233")
+    assert result["verification_status"] == "verified"
+    assert result["before_case_ids"] == [1, 2]
+    assert result["added_case_ids"] == [9, 10]
+    assert result["after_case_ids"] == [1, 2, 9, 10]
+    assert (
+        "POST",
+        "/api/v2/cases/add-to-testplans/",
+        {"included_cases": [9, 10], "project": 13, "test_plans": [233]},
+        "case_add_to_plans",
+        None,
+    ) in clean.calls
+
+
+def test_case_add_to_plans_rejects_an_archived_selected_case():
+    """Архивный кейс в выборе отвергается до записи"""
+
+    client = BulkClient(plan_cases=[1], archived=[9])
+    service = service_module.TestyService(client)
+
+    with pytest.raises(transport_module.TestyError) as archived:
+        service.case_add_to_plans(233, {"included_cases": [9]}, expected_case_ids=[1], confirmation="233")
+    assert archived.value.code == "validation_error"
+    assert "--allow-testplans" not in str(archived.value)
+
+
+def test_case_bulk_copy_reads_every_copy_and_maps_unique_sources():
+    """Пакетное копирование читает каждую копию и строит карту источник→копия по именам"""
+
+    client = BulkClient(copies=[{"id": 91}, {"id": 92}], case_names={91: "case-10"})
+    service = service_module.TestyService(client)
+
+    payload = service.case_bulk_copy({"included_cases": [10], "dst_project": 13})
+
+    assert payload["created"] == [
+        {"id": 91, "name": "case-10", "suite": None},
+        {"id": 92, "name": "case-92", "suite": None},
+    ]
+    assert payload["copied_count"] == 2
+    assert payload["source_to_copy"] == {"10": 91}
+    assert payload["unmapped_source_ids"] == []
+    assert payload["verification_status"] == "verified"
+    assert (
+        "POST",
+        "/api/v2/cases/bulk-copy/",
+        {"included_cases": [10], "dst_project": 13},
+        "case_bulk_copy",
+        None,
+    ) in client.calls
+
+
+def test_suite_copy_reads_every_copy_back():
+    """Копирование набора подтверждается чтением каждой копии"""
+
+    client = BulkClient(suite_copies=[{"id": 71}])
+    service = service_module.TestyService(client)
+
+    with pytest.raises(transport_module.TestyError) as wrong_confirmation:
+        service.suite_copy(741, confirmation="71")
+    assert wrong_confirmation.value.code == "validation_error"
+
+    result = service.suite_copy(741, confirmation="741", dst_parent_id=750)
+    assert result["verification_status"] == "verified"
+    assert result["created"] == [{"id": 71, "name": "suite-71"}]
+    assert (
+        "POST",
+        "/api/v2/suites/copy/",
+        {"suites": [{"id": 741}], "dst_suite_id": 750},
+        "suite_copy",
+        None,
+    ) in client.calls
+
+
+def test_plan_test_bulk_update_previews_before_it_applies():
+    """Массовое изменение записей плана сначала считается превью и требует подтверждения"""
+
+    client = BulkClient()
+    service = service_module.TestyService(client)
+
+    preview = service.plan_test_bulk_update({"project": 13, "plan_id": 233}, dry_run=True)
+    assert preview == {"dry_run": True, "preview": [{"id": 1, "name": "excluded"}], "verification_status": "dry_run"}
+
+    with pytest.raises(transport_module.TestyError) as missing_project:
+        service.plan_test_bulk_update({}, dry_run=True)
+    assert missing_project.value.code == "validation_error"
+
+    with pytest.raises(transport_module.TestyError) as wrong_confirmation:
+        service.plan_test_bulk_update({"project": 13, "plan_id": 233}, dry_run=False, confirmation="9")
+    assert wrong_confirmation.value.code == "validation_error"
+
+    applied = service.plan_test_bulk_update({"project": 13, "plan_id": 233}, dry_run=False, confirmation="233")
+    assert applied["updated_test_ids"] == [11, 12]
+    assert applied["verification_status"] == "verified"
+    assert "no rollback" in applied["note"]
+
+
+def test_public_client_maps_the_bulk_write_surface(monkeypatch):
+    """Публичные обёртки массовых записей передают аргументы один в один"""
+
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"id": 1}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.case_add_to_plans(233, {"included_cases": [9]}, expected_case_ids=[1], confirmation="233")
+    client.case_add_to_plans(
+        233, {"included_suites": [7]}, expected_case_ids=[1], confirmation="233", include_suite_tree=True
+    )
+    client.case_bulk_copy({"included_cases": [9]}, include_suite_tree=True)
+    client.suite_copy(741, confirmation="741", dst_project_id=13, new_name="copy")
+    client.plan_test_bulk_update({"project": 13, "plan_id": 233}, dry_run=True)
+    client.plan_test_bulk_update(
+        {"project": 13, "plan_id": 233}, dry_run=False, confirmation="233", include_suite_tree=True
+    )
+
+    assert captured == [
+        (
+            "testy_case_add_to_plans",
+            {"plan_id": 233, "payload": {"included_cases": [9]}, "expected_case_ids": [1], "confirmation": "233"},
+        ),
+        (
+            "testy_case_add_to_plans",
+            {
+                "plan_id": 233,
+                "payload": {"included_suites": [7]},
+                "expected_case_ids": [1],
+                "confirmation": "233",
+                "include_suite_tree": True,
+            },
+        ),
+        ("testy_case_bulk_copy", {"payload": {"included_cases": [9]}, "include_suite_tree": True}),
+        ("testy_suite_copy", {"suite_id": 741, "confirmation": "741", "dst_project_id": 13, "new_name": "copy"}),
+        ("testy_plan_test_bulk_update", {"payload": {"project": 13, "plan_id": 233}, "dry_run": True}),
+        (
+            "testy_plan_test_bulk_update",
+            {"payload": {"project": 13, "plan_id": 233}, "dry_run": False, "confirmation": "233", "include_suite_tree": True},
+        ),
+    ]
+
+
+def test_bulk_write_tools_declare_their_safety_contracts():
+    """Массовые записи объявлены закрытыми схемами с обязательными проверками"""
+
+    tools = {tool.name: tool for tool in server_module.tool_definitions()}
+    for name in (
+        "testy_case_add_to_plans",
+        "testy_case_bulk_copy",
+        "testy_suite_copy",
+        "testy_plan_test_bulk_update",
+    ):
+        assert tools[name].annotations.read_only_hint is False
+        assert tools[name].input_schema["additionalProperties"] is False
+    assert tools["testy_case_add_to_plans"].input_schema["required"] == [
+        "plan_id",
+        "payload",
+        "expected_case_ids",
+        "confirmation",
+    ]
+    assert tools["testy_suite_copy"].input_schema["required"] == ["suite_id", "confirmation"]
+    assert tools["testy_plan_test_bulk_update"].input_schema["required"] == ["payload", "dry_run"]

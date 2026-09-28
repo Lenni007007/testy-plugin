@@ -881,6 +881,72 @@ class TestyMcpClient:
             arguments["confirmation"] = confirmation
         return self.call_tool("testy_test_run_delete", arguments)
 
+    def case_add_to_plans(
+        self,
+        plan_id: int,
+        payload: dict[str, Any],
+        *,
+        expected_case_ids: list[int],
+        confirmation: str,
+        include_suite_tree: bool = False,
+    ) -> dict[str, Any]:
+        """Добавляет кейсы в план, не заменяя его состав"""
+
+        arguments: dict[str, Any] = {
+            "plan_id": plan_id,
+            "payload": payload,
+            "expected_case_ids": expected_case_ids,
+            "confirmation": confirmation,
+        }
+        if include_suite_tree:
+            arguments["include_suite_tree"] = True
+        return self.call_tool("testy_case_add_to_plans", arguments)
+
+    def case_bulk_copy(self, payload: dict[str, Any], *, include_suite_tree: bool = False) -> dict[str, Any]:
+        """Копирует выбранные кейсы пакетно"""
+
+        arguments: dict[str, Any] = {"payload": payload}
+        if include_suite_tree:
+            arguments["include_suite_tree"] = True
+        return self.call_tool("testy_case_bulk_copy", arguments)
+
+    def suite_copy(
+        self,
+        suite_id: int,
+        *,
+        confirmation: str,
+        dst_parent_id: int | None = None,
+        dst_project_id: int | None = None,
+        new_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Копирует набор в выбранное место"""
+
+        arguments: dict[str, Any] = {"suite_id": suite_id, "confirmation": confirmation}
+        if dst_parent_id is not None:
+            arguments["dst_parent_id"] = dst_parent_id
+        if dst_project_id is not None:
+            arguments["dst_project_id"] = dst_project_id
+        if new_name is not None:
+            arguments["new_name"] = new_name
+        return self.call_tool("testy_suite_copy", arguments)
+
+    def plan_test_bulk_update(
+        self,
+        payload: dict[str, Any],
+        *,
+        dry_run: bool,
+        confirmation: str | None = None,
+        include_suite_tree: bool = False,
+    ) -> dict[str, Any]:
+        """Считает превью массового изменения записей плана или применяет его"""
+
+        arguments: dict[str, Any] = {"payload": payload, "dry_run": dry_run}
+        if confirmation is not None:
+            arguments["confirmation"] = confirmation
+        if include_suite_tree:
+            arguments["include_suite_tree"] = True
+        return self.call_tool("testy_plan_test_bulk_update", arguments)
+
     def comment_list(self, model: str, object_id: int, *, page: int = 1, page_size: int = 100) -> dict[str, Any]:
         """Возвращает комментарии выбранного объекта"""
 

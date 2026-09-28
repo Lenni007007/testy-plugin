@@ -62,6 +62,10 @@ an upstream limit.
 
 | Entity | Operation | Path + verb | Plugin tool | Safety contract | Status |
 | --- | --- | --- | --- | --- | --- |
+| case | add to plans | `POST /api/v2/cases/add-to-testplans/`, `/add-to-testplans-tree/` | `testy_case_add_to_plans` | `expected_case_ids` snapshot of the plan + `confirmation` equal to the plan id; an archived selected case is `validation_error` before the call | covered |
+| case | bulk copy | `POST /api/v2/cases/bulk-copy/`, `/bulk-copy-tree/` | `testy_case_bulk_copy` | every copy is read back; the source→copy map is built by unique names and ambiguous sources land in `unmapped_source_ids` | covered |
+| suite | copy | `POST /api/v2/suites/copy/` | `testy_suite_copy` | `confirmation` equal to the suite id; every copy is read back | covered |
+| plan-test | bulk update | `PUT /api/v2/tests/bulk-update/`, `/bulk-update-tree/` | `testy_plan_test_bulk_update` | required `dry_run` through `POST /api/v2/tests/bulk-update/excluded-results/`, then `confirmation` equal to the plan id; the route has no rollback | covered |
 | case | server search | `GET /api/v2/cases/search/` | `testy_case_search` | the upstream nested tree is returned as it arrives, without local flattening; `testy_case_list(search_backend="server")` returns the same tree with `backend: server` | covered |
 | case | list | `GET /api/v2/cases/` | `testy_case_list` | unknown label name or numeric id → `not_found` before any lookup; plain paging returns an upstream URL `next_page`, local `search_case_insensitive`/`archived_only` slices return an integer `next_page` | covered |
 | case | stats | `GET /api/v2/cases/` (all pages) | `testy_case_stats` | — | covered |

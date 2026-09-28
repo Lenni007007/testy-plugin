@@ -312,6 +312,67 @@ def tool_definitions() -> list[types.Tool]:
             destructive=True,
         ),
         _tool(
+            "testy_case_add_to_plans",
+            "Add the selected cases of one project to one test plan without replacing its membership. "
+            "`expected_case_ids` must be the complete current case id list of the plan and `confirmation` "
+            "must equal the plan id; an archived case fails with `validation_error` before the call. With "
+            "`include_suite_tree` the upstream tree route is used, so whole suites can be selected.",
+            _schema(
+                {
+                    "plan_id": ID,
+                    "payload": {"type": "object"},
+                    "expected_case_ids": {"type": "array", "items": ID},
+                    "confirmation": {"type": "string"},
+                    "include_suite_tree": {"type": "boolean", "default": False},
+                },
+                ["plan_id", "payload", "expected_case_ids", "confirmation"],
+            ),
+        ),
+        _tool(
+            "testy_case_bulk_copy",
+            "Copy the selected cases to another suite or project with the upstream bulk route. Each copy is "
+            "read back, and for explicitly listed `included_cases` the result maps the source id onto the copy "
+            "when the names are unique; ambiguous sources are reported in `unmapped_source_ids`.",
+            _schema(
+                {
+                    "payload": {"type": "object"},
+                    "include_suite_tree": {"type": "boolean", "default": False},
+                },
+                ["payload"],
+            ),
+        ),
+        _tool(
+            "testy_suite_copy",
+            "Copy one suite, optionally into another project or under another parent, and read every copy back. "
+            "`confirmation` must equal the suite id.",
+            _schema(
+                {
+                    "suite_id": ID,
+                    "confirmation": {"type": "string"},
+                    "dst_parent_id": ID,
+                    "dst_project_id": ID,
+                    "new_name": {"type": "string", "minLength": 1},
+                },
+                ["suite_id", "confirmation"],
+            ),
+        ),
+        _tool(
+            "testy_plan_test_bulk_update",
+            "Bulk update of plan-test records. `dry_run` is required: true returns the preview from "
+            "`/tests/bulk-update/excluded-results/` and changes nothing; false requires `confirmation` equal to "
+            "the `plan_id` inside `payload` and reports the updated record ids. The route has no rollback: a "
+            "failed run leaves already updated records changed.",
+            _schema(
+                {
+                    "payload": {"type": "object"},
+                    "dry_run": {"type": "boolean"},
+                    "confirmation": {"type": "string"},
+                    "include_suite_tree": {"type": "boolean", "default": False},
+                },
+                ["payload", "dry_run"],
+            ),
+        ),
+        _tool(
             "testy_instance_info",
             "Attest the live instance against the pinned upstream route fingerprint: the plugin version, the "
             "base URL, the default project, a version-like field of the system statistics if one exists, and "
@@ -1467,6 +1528,29 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
         try:
             dispatch = {
                 "testy_capabilities": lambda: service.capabilities(),
+                "testy_case_add_to_plans": lambda: service.case_add_to_plans(
+                    arguments["plan_id"],
+                    arguments["payload"],
+                    expected_case_ids=arguments["expected_case_ids"],
+                    confirmation=arguments["confirmation"],
+                    include_suite_tree=arguments.get("include_suite_tree", False),
+                ),
+                "testy_case_bulk_copy": lambda: service.case_bulk_copy(
+                    arguments["payload"], include_suite_tree=arguments.get("include_suite_tree", False)
+                ),
+                "testy_suite_copy": lambda: service.suite_copy(
+                    arguments["suite_id"],
+                    confirmation=arguments["confirmation"],
+                    dst_parent_id=arguments.get("dst_parent_id"),
+                    dst_project_id=arguments.get("dst_project_id"),
+                    new_name=arguments.get("new_name"),
+                ),
+                "testy_plan_test_bulk_update": lambda: service.plan_test_bulk_update(
+                    arguments["payload"],
+                    dry_run=arguments["dry_run"],
+                    confirmation=arguments.get("confirmation"),
+                    include_suite_tree=arguments.get("include_suite_tree", False),
+                ),
                 "testy_test_run_list": lambda: service.test_run_list(**arguments),
                 "testy_test_run_get": lambda: service.test_run_get(arguments["run_id"]),
                 "testy_test_run_create": lambda: service.test_run_create(arguments["payload"]),

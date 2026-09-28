@@ -70,6 +70,14 @@ class TestyApiEndpoints:
     group_detail = "/api/v2/groups/{group_id}/"
     case_search = "/api/v2/cases/search/"
 
+    cases_add_to_testplans = "/api/v2/cases/add-to-testplans/"
+    cases_add_to_testplans_tree = "/api/v2/cases/add-to-testplans-tree/"
+    cases_bulk_copy = "/api/v2/cases/bulk-copy/"
+    cases_bulk_copy_tree = "/api/v2/cases/bulk-copy-tree/"
+    suites_copy = "/api/v2/suites/copy/"
+    tests_bulk_update_excluded = "/api/v2/tests/bulk-update/excluded-results/"
+    tests_bulk_update_tree = "/api/v2/tests/bulk-update-tree/"
+
     test_runs = "/api/v2/testrun/"
     test_run_detail = "/api/v2/testrun/{run_id}/"
     test_run_rename = "/api/v2/testrun/{run_id}/rename/"
