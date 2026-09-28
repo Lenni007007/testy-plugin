@@ -62,7 +62,11 @@ the binding before launching a session.
    plugin covers; treat a map row marked `[unverified]` as a hypothesis.
 2. Resolve the binding and check `needs` per case; a missing value skips the case with
    `needs_<field>` instead of guessing an identifier.
-3. Provision both fixtures before the first write case with `--provision`: the anchor
+3. Classify the scenario catalog through `scripts/classify_scenarios.py` before trusting
+   `coverage.scenarios`: the script clusters the catalog, prints a signable worksheet
+   outside the repository, and applies only a signed decision file. Never hand-edit a
+   status, a `reason`, or an `approved_by`; never sign for the owner.
+4. Provision both fixtures before the first write case with `--provision`: the anchor
    (suite `[replay] fixtures` and case `[replay] anchor case` with two steps) and the
    review case carrying the project-resolved `manual_unreviewed` role. Provisioning
    validates the complete project label dictionary and records the proof — sandbox
@@ -71,7 +75,7 @@ the binding before launching a session.
    skips a dependent case with `needs_manual_unreviewed_case` without any write. The
    anchor is reused and stays visible; one-off fixtures are created and removed inside the
    run, and a write case never touches an entity it did not create.
-4. Run the corpus: `uv run --project testy-mcp python
+5. Run the corpus: `uv run --project testy-mcp python
    .omp/skills/testy-case-replay/scripts/replay_runner.py --repo-root . --cases
    .omp/skills/testy-case-replay/cases.jsonl --binding <file> --out <dir>
    [--stage <n>] [--case <id>]... [--allow-write] [--allow-irreversible]`. A write run is
@@ -82,11 +86,24 @@ the binding before launching a session.
    `--allow-irreversible` requires `--allow-write`, and once an irreversible case runs the
    runner invalidates the binding and every later write case is `binding_invalidated` until
    a fresh `--provision`.
-5. Read `<out>/summary.json`: per-case `status`, `reason`, `mcp_calls`, `violations`, and
-   `review`; per-case detail in `<out>/<id>/report.json` and the verbatim answer in
-   `<out>/<id>/answer.md`. Read `coverage.observed` for what was really exercised and
-   `sandbox` for the before/after state and `binding_invalidated`.
-6. Turn the reviews into a verdict table: `закрыто правкой` with the exact fix,
+5a. Rights are a separate phase with four actors, each bound to its own settings file and
+   sandbox: `--provision-actors --all-actors` prepares their fixtures, then
+   `--group permission --all-actors --allow-write --allow-permission-probe` runs the
+   permission cases. Every selected actor attests its own settings in a fresh session before
+   any case; `actor_collision`, `actor_scope_mismatch`, `actor_unattested`, and
+   `actor_required` stop the phase instead of guessing, and `unexpected_write_allowed`
+   stops the actor whose write was not refused. Never share one settings file between two
+   actors, and never run a permission phase without `--as`/`--all-actors`.
+6. Read `<out>/summary.json`: per-case `status`, `reason`, `mcp_calls`, `violations`, `review`,
+   `scenarios_observed`, `evidence`, `evidence_types`, `permission`, `actor`,
+   `argument_signatures`, and redacted `outcomes`; per-actor `actors.<label>.attestation` with
+   booleans only; per-case detail in `<out>/<id>/report.json` and the verbatim answer in
+   `<out>/<id>/answer.md`.
+   Read `coverage.observed` for tools actually exercised, `coverage.scenarios` for observed
+   and evidence-qualified business scenarios, and `sandbox` for before/after parity and
+   `binding_invalidated`. Report JSON never stores resource IDs, credential values, or review
+   free text.
+7. Turn the reviews into a verdict table: `закрыто правкой` with the exact fix,
    `не воспроизводится`, `вне scope плагина`, or `стоимость правки выше выгоды`, plus the
    aggregate per class and the cases that left their budget. Findings with `закрыто
    правкой` are the input of the next task; this skill does not change the plugin.
@@ -96,18 +113,19 @@ the binding before launching a session.
 The runner prints one JSON object to stdout and exits 0 only for a complete run:
 
 ```
-{"status":"complete","out":"<dir>","launch_mode":"plugin-dir","preflight":{"status":"verified"},"cases":[{"case_id":"...","status":"ran|skipped|failed","mcp_calls":0,"budget":0,"violations":[],"review":{"verdict":"sufficient|issues"}}],"coverage":{"tools_total":74,"declared":{"covered":[],"uncovered":[]},"selected_declared":{"covered":[],"uncovered":[]},"observed":{"covered":[],"uncovered":[]}},"sandbox":{"before":{},"after":{},"binding_invalidated":false},"totals":{"mcp_calls":0,"violations":0,"skipped":0,"failed":0},"errors":[]}
+{"status":"complete","out":"<dir>","launch_mode":"plugin-dir","preflight":{"status":"verified"},"cases":[{"case_id":"...","status":"ran|skipped|failed","mcp_calls":0,"budget":0,"violations":[],"review":{"verdict":"sufficient|issues"},"scenarios_observed":[],"evidence":false,"argument_signatures":[],"outcomes":[]}],"coverage":{"tools_total":74,"declared":{"covered":[],"uncovered":[]},"selected_declared":{"covered":[],"uncovered":[]},"observed":{"covered":[],"uncovered":[]},"scenarios":{"total":0,"observed":0,"evidenced":0,"missing_evidence":0,"ids":{"total":[],"observed":[],"evidenced":[],"missing_evidence":[]}},"tool_calls":[],"argument_signatures":[],"outcomes":{}},"sandbox":{"before":{},"after":{},"binding_invalidated":false,"drift":false},"totals":{"mcp_calls":0,"violations":0,"skipped":0,"failed":0},"errors":[]}
 ```
 
-`status` is `complete` when every selected case finished or was skipped by an explicit
-reason — `needs_*`, `needs_authorization`, `irreversible_write_blocked`,
-`write_phase_stopped`, `binding_invalidated`, or `upstream_outage` — and `incomplete` with
-`errors[]` when a case failed to launch, a preflight refused the run, a write escaped the
-sandbox, the binding was invalidated by an irreversible write, or the sandbox drifted.
-Violations never
-change the exit code: they are a measurement, not a runner failure. Coverage is reported in
-three views — `declared` (the corpus), `selected_declared` (this selection), and `observed`
-(the tools actually invoked) — and only `observed` says what the run really exercised.
+`evidence` is true only for `status=ran`, `review.verdict=sufficient`, clean violations,
+and, for writes, verified restore plus matching sandbox snapshots. `status` is `complete`
+when every selected case finished or was skipped by an explicit reason — `needs_*`,
+`needs_authorization`, `irreversible_write_blocked`, `write_phase_stopped`,
+`binding_invalidated`, or `upstream_outage` — and `incomplete` with `errors[]` when a case
+failed to launch, a preflight refused the run, a write escaped the sandbox, the binding was
+invalidated by an irreversible write, or the sandbox drifted. Violations never change the
+exit code: they are a measurement, not a runner failure. Coverage is reported in three tool
+views — `declared`, `selected_declared`, and `observed` — plus scenario evidence views;
+only `observed` says what the run really exercised.
 
 ## Rules
 
@@ -134,11 +152,18 @@ three views — `declared` (the corpus), `selected_declared` (this selection), a
 - Never treat a violation or a review as a verdict: the runner measures, the operator
   decides.
 - Never re-read a case's journal by hand to overturn a metric; fix the runner instead.
+- Never let two actors share a settings file and never infer rights from a single role: the
+  four actor labels are distinct bindings, and a matrix without all of them stays
+  `not_proven`.
 
 ## Related Sources
 
 - `references/replay_standard.md` — launch mode, binding, case format, budget and oracles, review contract, taxonomy, verdicts, artifacts
 - `references/functionality_map.md` — instance surface, plugin coverage, and known gaps
 - `cases.jsonl` — the corpus
+- `business_scenarios.jsonl` — canonical scenario catalog with owner-review status and evidence requirements
+- `scripts/classify_scenarios.py` — cluster classification and the signable owner worksheet
+- `references/upstream_testy_snapshot.json` — pinned upstream denominator; rebuild/check with `scripts/upstream_inventory.py`
+- `scripts/scenario_report.py` — redacted join-report for scenario specification and live evidence
 - `scripts/replay_runner.py` — the runner
 - `.omp/skills/testy-create-skill/scripts/mcp_smoke.py` — the credential-scope rule reused here

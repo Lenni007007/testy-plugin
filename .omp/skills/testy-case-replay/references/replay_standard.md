@@ -61,7 +61,9 @@ The binding is a JSON file outside the repository, default
   "fixtures": null,
   "label_name": null,
   "suite_name": null,
-  "model": null
+  "model": null,
+  "actors_dir": null,
+  "actors": null
 }
 ```
 
@@ -75,7 +77,35 @@ The binding is a JSON file outside the repository, default
 | `label_name` | a label that exists in `project_id`, used by name-based lookups |
 | `suite_name` | a suite that exists in `project_id`, used by name-based lookups |
 | `model` | optional `--model` value for the replayed session |
-| `invalidated` / `invalidated_at` | written when an irreversible write ran; while present the confirmed fixtures are gone and a new `--provision` is required |
+| `invalidated` / `invalidated_at` | written when an irreversible write ran without an actor; while present the confirmed fixtures are gone and a new `--provision` is required |
+| `actors_dir` | directory outside the repository that holds the actor settings files, so an actor may name its file relatively |
+| `actors` | `{admin, editor, read_only, non_member}`, each `{env_file, sandbox_project_id, anchor_case_id, review_case_id, fixtures, invalidated, invalidated_at}` |
+
+An actor block owns its own sandbox, fixtures, and invalidation: a run under `--as <label>`
+overlays that block on the top-level binding, so `sandbox_project_id`, `anchor_case_id`,
+`review_case_id`, and `fixtures` come from the actor, and an irreversible write invalidates
+only that actor. `actors_dir` and every actor `env_file` are resolved outside the repository
+with the same `credential_scope` rule as the binding itself. Each actor file must declare
+`TESTY_PROJECT_ID` equal to that actor's `sandbox_project_id`, otherwise the run stops with
+`actor_scope_mismatch`; the actor session is launched with
+`TESTY_ENV_FILE=<actor env_file>` on top of the inherited environment, which is the only way
+Testy credentials enter that session. Two actors that resolve to the same settings file are
+refused before anything runs with `actor_collision` — a shared account cannot prove two
+different roles.
+
+Before a case runs, every selected actor attests its own settings in a fresh session that
+reads only `testy_config` and `testy_capabilities`. The summary records boolean outcomes
+under `summary.actors.<label>.attestation` — `status`, `actor`, `settings_match`,
+`configured`, `project_match`, `account_distinct` — and never a path or a value. An actor
+whose attestation is not `verified` stops the run with `actor_unattested`.
+
+The live actor sequence is: `--provision` (operator, no actor) → `--provision-actors
+--all-actors` → the read phase (`--group read`) → a separate sandbox write run
+(`--group write --allow-write`, then `--snapshot` must print `clean`) → the permission phase
+(`--group permission --all-actors --allow-write --allow-permission-probe`) → and separately
+`--case write-review-finish-<actor> --as <actor> --allow-write --allow-irreversible`. A
+permission phase without `--as`/`--all-actors` is refused with `actor_required`, and without
+`--allow-permission-probe` its cases are `skipped: permission_probe_blocked`.
 
 A binding file that resolves inside the repository is refused with `credential_scope`. A
 missing `needs` value skips the case with `needs_<field>`; the runner never guesses an id.
@@ -145,15 +175,26 @@ write tail before either violation is recorded.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `id` | kebab-case, unique | case name, also the report directory name |
-| `group` | `read` \| `write` \| `gap` | class of the case |
-| `stage` | `1` \| `2` | run stage |
+| `group` | `read` \| `write` \| `gap` \| `permission` | class of the case |
+| `stage` | `1` \| `2` \| `3` | run stage |
 | `prompt` | string | the verbatim request to the fresh agent: no tool names, no hint of the answer |
 | `expect` | string | what a correct answer must contain (human oracle) |
 | `budget` | integer ≥ 1 | ceiling of MCP invocations |
 | `empty_guard` | bool | an empty answer must be corroborated by a second, orthogonal request |
 | `tools` | array of `testy_*` names | what the case intends to exercise, for declared coverage |
 | `needs` | `null` \| `binding.<field>` \| array of them | binding values the case cannot run without; a single field may be written as a bare string |
+| `scenarios` | non-empty array of canonical business scenario IDs; each ID must exist in `business_scenarios.jsonl` and list this case in `replay_cases` |
 | `fixture` | object, `group=write` only | `{uses_anchor, creates, reversible, restore}`; `fixture.reversible` must be a strict boolean |
+| `actor` | actor label, `group=permission` only | which of the four bindings this case runs under |
+| `permission` | object, `group=permission` only | `{tool, expect, accept, writes}`: the tool whose behaviour is asserted, `allowed` or `denied`, the accepted outcome codes, and whether the probe may write |
+
+A `group=permission` case asserts rights, not a UX review: it carries no `fixture`, writes
+inside it are not `write_in_read_case`, and the review tail is not appended. The runner takes
+the outcome of the declared tool from the case's own result codes and compares it with
+`accept`: `permission_unobserved` when the tool was never called, `permission_expectation_unmet`
+when another code arrived, and `unexpected_write_allowed` when a write passed where the case
+expected a refusal — that last one stops the phase of the actor. Evidence for such a case is
+the observed outcome alone (`evidence_types: ["permission"]`), independent of the review.
 
 `prompt`, `expect`, and `fixture.restore` may use the placeholders `{project_id}`,
 `{sandbox_project_id}`, `{anchor_case_id}`, `{review_case_id}`, `{label_name}`,
@@ -259,6 +300,82 @@ The summary carries three views of the same catalog:
 selection can leave most of the catalog outside the run. `declared.uncovered == []` is a
 corpus requirement; `observed.uncovered == []` is the acceptance criterion of a full run.
 
+`coverage.scenarios` is a separate denominator from tool coverage. It reports canonical
+scenario IDs as `total`, `observed`, `evidenced`, and `missing_evidence`; evidence requires a
+ran case, `review.verdict=sufficient`, no blocking violation, and matching sandbox snapshots
+for writes. The scenario catalog and upstream snapshot gate owner approval and drift; a green
+tool run never silently closes an unreviewed or gap scenario.
+
+## Permission matrix
+
+`scenario_report.py` builds `permission_matrix` from the merged per-actor store, whose key is
+`case_id@actor` so two actors never overwrite each other. A row is an approved scenario that
+requires `permission` evidence; the columns are the four actor labels; a cell is the observed
+outcome of that scenario's permission case for that actor — `ok`, `permission_denied`,
+`not_found`, `error`, or `not_run`. Six action classes are expected to separate the roles:
+read, edit, create, admin (`archive`, `destroy`, `*_delete`), admin bulk (`restore`), and
+`review_finish`; admin passes all six, editor fails the admin classes, read-only fails
+everything after read, and a non-member is refused everything by `permission_denied` or
+`not_found`.
+
+The invariant the matrix enforces is that the roles are distinguishable at all: if the
+`read_only` cell for a write tool is `permission_denied` and the `admin` cell for the same
+tool is also `permission_denied`, the platform cannot tell the two roles apart, the report
+records `actor_collision_or_flat_roles` and the verdict drops to `blocked`. A matrix that
+lacks some of the four actors — an approved scenario requires `permission` evidence but the
+run covered fewer labels — is `permission_matrix_incomplete`, which keeps the verdict at
+`not_proven` rather than claiming a proven matrix.
+
+## Scenario classification
+
+The catalog has to leave the `unreviewed` state by a human decision on the level of about
+twenty domain clusters, not row by row. `scripts/classify_scenarios.py` does the bookkeeping
+and owns the only place where a status changes:
+
+```
+uv run --project testy-mcp python .omp/skills/testy-case-replay/scripts/classify_scenarios.py \
+  --scenarios .omp/skills/testy-case-replay/business_scenarios.jsonl \
+  --cases .omp/skills/testy-case-replay/cases.jsonl \
+  --snapshot .omp/skills/testy-case-replay/references/upstream_testy_snapshot.json \
+  --service testy-mcp/testy_mcp/_service.py \
+  --emit-worksheet ~/.config/testy/replay/classification-<ref>.md
+```
+
+Every scenario row lands in exactly one of twenty clusters (`case`, `suite`, `plan`,
+`plan_test`, `result`, `status`, `label`, `parameter`, `comment`, `attachment`, `project`,
+`user`, `rbac`, `attribute`, `notification`, `test_run`, `permissions`, `docs_workflow`,
+`admin_surface`, `non_functional`); an unknown domain stops the run with `unknown_domain`
+and lists the remainder, and the run refuses a worksheet or decisions file inside the
+repository with `credential_scope`.
+
+The worksheet has one signable row per cluster with `candidates`, `approved`, `excluded`,
+the fired `rules`, tool and replay-case counts, the rows still missing unit nodes, the live
+prerequisites, `decision`, and `sign`. Without `--decisions` the catalog file is never
+rewritten, so the worksheet is always a proposal. With `--decisions` the signed file is
+applied: `approve` moves the user-facing surface of the cluster to `approved` and excludes
+the rows a rule already rejected, `reclassify→Rk` excludes the rows the named rule matches,
+`split` leaves the cluster alone, and an empty `decision` or `sign` changes nothing. Every
+translated row records `reason`, `approved_by`, and `approved_at`; a row that already has an
+`approved_by` is never touched again, and a `script:` author is rejected — the script
+proposes, a human signs.
+
+Mechanical rules only describe duplicates and non-user-facing operations:
+
+| Rule | Predicate | Reason |
+| --- | --- | --- |
+| R1 | a route row whose `(path, method)` maps to a capability that the catalog already declares as an operation row | `duplicate_of:<operation row id>` |
+| R1b | a route row without a tool that an existing replay case already covers | `covered_by_replay:<case id>` |
+| R3 | `boundary.empty-collection` next to `boundary.pagination` for the same route and the same tools | `duplicate_of:<pagination id>` |
+| R4 | a `negative` row next to a `permission` row of the same source symbol; among several negatives only the lowest HTTP status stays | `duplicate_of:<permission or kept negative id>` |
+| R5 | a row whose source symbol is a `ProjectPermission.Actions` group action | `internal_non_user_facing:permission_action_group` |
+| R6 | a prose documentation flow that a hand-authored gap scenario already owns | `duplicate_of:<gap id>` |
+| R7 | a route row without a tool whose route is a binary, internal, or provisioning endpoint | `internal_non_user_facing:<METHOD route>` |
+
+A user-facing operation without a tool stays `unreviewed`: that is the honest remainder and
+the queue for the next surface wave. `corpus_gate.py` enforces the closed contract of an
+exclusion — `reason` must start with `duplicate_of:`, `covered_by_replay:`, or
+`internal_non_user_facing:`, and `duplicate_of:` must name an existing scenario id.
+
 ## Review contract
 
 Every case prompt is followed by this tail, appended verbatim:
@@ -293,7 +410,7 @@ case in the summary with `verdict: "unparsed"`.
 | Violation | Meaning |
 | --- | --- |
 | `budget_exceeded` | the case used more MCP invocations than its `budget` |
-| `write_in_read_case` | a non-read-only tool ran in a case that is not `group=write` |
+| `write_in_read_case` | a non-read-only tool ran in a case that is neither `group=write` nor `group=permission` |
 | `transport_fallback` | the session went to shell, `curl`, the Python client, or the plugin's files |
 | `empty_unverified` | a case with `empty_guard` got an empty answer from a single invocation |
 | `upstream_outage` | most calls failed with `upstream_error`; two in a row stop the run |
@@ -302,6 +419,14 @@ case in the summary with `verdict: "unparsed"`.
 | `restore_unreported` | no fixture block arrived, even after the strict retry |
 | `review_unparsed` | the review block was missing or broken twice |
 | `session_failed` | the session exited non-zero or timed out |
+| `permission_unobserved` | the tool a `group=permission` case asserts was never called |
+| `permission_expectation_unmet` | the observed outcome is outside the case's `accept` list |
+| `unexpected_write_allowed` | a write passed where the case expected a refusal; stops that actor's phase |
+
+Runner refusals that stop a whole actor phase or the run keep their own codes:
+`actor_collision` (two actors share one settings file), `actor_unattested` (the fresh session
+did not confirm the actor's settings and project), `actor_scope_mismatch` (the actor file
+addresses another project), and `actor_required` (a permission phase without `--as`).
 
 `unknown_tool` matters twice over: it keeps a hallucinated name out of `coverage.observed`,
 and it is itself a finding — when an agent calls `testy_parameter_list`, the naming convention
@@ -329,12 +454,15 @@ Everything the run produces lives outside the repository, under `--out` (default
 
 ```
 <out>/provision/                    anchor and review fixtures (`--provision`)
+<out>/<actor>/provision/            per-actor fixtures (`--provision-actors`)
+<out>/<actor>/attestation.json      boolean per-actor attestation of settings and project
 <out>/provision.json, sandbox_before.json, sandbox_after.json  parsed service answers
 <out>/sandbox_before/, sandbox_after/  read-only sandbox snapshots around a write run
 <out>/<case-id>/sessions/**.jsonl   session journal of the case
+<out>/<actor>/<case-id>/report.json per-actor case report of a permission or actor run
 <out>/<case-id>/answer.md           verbatim final answer
-<out>/<case-id>/report.json         {case_id, status, group, reason, expect, mcp_calls, mcp_schema_reads, budget, violations, restore, review, fixture, irreversible, outside_sandbox, journal_path, answer_path, duration_s}
-<out>/summary.json                  {status, launch_mode, preflight, cases[], coverage, sandbox, totals, errors[]}
+<out>/<case-id>/report.json         {case_id, status, group, actor, reason, expect, mcp_calls, mcp_schema_reads, budget, violations, restore, review, permission, evidence_types, fixture, irreversible, outside_sandbox, journal_path, answer_path, duration_s}
+<out>/summary.json                  {status, launch_mode, preflight, actors, cases[], coverage, sandbox, totals, errors[]}
 ```
 
 The journal is the only source of metrics: `toolCall` content blocks in `assistant`

@@ -14,6 +14,20 @@
   tag `v<версия плагина>`;
 - опубликованный тег не переиспользуется и не переставляется: новая правка — новая версия.
 
+## 0.2.41 — 2026-09-28
+
+Плагин 0.2.41, пакет `testy-mcp` 0.2.26.
+
+- Добавлен pinned upstream inventory `b7dd0ee5`: детерминированный snapshot хранит routes, models, permissions, upstream tests, docs flows и swagger operations; `--check` fail-closed фиксирует drift без перезаписи прошлого снимка.
+- Введён canonical `business_scenarios.jsonl` с 569 inventory candidates, replay traceability, owner-review статусами и явными gap-сценариями; provisional и strict corpus gates разделяют `not_proven` и `blocked`.
+- Replay reports получили redacted argument signatures, result outcome codes, scenario evidence и независимое `coverage.scenarios`; добавлен безопасный `scenario_report.py` для объединения corpus, runtime и live evidence.
+- Добавлен `classify_scenarios.py`: 643 строки каталога сведены в 20 доменных кластеров, механические правила R1–R7 помечают дубли и внутренние операции, а worksheet с решением владельца печатается вне репозитория и применяется только с его подписью (`decision`, `sign`, `--approved-by`); режим без `--decisions` файл не меняет, а строка с непустым `approved_by` повторным прогоном не переписывается.
+- `corpus_gate.py` проверяет закрытый набор префиксов причины исключения (`duplicate_of:`, `covered_by_replay:`, `internal_non_user_facing:`) и существование цели `duplicate_of:`; строки `gap-*` получили источник `.omp/skills/testy-case-replay/cases.jsonl`, поэтому `candidates.unknown` пуст.
+- Актёрная матрица прав: binding получил `actors_dir` и четыре блока актёров с собственными настройками, песочницей и фикстурами; `--provision-actors`, `--as`, `--all-actors` и `--allow-permission-probe` запускают фазу `--group permission` с пятью новыми permission-кейсами. Аттестация актёра хранит только булевы итоги, коллизия настроек (`actor_collision`), чужой проект (`actor_scope_mismatch`), неаттестованный актёр (`actor_unattested`) и запись там, где ждали отказа (`unexpected_write_allowed`), останавливают фазу.
+- `scenario_report.py` убрал регэксп-эвристику permission: признак берётся из явного `evidence_types` и блока `permission`, ключ стора — `case_id@actor`, а секция `permission_matrix` печатает ячейку на каждого из четырёх актёров и отвергает неразличимые роли кодом `actor_collision_or_flat_roles`.
+- `upstream_inventory.py --fingerprint` пишет детерминированный route-fingerprint (`b7dd0ee5`, 17 путей с двумя контрольными отсутствующими) и сравнивает его в `--check`; fingerprint живого инстанса совпал со снимком.
+- Каталог MCP не изменился — 74 инструмента.
+
 ## 0.2.40 — 2026-09-27
 
 Плагин 0.2.40, пакет `testy-mcp` 0.2.26.

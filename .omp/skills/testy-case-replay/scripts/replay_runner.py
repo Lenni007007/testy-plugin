@@ -99,12 +99,65 @@ PREFLIGHT_PROMPT = (
     "Затем ответь ровно одной строкой: ready."
 )
 
+ACTOR_PROMPT = (
+    "Выполни ровно два чтения и ничего больше: 1) вызови инструмент testy_config без аргументов; "
+    "2) вызови инструмент testy_capabilities без аргументов. Ничего не создавай, не изменяй и не удаляй. "
+    "Затем ответь ровно одним JSON-объектом без пояснений и без Markdown: "
+    '{"settings_file":"<путь из testy_config>","configured":<bool>,"project_id":<число или null>}'
+)
+
 REVIEW_NEED = "binding.review_case_id"
 PROJECT_ARGUMENT_KEYS = ("project_id", "project")
 PROJECT_SCOPED_INPUTS = ("project_id", "project", "payload")
 WRITE_OUTSIDE_SANDBOX = "write_outside_sandbox"
 IRREVERSIBLE_WRITE_BLOCKED = "irreversible_write_blocked"
 BINDING_INVALIDATED = "binding_invalidated"
+SANDBOX_DRIFT = "sandbox_drift"
+ACTOR_COLLISION = "actor_collision"
+ACTOR_UNATTESTED = "actor_unattested"
+ACTOR_SCOPE_MISMATCH = "actor_scope_mismatch"
+ACTOR_REQUIRED = "actor_required"
+PERMISSION_UNOBSERVED = "permission_unobserved"
+PERMISSION_UNMET = "permission_expectation_unmet"
+UNEXPECTED_WRITE_ALLOWED = "unexpected_write_allowed"
+PERMISSION_PROBE_BLOCKED = "permission_probe_blocked"
+
+# Метки актёрной матрицы прав и группа кейсов, которая её наполняет.
+ACTOR_LABELS = ("admin", "editor", "read_only", "non_member")
+PERMISSION_GROUP = "permission"
+PERMISSION_EXPECTATIONS = ("allowed", "denied")
+ACTOR_ENV_VARIABLE = "TESTY_ENV_FILE"
+ACTOR_BINDING_FIELDS = (
+    "sandbox_project_id",
+    "anchor_case_id",
+    "review_case_id",
+    "fixtures",
+    "invalidated",
+    "invalidated_at",
+)
+READ_GROUP = "read"
+WRITE_GROUP = "write"
+GROUP_EVIDENCE = {READ_GROUP: "replay_read", WRITE_GROUP: "replay_write", PERMISSION_GROUP: "permission"}
+
+SCENARIO_FIELD = "scenarios"
+RESTORE_EVIDENCE_OK = ("verified", "not_applicable")
+EVIDENCE_BLOCKING_VIOLATIONS = (
+    "unknown_tool",
+    "write_in_read_case",
+    "transport_fallback",
+    "session_failed",
+    "budget_exceeded",
+    "restore_failed",
+    SANDBOX_DRIFT,
+    PERMISSION_UNOBSERVED,
+    PERMISSION_UNMET,
+    UNEXPECTED_WRITE_ALLOWED,
+)
+OUTCOME_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,40}\Z")
+SAFE_KEY_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,64}\Z")
+CREDENTIAL_KEY_PATTERN = re.compile(r"(password|passwd|secret|token|credential|cookie|authorization|api[_-]?key)", re.IGNORECASE)
+SIGNATURE_LIMITS = {"depth": 6, "entries": 64}
+SCALAR_TYPES = {str: "str", bool: "bool", int: "int", float: "float", type(None): "none", bytes: "bytes"}
 
 
 class ReplayError(RuntimeError):
@@ -324,15 +377,176 @@ def anchor_scope_errors(binding: dict[str, Any]) -> list[str]:
     return []
 
 
-def invalidate_binding(binding_path: Path, binding: dict[str, Any]) -> None:
-    """Снимает подтверждённые фикстуры, чтобы повторный запуск потребовал нового provisioning"""
+def invalidate_binding(binding_path: Path, binding: dict[str, Any], actor: str | None = None) -> None:
+    """Снимает подтверждённые фикстуры активного актёра, чтобы потребовался новый provisioning"""
 
+    target = actor_binding_owner(binding, actor)
     for field in ("anchor_case_id", "review_case_id", "fixtures"):
-        binding.pop(field, None)
-    binding["invalidated"] = "irreversible_write"
-    binding["invalidated_at"] = datetime.now(UTC).isoformat()
+        target.pop(field, None)
+    target["invalidated"] = "irreversible_write"
+    target["invalidated_at"] = datetime.now(UTC).isoformat()
     binding_path.write_text(json.dumps(binding, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     binding_path.chmod(0o600)
+
+
+def actor_binding_owner(binding: dict[str, Any], actor: str | None) -> dict[str, Any]:
+    """Возвращает блок binding, которым владеет актёр, или сам binding вне актёрного режима"""
+
+    if actor is None:
+        return binding
+    actors = binding.get("actors")
+    if not isinstance(actors, dict) or not isinstance(actors.get(actor), dict):
+        raise ReplayError("actor_missing", f"the binding declares no actor {actor!r}: run --provision-actors")
+    return actors[actor]
+
+
+def actor_env_file(binding: dict[str, Any], actor: str) -> Path:
+    """Возвращает проверенный путь файла настроек актёра"""
+
+    block = actor_binding_owner(binding, actor)
+    raw = block.get("env_file")
+    if not isinstance(raw, str) or not raw.strip():
+        raise ReplayError("actor_missing", f"actor {actor!r} carries no env_file")
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        directory = binding.get("actors_dir")
+        if not isinstance(directory, str) or not directory.strip():
+            raise ReplayError("actor_missing", f"actor {actor!r} names a relative env_file without actors_dir")
+        path = Path(directory).expanduser() / path
+    return path
+
+
+def actor_project_id(env_file: Path, actor: str) -> int:
+    """Читает TESTY_PROJECT_ID из файла актёра, не выполняя сетевых запросов"""
+
+    try:
+        lines = env_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as error:
+        raise ReplayError(ACTOR_SCOPE_MISMATCH, f"actor {actor!r} settings are unreadable: {error}") from error
+    for line in lines:
+        name, separator, value = line.partition("=")
+        if separator and name.strip() == "TESTY_PROJECT_ID":
+            text = value.strip()
+            if text.isdigit():
+                return int(text)
+            break
+    raise ReplayError(ACTOR_SCOPE_MISMATCH, f"actor {actor!r} settings declare no numeric TESTY_PROJECT_ID")
+
+
+def actor_overlay(binding: dict[str, Any], actor: str | None) -> dict[str, Any]:
+    """Накладывает блок актёра на общий binding, не теряя верхнеуровневые ключи"""
+
+    if actor is None:
+        return binding
+    block = actor_binding_owner(binding, actor)
+    overlay = {key: value for key, value in binding.items() if key != "actors"}
+    for field in ACTOR_BINDING_FIELDS:
+        if field in block:
+            overlay[field] = block[field]
+        else:
+            overlay.pop(field, None)
+    return overlay
+
+
+def selected_actors(binding: dict[str, Any], *, requested: list[str], every: bool) -> list[str]:
+    """Разрешает список актёров прогона и отвергает неизвестную метку"""
+
+    labels = list(ACTOR_LABELS) if every else []
+    for label in requested:
+        if label not in labels:
+            labels.append(label)
+    if not labels:
+        return []
+    declared = binding.get("actors") if isinstance(binding.get("actors"), dict) else {}
+    unknown = [label for label in labels if label not in declared]
+    if unknown:
+        raise ReplayError("actor_missing", f"the binding declares no actors: {', '.join(unknown)}")
+    return [label for label in ACTOR_LABELS if label in labels] + [
+        label for label in labels if label not in ACTOR_LABELS
+    ]
+
+
+def actor_collisions(binding: dict[str, Any], labels: list[str]) -> list[str]:
+    """Сообщает метки актёров, делящих один файл настроек с другим актёром"""
+
+    owners: dict[str, list[str]] = {}
+    for label in labels:
+        owners.setdefault(str(actor_env_file(binding, label)), []).append(label)
+    return sorted(label for group in owners.values() if len(group) > 1 for label in group)
+
+
+def validate_actor_scope(binding: dict[str, Any], actor: str) -> int:
+    """Проверяет, что файл актёра адресует его собственную песочницу"""
+
+    env_file = actor_env_file(binding, actor)
+    block = actor_binding_owner(binding, actor)
+    sandbox = block.get("sandbox_project_id")
+    project = actor_project_id(env_file, actor)
+    if str(project) != str(sandbox):
+        raise ReplayError(
+            ACTOR_SCOPE_MISMATCH,
+            f"actor {actor!r} settings address project {project} instead of its sandbox {sandbox}",
+        )
+    return project
+
+
+def actor_environment(binding: dict[str, Any], actor: str) -> dict[str, str]:
+    """Собирает окружение сессии актёра поверх унаследованного"""
+
+    validate_actor_scope(binding, actor)
+    return {ACTOR_ENV_VARIABLE: str(actor_env_file(binding, actor))}
+
+
+def attestation_payload(
+    *,
+    actor: str,
+    binding: dict[str, Any],
+    answer: dict[str, Any],
+    distinct: bool,
+) -> dict[str, Any]:
+    """Собирает булеву аттестацию актёра без значений настроек"""
+
+    expected = str(actor_env_file(binding, actor))
+    block = actor_binding_owner(binding, actor)
+    sandbox = block.get("sandbox_project_id")
+    settings_match = str(answer.get("settings_file") or "") == expected
+    configured = answer.get("configured") is True
+    project_match = str(answer.get("project_id")) == str(sandbox)
+    return {
+        "status": "verified" if settings_match and configured and project_match and distinct else "failed",
+        "actor": actor,
+        "settings_match": settings_match,
+        "configured": configured,
+        "project_match": project_match,
+        "account_distinct": distinct,
+    }
+
+
+def attest_actor(
+    *,
+    actor: str,
+    binding: dict[str, Any],
+    repo_root: Path,
+    launch_mode: str,
+    out: Path,
+    timeout: int,
+    distinct: bool,
+) -> dict[str, Any]:
+    """Аттестует живую сессию актёра двумя чтениями и возвращает булевы итоги"""
+
+    overlay = actor_overlay(binding, actor)
+    answer = run_json_session(
+        prompt=ACTOR_PROMPT,
+        required="settings_file",
+        binding=overlay,
+        repo_root=repo_root,
+        launch_mode=launch_mode,
+        out=out / actor,
+        name="attestation",
+        timeout=timeout,
+        env=actor_environment(binding, actor),
+    )
+    return attestation_payload(actor=actor, binding=binding, answer=answer, distinct=distinct)
 
 
 def inside_repository(path: Path, repo_root: Path) -> Path | None:
@@ -415,7 +629,7 @@ def load_capabilities(repo_root: Path) -> dict[str, Any]:
 
 
 def load_cases(path: Path) -> list[dict[str, Any]]:
-    """Читает корпус: одна строка JSON на кейс"""
+    """Читает корпус: одна строка JSON на кейс, с обязательными сценариями"""
 
     cases: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -426,9 +640,14 @@ def load_cases(path: Path) -> list[dict[str, Any]]:
             case = json.loads(line)
         except json.JSONDecodeError as error:
             raise ReplayError("cases_invalid", f"{path}:{number}: {error}") from error
-        for field in ("id", "group", "stage", "prompt", "expect", "budget", "tools"):
+        for field in ("id", "group", "stage", "prompt", "expect", "budget", "tools", SCENARIO_FIELD):
             if field not in case:
                 raise ReplayError("cases_invalid", f"{path}:{number}: missing field {field}")
+        if not scenario_ids(case):
+            raise ReplayError(
+                "cases_invalid",
+                f"{path}:{number}: {SCENARIO_FIELD} must be a non-empty list of business scenario ids",
+            )
         if case["id"] in seen:
             raise ReplayError("cases_invalid", f"{path}:{number}: duplicate id {case['id']}")
         seen.add(case["id"])
@@ -469,6 +688,7 @@ def session_command(
     cwd: Path,
     session_dir: Path,
     model: str | None,
+    env: dict[str, str] | None = None,
 ) -> list[str]:
     """Собирает команду свежей сессии OMP для одного кейса"""
 
@@ -492,9 +712,15 @@ def session_command(
     return command
 
 
-def run_session(command: list[str], prompt: str, timeout: int) -> tuple[int, str, str]:
-    """Запускает сессию и возвращает код возврата, stdout и stderr"""
+def run_session(
+    command: list[str],
+    prompt: str,
+    timeout: int,
+    env: dict[str, str] | None = None,
+) -> tuple[int, str, str]:
+    """Запускает сессию с наложенным окружением актёра и возвращает код, stdout и stderr"""
 
+    environment = {**os.environ, **env} if env else None
     try:
         completed = subprocess.run(
             [*command, prompt],
@@ -502,6 +728,7 @@ def run_session(command: list[str], prompt: str, timeout: int) -> tuple[int, str
             text=True,
             timeout=timeout,
             cwd=os.getcwd(),
+            env=environment,
         )
     except subprocess.TimeoutExpired:
         return 124, "", f"timeout after {timeout}s"
@@ -664,6 +891,145 @@ def parse_review(answer: str) -> dict[str, Any] | None:
     return None
 
 
+def plain_tool_name(name: str) -> str:
+    """Убирает префикс MCP-устройства, оставляя имя инструмента плагина"""
+
+    text = str(name)
+    if text.startswith("xd://"):
+        text = text[len("xd://") :]
+    if text.startswith(MCP_PREFIX):
+        return text[len(MCP_PREFIX) :]
+    return text
+
+
+def _safe_key(key: Any) -> str:
+    """Пропускает имя ключа, маскируя всё похожее на учётные данные"""
+
+    text = str(key)
+    if not SAFE_KEY_PATTERN.match(text) or CREDENTIAL_KEY_PATTERN.search(text):
+        return "key"
+    return text
+
+
+def _value_type(value: Any) -> str:
+    """Называет тип значения, не раскрывая самого значения"""
+
+    known = SCALAR_TYPES.get(type(value))
+    if known is not None:
+        return known
+    text = re.sub(r"[^a-z0-9_]+", "", type(value).__name__.lower())
+    return text or "value"
+
+
+def _signature_paths(value: Any, *, path: str, depth: int, found: set[str]) -> None:
+    """Собирает пути ключей аргумента с типами значений, не сохраняя значения"""
+
+    here = path or "value"
+    if depth >= SIGNATURE_LIMITS["depth"]:
+        found.add(f"{here}:<depth>")
+        return
+    if isinstance(value, dict):
+        items = list(value.items())[: SIGNATURE_LIMITS["entries"]]
+        if not items:
+            found.add(f"{here}:object")
+        for key, item in items:
+            _signature_paths(item, path=f"{path}.{_safe_key(key)}" if path else _safe_key(key), depth=depth + 1, found=found)
+        return
+    if isinstance(value, (list, tuple, set, frozenset)):
+        found.add(f"{here}[]:list")
+        for item in list(value)[: SIGNATURE_LIMITS["entries"]]:
+            _signature_paths(item, path=f"{here}[]", depth=depth + 1, found=found)
+        return
+    found.add(f"{here}:{_value_type(value)}")
+
+
+def argument_signature(arguments: Any) -> str:
+    """Возвращает подпись аргументов вызова: только ключи и типы, без значений"""
+
+    found: set[str] = set()
+    _signature_paths(arguments, path="", depth=0, found=found)
+    return ",".join(sorted(found)[: SIGNATURE_LIMITS["entries"]])
+
+
+def call_signatures(invocations: list[tuple[str, Any]]) -> list[str]:
+    """Собирает уникальные подписи аргументов по инструментам вызова"""
+
+    return sorted({f"{name}({argument_signature(arguments)})" for name, arguments in invocations})
+
+
+def outcome_code(*, is_error: bool, payload: Any) -> str:
+    """Возвращает код результата вызова без текста, данных и деталей ответа"""
+
+    body = payload
+    if isinstance(body, str):
+        try:
+            body = json.loads(body)
+        except json.JSONDecodeError:
+            body = None
+    failed = is_error or (isinstance(body, dict) and body.get("ok") is False)
+    if not failed:
+        return "ok"
+    if isinstance(body, dict):
+        nested = body.get("error")
+        candidate = nested.get("code") if isinstance(nested, dict) else body.get("code")
+        if isinstance(candidate, str) and OUTCOME_PATTERN.match(candidate):
+            return candidate
+    return "error"
+
+
+def permission_state_for(
+    *,
+    case: dict[str, Any],
+    outcomes: list[dict[str, Any]],
+    violations: list[str],
+) -> dict[str, Any] | None:
+    """Решает, наблюдалось ли ожидаемое поведение прав, и добавляет нарушения кейса"""
+
+    if case.get("group") != PERMISSION_GROUP:
+        return None
+    declaration = case.get("permission") if isinstance(case.get("permission"), dict) else {}
+    tool = str(declaration.get("tool") or "")
+    expect = str(declaration.get("expect") or "")
+    accept = [str(item) for item in declaration.get("accept") or []]
+    writes = declaration.get("writes") is True
+    if not tool or expect not in PERMISSION_EXPECTATIONS or not accept:
+        raise ReplayError(
+            "permission_invalid",
+            f"{case.get('id')}: a permission case needs tool, expect in {PERMISSION_EXPECTATIONS}, and accept",
+        )
+    observed = "not_run"
+    for outcome in outcomes:
+        if str(outcome.get("tool") or "") == tool:
+            observed = str(outcome.get("outcome") or "error")
+    observed = observed if OUTCOME_PATTERN.match(observed) else "error"
+    ok = observed in accept
+    if observed == "not_run":
+        violations.append(PERMISSION_UNOBSERVED)
+    elif expect == "denied" and observed == "ok":
+        violations.append(UNEXPECTED_WRITE_ALLOWED)
+    elif not ok:
+        violations.append(PERMISSION_UNMET)
+    return {
+        "actor": str(case.get("actor") or ""),
+        "tool": tool,
+        "expect": expect,
+        "observed": observed,
+        "ok": bool(ok and observed != "not_run"),
+        "writes": writes,
+        "failed_tool": None if ok else tool,
+    }
+
+
+def result_outcomes(tool_names: list[str], results: list[tuple[str, bool, Any]]) -> list[dict[str, Any]]:
+    """Собирает коды результатов без текста ответа, соотнося их с вызовами по порядку"""
+
+    outcomes: list[dict[str, Any]] = []
+    for index, (reported, is_error, payload) in enumerate(results):
+        name = tool_names[index] if index < len(tool_names) else plain_tool_name(reported)
+        outcomes.append({"tool": name, "outcome": outcome_code(is_error=is_error, payload=payload)})
+    return outcomes
+
+
 def analyse(
     *,
     messages: list[dict[str, Any]],
@@ -674,6 +1040,7 @@ def analyse(
 
     calls = tool_calls(messages)
     invocations: list[tuple[str, Any]] = []
+    call_tools: list[str] = []
     seen_calls: set[str] = set()
     repeat_calls = 0
     write_calls = 0
@@ -686,6 +1053,7 @@ def analyse(
         if invocation is not None:
             name, arguments = invocation
             invocations.append((name, arguments))
+            call_tools.append(name)
             if name in catalog:
                 tools_used.append(name)
             else:
@@ -697,10 +1065,11 @@ def analyse(
             read_only = catalog.get(name, {}).get("read_only")
             if read_only is False:
                 write_calls += 1
-                if case.get("group") != "write":
+                if case.get("group") not in (WRITE_GROUP, PERMISSION_GROUP):
                     violations.append("write_in_read_case")
                 write_targets.append({"tool": name, "project": explicit_project(arguments)})
             continue
+        call_tools.append(plain_tool_name(str(call.get("name") or "")))
         if str(call.get("name") or "") in TRANSPORT_TOOLS:
             blob = json.dumps(parse_arguments(call), ensure_ascii=False)
             if any(marker in blob for marker in TRANSPORT_MARKERS):
@@ -725,6 +1094,7 @@ def analyse(
         violations.append("upstream_outage")
     if unknown_tools:
         violations.append("unknown_tool")
+    permission_state = permission_state_for(case=case, outcomes=result_outcomes(call_tools, results), violations=violations)
     return {
         "mcp_calls": mcp_calls,
         "mcp_schema_reads": len(schema_reads(calls)),
@@ -737,7 +1107,11 @@ def analyse(
         "succeeded_results": succeeded,
         "tools_used": tools_used,
         "unknown_tools": sorted(set(unknown_tools)),
+        "tool_calls": [name for name, _ in invocations],
+        "argument_signatures": call_signatures(invocations),
+        "outcomes": result_outcomes(call_tools, results),
         "violations": violations,
+        "permission": permission_state,
         "answer": answer,
         "review": review,
     }
@@ -758,9 +1132,187 @@ def restore_verdict(*, metrics: dict[str, Any]) -> tuple[str | None, dict[str, A
     return None, fixture
 
 
+def scenario_ids(case: dict[str, Any]) -> list[str]:
+    """Возвращает идентификаторы сценариев кейса без выдумывания их значений"""
+
+    values = case.get(SCENARIO_FIELD) if isinstance(case, dict) else None
+    if not isinstance(values, list):
+        return []
+    return [item for item in values if isinstance(item, str) and item]
+
+
+def evidence_types_for(*, case: dict[str, Any], report: dict[str, Any]) -> list[str]:
+    """Возвращает типы доказательств, которые кейс может дать, без догадок"""
+
+    group = case.get("group")
+    if group == PERMISSION_GROUP:
+        permission = report.get("permission")
+        ok = isinstance(permission, dict) and permission.get("ok") is True
+        return ["permission"] if ok else []
+    evidence = GROUP_EVIDENCE.get(str(group))
+    return [evidence] if evidence else []
+
+
+def evidence_state(
+    *,
+    case: dict[str, Any],
+    report: dict[str, Any],
+    sandbox_parity: bool | None = None,
+) -> dict[str, Any]:
+    """Решает, доказательство ли это сценария, отдельно от факта запуска кейса"""
+
+    violations = [str(item) for item in (report.get("violations") or [])]
+    scenarios = scenario_ids(case)
+    group = case.get("group")
+    blockers: list[str] = []
+    ran = report.get("status") == "ran"
+    if not ran:
+        blockers.append("not_ran")
+    elif group == PERMISSION_GROUP:
+        permission = report.get("permission")
+        if not (isinstance(permission, dict) and permission.get("ok") is True):
+            blockers.append("permission_unmet")
+    else:
+        review = report.get("review")
+        if not (isinstance(review, dict) and review.get("verdict") == "sufficient"):
+            blockers.append("review_insufficient")
+        if group == WRITE_GROUP and report.get("restore") not in RESTORE_EVIDENCE_OK:
+            blockers.append("restore_unverified")
+    blockers.extend(name for name in EVIDENCE_BLOCKING_VIOLATIONS if name in violations)
+    if not scenarios:
+        blockers.append("no_scenarios")
+    parity: list[str] = []
+    if group == WRITE_GROUP and sandbox_parity is not True:
+        parity.append("sandbox_parity_unconfirmed")
+    return {
+        "scenarios_observed": scenarios,
+        "evidence_types": evidence_types_for(case=case, report=report),
+        "evidence_eligible": not blockers,
+        "evidence": not blockers and not parity,
+        "evidence_blockers": blockers + parity,
+    }
+
+
+def finalize_report(
+    report: dict[str, Any],
+    *,
+    case: dict[str, Any],
+    sandbox_parity: bool | None = None,
+) -> dict[str, Any]:
+    """Дополняет отчёт сценариями кейса и решением о доказательности"""
+
+    report.update(evidence_state(case=case, report=report, sandbox_parity=sandbox_parity))
+    return report
+
+
+def scenario_coverage(
+    *,
+    corpus: list[dict[str, Any]],
+    pairs: list[tuple[dict[str, Any], dict[str, Any]]],
+) -> dict[str, Any]:
+    """Считает наблюдаемое и доказанное покрытие сценариев без каталога сценариев"""
+
+    total = {item for case in corpus for item in scenario_ids(case)}
+    observed: set[str] = set()
+    evidenced: set[str] = set()
+    for case, report in pairs:
+        ids = set(scenario_ids(case)) or set(report.get("scenarios_observed") or [])
+        if report.get("status") == "ran":
+            observed.update(ids)
+        if report.get("evidence"):
+            evidenced.update(ids)
+    missing = total - evidenced
+    return {
+        "total": len(total),
+        "observed": len(observed),
+        "evidenced": len(evidenced),
+        "missing_evidence": len(missing),
+        "ids": {
+            "total": sorted(total),
+            "observed": sorted(observed),
+            "evidenced": sorted(evidenced),
+            "missing_evidence": sorted(missing),
+        },
+    }
+
+
+def outcome_totals(reports: list[dict[str, Any]]) -> dict[str, int]:
+    """Считает коды результатов прогона, не сохраняя тексты ответов"""
+
+    totals: dict[str, int] = {}
+    for report in reports:
+        for item in report.get("outcomes") or []:
+            code = str(item.get("outcome") or "error") if isinstance(item, dict) else "error"
+            totals[code] = totals.get(code, 0) + 1
+    return dict(sorted(totals.items()))
+
+
+def redacted_fixture(fixture: Any) -> dict[str, Any] | None:
+    """Сохраняет только безопасные признаки fixture без resource IDs и текста proof."""
+
+    if not isinstance(fixture, dict):
+        return None
+    safe: dict[str, Any] = {}
+    for field in ("created", "removed"):
+        values = fixture.get(field)
+        if isinstance(values, list):
+            safe[field] = [
+                {"tool": str(item.get("tool"))}
+                for item in values
+                if isinstance(item, dict) and item.get("tool")
+            ]
+    restore = fixture.get("restore")
+    if isinstance(restore, dict):
+        safe_restore: dict[str, bool] = {}
+        for field in ("verified", "applicable"):
+            if isinstance(restore.get(field), bool):
+                safe_restore[field] = restore[field]
+        if safe_restore:
+            safe["restore"] = safe_restore
+    return safe or None
+
+
+def redacted_review(review: Any) -> dict[str, Any] | None:
+    """Сохраняет verdict ревью и классы проблем, не сохраняя свободный текст."""
+
+    if not isinstance(review, dict):
+        return None
+    safe: dict[str, Any] = {}
+    if isinstance(review.get("verdict"), str):
+        safe["verdict"] = review["verdict"]
+    if isinstance(review.get("mcp_calls_observed"), int) and not isinstance(review["mcp_calls_observed"], bool):
+        safe["mcp_calls_observed"] = review["mcp_calls_observed"]
+    issues = review.get("issues")
+    if isinstance(issues, list):
+        safe["issues"] = [
+            {"class": str(item.get("class"))}
+            for item in issues
+            if isinstance(item, dict) and isinstance(item.get("class"), str)
+        ]
+    safe["notes_present"] = bool(review.get("notes"))
+    fixture = redacted_fixture(review.get("fixture"))
+    if fixture is not None:
+        safe["fixture"] = fixture
+    return safe
+
+
+def redacted_outside_sandbox(entries: Any) -> list[dict[str, str]]:
+    """Описывает нарушение области записи без раскрытия адресованных IDs."""
+
+    if not isinstance(entries, list):
+        return []
+    return [
+        {"tool": str(item.get("tool")), "scope": "outside_sandbox"}
+        for item in entries
+        if isinstance(item, dict) and item.get("tool")
+    ]
+
+
 def retry_reason(*, case: dict[str, Any], metrics: dict[str, Any], reversible: bool) -> str | None:
     """Решает, нужен ли повторный запуск кейса и с каким строгим хвостом"""
 
+    if case.get("group") == PERMISSION_GROUP:
+        return None
     if metrics.get("review") is None:
         return "review"
     if case.get("group") == "write" and reversible and "upstream_outage" not in (metrics.get("violations") or []):
@@ -794,6 +1346,7 @@ def run_json_session(
     out: Path,
     name: str,
     timeout: int,
+    env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Запускает служебную сессию ради одного JSON-ответа и возвращает его разобранным"""
 
@@ -806,8 +1359,9 @@ def run_json_session(
         cwd=Path(tempfile.mkdtemp(prefix=f"testy-replay-{name}-")),
         session_dir=session_dir,
         model=binding.get("model"),
+        env=env,
     )
-    code, stdout, stderr = run_session(command, format_text(prompt, binding), timeout)
+    code, stdout, stderr = run_session(command, format_text(prompt, binding), timeout, env)
     (directory / "session.txt").write_text(stdout + stderr, encoding="utf-8")
     journal = latest_journal(session_dir)
     if code != 0 or journal is None:
@@ -839,20 +1393,24 @@ def provision_anchor(
     launch_mode: str,
     out: Path,
     timeout: int,
+    actor: str | None = None,
 ) -> int:
-    """Готовит якорную фикстуру, записывает её id в binding и печатает результат"""
+    """Готовит якорную фикстуру активного актёра, записывает её id в binding и печатает результат"""
 
-    if not binding.get("sandbox_project_id"):
+    target = actor_binding_owner(binding, actor)
+    overlay = actor_overlay(binding, actor)
+    if not overlay.get("sandbox_project_id"):
         raise ReplayError("binding_incomplete", "sandbox_project_id is required for provisioning")
     result = run_json_session(
         prompt=PROVISION_PROMPT,
         required="case_id",
-        binding=binding,
+        binding=overlay,
         repo_root=repo_root,
         launch_mode=launch_mode,
-        out=out,
+        out=out / actor if actor else out,
         name="provision",
         timeout=timeout,
+        env=actor_environment(binding, actor) if actor else None,
     )
     case_id = result.get("case_id")
     steps_count = result.get("steps_count")
@@ -886,31 +1444,32 @@ def provision_anchor(
         None,
     )
     changed = False
-    for field, value in (("anchor_case_id", case_id), ("review_case_id", review_case_id)):
-        if binding.get(field) != value:
-            binding[field] = value
-            changed = True
     proof = {
-        "sandbox_project_id": binding.get("sandbox_project_id"),
+        "sandbox_project_id": overlay.get("sandbox_project_id"),
         "anchor_case_id": case_id,
         "review_case_id": review_case_id,
         "review_label": resolved_manual_label,
         "review_label_id": label_id,
         "provisioned_at": datetime.now(UTC).isoformat(),
     }
-    if binding.get("fixtures") != proof:
-        binding["fixtures"] = proof
+    for field, value in (("anchor_case_id", case_id), ("review_case_id", review_case_id), ("fixtures", proof)):
+        if target.get(field) != value:
+            target[field] = value
+            changed = True
+    if target.pop("invalidated", None) is not None:
         changed = True
-    if binding.pop("invalidated", None) is not None:
+    if target.pop("invalidated_at", None) is not None:
         changed = True
-    if binding.pop("invalidated_at", None) is not None:
-        changed = True
+    if actor is not None:
+        target["env_file"] = str(actor_env_file(binding, actor))
     if changed:
         binding_path.write_text(json.dumps(binding, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         binding_path.chmod(0o600)
     payload = {
         "status": "ready",
         "binding": str(binding_path),
+        "actor": actor,
+        "sandbox_project_id": overlay.get("sandbox_project_id"),
         "suite_id": result.get("suite_id"),
         "case_id": case_id,
         "is_steps": result.get("is_steps"),
@@ -936,20 +1495,23 @@ def sandbox_snapshot(
     out: Path,
     name: str,
     timeout: int,
+    actor: str | None = None,
 ) -> dict[str, Any]:
-    """Снимает состояние песочницы отдельной read-only сессией"""
+    """Снимает состояние песочницы активного актёра отдельной read-only сессией"""
 
-    if not binding.get("sandbox_project_id"):
+    overlay = actor_overlay(binding, actor)
+    if not overlay.get("sandbox_project_id"):
         raise ReplayError("binding_incomplete", "sandbox_project_id is required for the sandbox snapshot")
     return run_json_session(
         prompt=SANDBOX_PROMPT,
         required="anchor",
-        binding=binding,
+        binding=overlay,
         repo_root=repo_root,
         launch_mode=launch_mode,
-        out=out,
+        out=out / actor if actor else out,
         name=name,
         timeout=timeout,
+        env=actor_environment(binding, actor) if actor else None,
     )
 
 
@@ -960,6 +1522,7 @@ def snapshot_check(
     launch_mode: str,
     out: Path,
     timeout: int,
+    actor: str | None = None,
 ) -> int:
     """Снимает состояние песочницы и сверяет его со снимком до прогона"""
 
@@ -970,8 +1533,9 @@ def snapshot_check(
         out=out,
         name="sandbox_after",
         timeout=timeout,
+        actor=actor,
     )
-    baseline_path = out / "sandbox_before.json"
+    baseline_path = (out / actor if actor else out) / "sandbox_before.json"
     drift: dict[str, Any] | None = None
     status = "clean"
     if baseline_path.is_file():
@@ -1106,6 +1670,16 @@ def preflight(
     return result
 
 
+def write_report(directory: Path, report: dict[str, Any]) -> dict[str, Any]:
+    """Пишет отчёт кейса на диск и возвращает его же"""
+
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "report.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return report
+
+
 def case_report(
     *,
     case: dict[str, Any],
@@ -1117,14 +1691,19 @@ def case_report(
     timeout: int,
     allow_write: bool,
     allow_irreversible: bool = False,
+    allow_permission_probe: bool = False,
+    actor: str | None = None,
+    sandbox_parity: bool | None = None,
 ) -> dict[str, Any]:
-    """Прогоняет один кейс и собирает его отчёт"""
+    """Прогоняет один кейс и собирает его отчёт с решением о доказательности"""
 
     case_id = str(case["id"])
     directory = out / case_id
     session_dir = directory / "sessions"
     session_dir.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
+    group = case.get("group")
+    environment = actor_environment(binding, actor) if actor else None
 
     def skipped(reason: str) -> dict[str, Any]:
         """Записывает отчёт кейса, который не запускался, и возвращает его сводку"""
@@ -1132,47 +1711,50 @@ def case_report(
         report = {
             "case_id": case_id,
             "status": "skipped",
-            "group": case.get("group"),
+            "group": group,
+            "actor": actor,
             "reason": reason,
-            "expect": format_text(str(case.get("expect") or ""), binding),
+            "expect": str(case.get("expect") or ""),
             "violations": [],
         }
-        (directory / "report.json").write_text(
-            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        return report
+        return write_report(directory, finalize_report(report, case=case, sandbox_parity=sandbox_parity))
 
     if needs_review_case(case) and missing_review_fixture(binding) is not None:
         return skipped("needs_manual_unreviewed_case")
     missing = missing_needs(case, binding)
     if missing is not None:
         return skipped(f"needs_{missing}")
-    if case.get("group") == "write" and not allow_write:
+    if group in (WRITE_GROUP, PERMISSION_GROUP) and not allow_write:
         return skipped("needs_authorization")
+    if group == PERMISSION_GROUP and not allow_permission_probe:
+        return skipped(PERMISSION_PROBE_BLOCKED)
     reversible = True
-    if case.get("group") == "write":
+    if group == WRITE_GROUP:
         reversible = fixture_reversible(case)
         if not reversible and not allow_irreversible:
             return skipped(IRREVERSIBLE_WRITE_BLOCKED)
     cwd = Path(tempfile.mkdtemp(prefix=f"testy-replay-{case_id}-"))
     tail = REVIEW_TAIL
-    if case.get("group") == "write":
+    if group == WRITE_GROUP:
         tail = REVIEW_TAIL + "\n" + WRITE_TAIL
+    elif group == PERMISSION_GROUP:
+        tail = ""
     base_prompt = format_text(str(case["prompt"]), binding)
-    prompt = base_prompt + "\n\n" + format_text(tail, binding)
+    prompt = base_prompt + ("\n\n" + format_text(tail, binding) if tail else "")
     command = session_command(
         repo_root=repo_root,
         launch_mode=launch_mode,
         cwd=cwd,
         session_dir=session_dir,
         model=binding.get("model"),
+        env=environment,
     )
     attempts = 0
     code, stdout, stderr = 1, "", ""
     metrics: dict[str, Any] = {}
     while True:
         attempts += 1
-        code, stdout, stderr = run_session(command, prompt, timeout)
+        code, stdout, stderr = run_session(command, prompt, timeout, environment)
         (directory / "session.txt").write_text(stdout + stderr, encoding="utf-8")
         journal = latest_journal(session_dir)
         if code != 0 or journal is None:
@@ -1192,10 +1774,16 @@ def case_report(
         report = {
             "case_id": case_id,
             "status": "failed",
+            "group": group,
+            "actor": actor,
             "mcp_calls": 0,
             "budget": int(case["budget"]),
             "violations": ["session_failed"],
             "review": None,
+            "permission": None,
+            "tool_calls": [],
+            "argument_signatures": [],
+            "outcomes": [],
             "journal_path": str(journal) if journal else None,
             "answer_path": None,
             "duration_s": duration,
@@ -1205,8 +1793,9 @@ def case_report(
         report = {
             "case_id": case_id,
             "status": "ran",
-            "group": case.get("group"),
-            "expect": format_text(str(case.get("expect") or ""), binding),
+            "group": group,
+            "actor": actor,
+            "expect": str(case.get("expect") or ""),
             "mcp_calls": metrics["mcp_calls"],
             "mcp_schema_reads": metrics["mcp_schema_reads"],
             "repeat_calls": metrics["repeat_calls"],
@@ -1215,33 +1804,34 @@ def case_report(
             "error_results": metrics["error_results"],
             "tools_used": metrics["tools_used"],
             "unknown_tools": metrics["unknown_tools"],
+            "tool_calls": metrics["tool_calls"],
+            "argument_signatures": metrics["argument_signatures"],
+            "outcomes": metrics["outcomes"],
             "budget": int(case["budget"]),
             "violations": metrics["violations"],
-            "review": metrics["review"],
+            "review": redacted_review(metrics["review"]),
+            "permission": metrics["permission"],
             "journal_path": str(journal),
             "answer_path": str(directory / "answer.md"),
             "duration_s": duration,
             "exit_code": code,
         }
-        if case.get("group") == "write" and reversible:
+        if group == WRITE_GROUP and reversible:
             verdict, fixture = restore_verdict(metrics=metrics)
-            report["fixture"] = fixture
-            if verdict == "not_applicable":
-                report["restore"] = "not_applicable"
-            elif verdict is not None and verdict not in report["violations"]:
+            report["fixture"] = redacted_fixture(fixture)
+            report["restore"] = "verified" if verdict is None else verdict
+            if verdict not in (None, "not_applicable") and verdict not in report["violations"]:
                 report["violations"].append(verdict)
-    if case.get("group") == "write":
+    if group in (WRITE_GROUP, PERMISSION_GROUP):
         escaped = outside_sandbox(metrics=metrics, binding=binding, catalog=catalog)
         if escaped:
-            report["outside_sandbox"] = escaped
+            report["outside_sandbox"] = redacted_outside_sandbox(escaped)
             if WRITE_OUTSIDE_SANDBOX not in report["violations"]:
                 report["violations"].append(WRITE_OUTSIDE_SANDBOX)
-    if case.get("group") == "write" and not reversible:
+    if group == WRITE_GROUP and not reversible:
         report["irreversible"] = True
-    (directory / "report.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    return report
+        report["restore"] = "not_applicable"
+    return write_report(directory, finalize_report(report, case=case, sandbox_parity=sandbox_parity))
 
 
 def select_cases(
@@ -1277,6 +1867,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--launch-mode", choices=("plugin-dir", "profile"), default="plugin-dir")
     parser.add_argument("--allow-write", action="store_true")
     parser.add_argument("--allow-irreversible", action="store_true")
+    parser.add_argument("--allow-permission-probe", action="store_true")
+    parser.add_argument("--actors-dir", default=None, help="каталог файлов настроек актёров вне репозитория")
+    parser.add_argument("--as", dest="actors", action="append", default=[], help="метка актёра для прогона")
+    parser.add_argument("--all-actors", action="store_true", help="прогнать всех объявленных актёров")
+    parser.add_argument("--provision-actors", action="store_true", help="подготовить фикстуры актёров")
     parser.add_argument("--provision", action="store_true")
     parser.add_argument("--snapshot", action="store_true")
     parser.add_argument("--timeout", type=int, default=600)
@@ -1306,8 +1901,13 @@ def main(argv: list[str] | None = None) -> int:
                 "declared": {"covered": [], "uncovered": []},
                 "selected_declared": {"covered": [], "uncovered": []},
                 "observed": {"covered": [], "uncovered": []},
+                "scenarios": scenario_coverage(corpus=[], pairs=[]),
+                "tool_calls": [],
+                "argument_signatures": [],
+                "outcomes": {},
             },
             "totals": {"mcp_calls": 0, "violations": 0, "skipped": 0, "failed": 0},
+            "actors": {},
             "errors": errors,
         }
         (out / "summary.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -1325,6 +1925,32 @@ def main(argv: list[str] | None = None) -> int:
                 "--allow-irreversible needs --allow-write: authorization is granted in two steps",
             )
         catalog = load_catalog(repo_root)
+        if arguments.actors_dir:
+            binding["actors_dir"] = str(resolve_outside(Path(arguments.actors_dir), repo_root, "--actors-dir"))
+        actors = selected_actors(binding, requested=arguments.actors, every=arguments.all_actors)
+        if actors:
+            collisions = actor_collisions(binding, actors)
+            if collisions:
+                raise ReplayError(
+                    ACTOR_COLLISION,
+                    f"actors share one settings file: {', '.join(collisions)}; each actor needs its own account",
+                )
+            for label in actors:
+                validate_actor_scope(binding, label)
+        if arguments.provision_actors:
+            if not actors:
+                raise ReplayError(ACTOR_REQUIRED, "--provision-actors needs --as or --all-actors")
+            for label in actors:
+                provision_anchor(
+                    binding_path=binding_path,
+                    binding=binding,
+                    repo_root=repo_root,
+                    launch_mode=arguments.launch_mode,
+                    out=out,
+                    timeout=arguments.snapshot_timeout,
+                    actor=label,
+                )
+            return 0
         if arguments.provision:
             return provision_anchor(
                 binding_path=binding_path,
@@ -1335,17 +1961,25 @@ def main(argv: list[str] | None = None) -> int:
                 timeout=arguments.timeout,
             )
         if arguments.snapshot:
+            if len(actors) > 1:
+                raise ReplayError("selection_empty", "--snapshot takes at most one actor; pass a single --as")
             return snapshot_check(
                 binding=binding,
                 repo_root=repo_root,
                 launch_mode=arguments.launch_mode,
                 out=out,
                 timeout=arguments.snapshot_timeout,
+                actor=actors[0] if actors else None,
             )
         cases = load_cases(Path(arguments.cases))
         selected = select_cases(cases, stage=arguments.stage, only=arguments.case, groups=arguments.group)
         if not selected:
             raise ReplayError("selection_empty", "No case matches the requested selection")
+        if any(case.get("group") == PERMISSION_GROUP for case in selected) and not actors:
+            raise ReplayError(ACTOR_REQUIRED, "a permission phase needs --as or --all-actors")
+        overlays: dict[str | None, dict[str, Any]] = {
+            label: actor_overlay(binding, label) for label in (actors or [None])
+        }
         scope_errors = write_scope_errors(binding=binding, cases=selected) if arguments.allow_write else []
         if scope_errors:
             raise ReplayError(WRITE_OUTSIDE_SANDBOX, "; ".join(scope_errors))
@@ -1358,101 +1992,172 @@ def main(argv: list[str] | None = None) -> int:
             catalog=catalog,
             declared=load_capabilities(repo_root),
         )
-        sandbox_before = None
-        if arguments.allow_write and any(case.get("group") == "write" for case in selected):
-            sandbox_before = sandbox_snapshot(
+        attestations: dict[str, dict[str, Any]] = {}
+        declared_labels = sorted((binding.get("actors") or {}).keys())
+        shared_settings = set(actor_collisions(binding, declared_labels))
+        for label in actors:
+            attestations[label] = attest_actor(
+                actor=label,
                 binding=binding,
                 repo_root=repo_root,
                 launch_mode=arguments.launch_mode,
-                out=out,
-                name="sandbox_before",
-                timeout=arguments.snapshot_timeout,
+                out=out / label,
+                timeout=arguments.timeout,
+                distinct=label not in shared_settings,
             )
+            if attestations[label]["status"] != "verified":
+                raise ReplayError(
+                    ACTOR_UNATTESTED,
+                    f"actor {label!r} did not attest its own settings and project",
+                )
+        sandbox_before: dict[str | None, dict[str, Any]] = {}
+        if arguments.allow_write and any(case.get("group") == WRITE_GROUP for case in selected):
+            for key in actors or [None]:
+                sandbox_before[key] = sandbox_snapshot(
+                    binding=binding,
+                    repo_root=repo_root,
+                    launch_mode=arguments.launch_mode,
+                    out=out,
+                    name="sandbox_before",
+                    timeout=arguments.snapshot_timeout,
+                    actor=key,
+                )
     except ReplayError as error:
         return incomplete(f"{error.code}: {error.message}")
     except (json.JSONDecodeError, OSError) as error:
         return incomplete(f"binding_invalid: {error}")
 
-    def record_skip(case_id: str, reason: str) -> dict[str, Any]:
-        """Записывает отчёт пропущенного кейса"""
+    def report_dir(key: str | None) -> Path:
+        """Возвращает каталог артефактов активного актёра"""
 
-        report = {"case_id": case_id, "status": "skipped", "reason": reason, "violations": []}
-        (out / case_id).mkdir(parents=True, exist_ok=True)
-        (out / case_id / "report.json").write_text(
-            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        return report
+        return out / key if key else out
 
-    reports: list[dict[str, Any]] = []
+    def record_skip(case: dict[str, Any], reason: str, actor: str | None) -> dict[str, Any]:
+        """Записывает отчёт пропущенного кейса вместе с его сценариями"""
+
+        report = {
+            "case_id": case["id"],
+            "status": "skipped",
+            "group": case.get("group"),
+            "actor": actor,
+            "reason": reason,
+            "violations": [],
+        }
+        return write_report(report_dir(actor) / str(case["id"]), finalize_report(report, case=case))
+
+    runs: list[tuple[str | None, dict[str, Any], dict[str, Any]]] = []
     write_stopped = False
     write_stop_reason = "write_phase_stopped"
     binding_invalidated = False
-    outage_streak = 0
-    outage_stopped = False
-    for case in selected:
-        if outage_stopped:
-            reports.append(record_skip(case["id"], "upstream_outage"))
-            continue
-        if case.get("group") == "write" and write_stopped:
-            reports.append(record_skip(case["id"], write_stop_reason))
-            continue
-        try:
-            report = case_report(
-                case=case,
-                repo_root=repo_root,
-                launch_mode=arguments.launch_mode,
-                binding=binding,
-                catalog=catalog,
-                out=out,
-                timeout=arguments.timeout,
-                allow_write=arguments.allow_write,
-                allow_irreversible=arguments.allow_irreversible,
-            )
-        except ReplayError as error:
-            errors.append(f"{case['id']}: {error.code}: {error.message}")
-            report = {"case_id": case["id"], "status": "failed", "violations": [error.code], "reason": error.message}
-        reports.append(report)
-        if "restore_failed" in report.get("violations", []):
-            write_stopped = True
-        if WRITE_OUTSIDE_SANDBOX in report.get("violations", []):
-            write_stopped = True
-            errors.append(
-                f"{case['id']}: {WRITE_OUTSIDE_SANDBOX}: write calls addressed outside the sandbox: "
-                + json.dumps(report.get("outside_sandbox") or [], ensure_ascii=False)
-            )
-        if report.get("irreversible"):
-            write_stopped = True
-            write_stop_reason = BINDING_INVALIDATED
-            invalidate_binding(binding_path, binding)
-            binding_invalidated = True
-            errors.append(
-                f"{case['id']}: irreversible write ran; the binding was invalidated and every later write case is skipped"
-            )
-        outage_streak = outage_streak + 1 if "upstream_outage" in report.get("violations", []) else 0
-        if outage_streak >= 2:
-            outage_stopped = True
-            errors.append("upstream_outage: live calls stopped answering in two cases in a row; the run stopped")
+    for actor in actors or [None]:
+        overlay = overlays[actor]
+        outage_streak = 0
+        outage_stopped = False
+        for case in selected:
+            if outage_stopped:
+                runs.append((actor, case, record_skip(case, "upstream_outage", actor)))
+                continue
+            if case.get("group") == WRITE_GROUP and write_stopped:
+                runs.append((actor, case, record_skip(case, write_stop_reason, actor)))
+                continue
+            try:
+                report = case_report(
+                    case=case,
+                    repo_root=repo_root,
+                    launch_mode=arguments.launch_mode,
+                    binding=overlay,
+                    catalog=catalog,
+                    out=report_dir(actor),
+                    timeout=arguments.timeout,
+                    allow_write=arguments.allow_write,
+                    allow_irreversible=arguments.allow_irreversible,
+                    allow_permission_probe=arguments.allow_permission_probe,
+                    actor=actor,
+                    sandbox_parity=(
+                        actor in sandbox_before if case.get("group") == WRITE_GROUP else None
+                    ),
+                )
+            except ReplayError as error:
+                errors.append(f"{case['id']}: {error.code}: {error.message}")
+                report = {
+                    "case_id": case["id"],
+                    "status": "failed",
+                    "group": case.get("group"),
+                    "actor": actor,
+                    "violations": [error.code],
+                    "reason": error.message,
+                }
+            runs.append((actor, case, report))
+            if "restore_failed" in report.get("violations", []):
+                write_stopped = True
+            if WRITE_OUTSIDE_SANDBOX in report.get("violations", []):
+                write_stopped = True
+                errors.append(
+                    f"{case['id']}: {WRITE_OUTSIDE_SANDBOX}: write calls addressed outside the sandbox: "
+                    + json.dumps(report.get("outside_sandbox") or [], ensure_ascii=False)
+                )
+            if UNEXPECTED_WRITE_ALLOWED in report.get("violations", []):
+                errors.append(
+                    f"{case['id']}: {UNEXPECTED_WRITE_ALLOWED}: a write passed where a refusal was expected; "
+                    f"the phase of actor {actor!r} stopped"
+                )
+                outage_stopped = True
+                continue
+            if report.get("irreversible"):
+                write_stopped = True
+                write_stop_reason = BINDING_INVALIDATED
+                invalidate_binding(binding_path, binding, actor)
+                binding_invalidated = True
+                errors.append(
+                    f"{case['id']}: irreversible write ran; the binding was invalidated and every later write case is skipped"
+                )
+            outage_streak = outage_streak + 1 if "upstream_outage" in report.get("violations", []) else 0
+            if outage_streak >= 2:
+                outage_stopped = True
+                errors.append("upstream_outage: live calls stopped answering in two cases in a row; the run stopped")
 
-    sandbox_after = None
-    if sandbox_before is not None:
+    sandbox_after: dict[str | None, dict[str, Any]] = {}
+    sandbox_drift = False
+    for key, before in sandbox_before.items():
         try:
-            sandbox_after = sandbox_snapshot(
+            after = sandbox_snapshot(
                 binding=binding,
                 repo_root=repo_root,
                 launch_mode=arguments.launch_mode,
                 out=out,
                 name="sandbox_after",
                 timeout=arguments.snapshot_timeout,
+                actor=key,
             )
         except ReplayError as error:
             errors.append(f"{error.code}: {error.message}")
-        if sandbox_after is not None and strip_volatile(sandbox_before) != strip_volatile(sandbox_after):
+            continue
+        sandbox_after[key] = after
+        if strip_volatile(before) != strip_volatile(after):
+            sandbox_drift = True
             errors.append("sandbox_drift: the sandbox does not match its state before the run")
+
+    pairs: list[tuple[dict[str, Any], dict[str, Any]]] = [
+        (case, report) for _, case, report in runs
+    ]
+    reports: list[dict[str, Any]] = []
+    for actor, case, report in runs:
+        is_write = case.get("group") == WRITE_GROUP
+        if sandbox_drift and is_write and SANDBOX_DRIFT not in report.get("violations", []):
+            report.setdefault("violations", []).append(SANDBOX_DRIFT)
+        parity = None
+        if is_write:
+            before = sandbox_before.get(actor)
+            parity = before is not None and actor in sandbox_after and not sandbox_drift
+        finalize_report(report, case=case, sandbox_parity=parity)
+        reports.append(write_report(report_dir(actor) / str(report.get("case_id") or case["id"]), report))
 
     catalog_names = sorted(catalog)
     corpus_tools = {name for case in cases for name in case.get("tools", [])}
     selected_tools = {name for case in selected for name in case.get("tools", [])}
     observed_tools = {name for report in reports for name in (report.get("tools_used") or [])}
+    invoked_tools = {name for report in reports for name in (report.get("tool_calls") or [])}
+    signatures = {item for report in reports for item in (report.get("argument_signatures") or [])}
     totals = {
         "mcp_calls": sum(int(report.get("mcp_calls") or 0) for report in reports),
         "violations": sum(len(report.get("violations") or []) for report in reports),
@@ -1481,8 +2186,20 @@ def main(argv: list[str] | None = None) -> int:
                 "covered": [name for name in catalog_names if name in observed_tools],
                 "uncovered": [name for name in catalog_names if name not in observed_tools],
             },
+            "scenarios": scenario_coverage(corpus=cases, pairs=pairs),
+            "tool_calls": sorted(invoked_tools),
+            "argument_signatures": sorted(signatures),
+            "outcomes": outcome_totals(reports),
         },
-        "sandbox": {"before": sandbox_before, "after": sandbox_after, "binding_invalidated": binding_invalidated},
+        "actors": {
+            label: {"attestation": attestation} for label, attestation in sorted(attestations.items())
+        },
+        "sandbox": {
+            "before": sandbox_before.get(None) if None in sandbox_before else (sandbox_before or None),
+            "after": sandbox_after.get(None) if None in sandbox_after else (sandbox_after or None),
+            "binding_invalidated": binding_invalidated,
+            "drift": sandbox_drift,
+        },
         "totals": totals,
         "errors": errors,
     }

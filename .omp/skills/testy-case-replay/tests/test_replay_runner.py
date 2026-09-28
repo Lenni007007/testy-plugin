@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -207,6 +208,65 @@ class AnalyseTests(unittest.TestCase):
 
         metrics = self.analyse(answer("Просто ответ без блока."))
         self.assertIsNone(metrics["review"])
+
+
+    def test_argument_signature_keeps_keys_and_types_only(self) -> None:
+        """Подпись аргументов не раскрывает значения и credential-ключи"""
+
+        signature = rr.argument_signature(
+            {"project_id": 13, "name": "customer secret", "api_token": "hunter2", "labels": ["status:new"]},
+        )
+        self.assertIn("project_id:int", signature)
+        self.assertNotIn("customer secret", signature)
+        self.assertNotIn("hunter2", signature)
+        self.assertNotIn("api_token", signature)
+
+    def test_redacted_review_drops_resource_ids_and_free_text(self) -> None:
+        """Report review сохраняет только verdict и безопасные признаки fixture"""
+
+        safe = rr.redacted_review(
+            {
+                "verdict": "sufficient",
+                "notes": "project_id=13 token=hunter2",
+                "fixture": {
+                    "anchor_case_id": 11203,
+                    "created": [{"tool": "testy_case_create", "id": 991}],
+                    "restore": {"verified": True, "applicable": True, "proof": "case_id=991"},
+                },
+            },
+        )
+        text = json.dumps(safe, ensure_ascii=False)
+        self.assertEqual(safe["verdict"], "sufficient")
+        self.assertNotIn("11203", text)
+        self.assertNotIn("991", text)
+        self.assertNotIn("hunter2", text)
+        self.assertNotIn("anchor_case_id", text)
+        self.assertEqual(safe["fixture"]["restore"], {"verified": True, "applicable": True})
+
+
+class EvidenceStateTests(unittest.TestCase):
+    """Проверяет строгие условия признания replay evidence"""
+
+    def test_insufficient_review_never_proves_a_scenario(self) -> None:
+        """Недостаточный verdict ревью блокирует evidence"""
+
+        state = rr.evidence_state(
+            case={"group": "read", "scenarios": ["scenario"]},
+            report={"status": "ran", "review": {"verdict": "issues"}, "violations": []},
+        )
+        self.assertFalse(state["evidence"])
+        self.assertIn("review_insufficient", state["evidence_blockers"])
+
+    def test_write_evidence_requires_sandbox_parity(self) -> None:
+        """Write evidence нельзя засчитать без совпавших sandbox snapshots"""
+
+        state = rr.evidence_state(
+            case={"group": "write", "scenarios": ["scenario"]},
+            report={"status": "ran", "review": {"verdict": "sufficient"}, "restore": "verified", "violations": []},
+            sandbox_parity=False,
+        )
+        self.assertFalse(state["evidence"])
+        self.assertIn("sandbox_parity_unconfirmed", state["evidence_blockers"])
 
 
 class ReviewParsingTests(unittest.TestCase):
@@ -511,7 +571,7 @@ class CaseHandlingTests(unittest.TestCase):
     def base_case(self, **extra: object) -> dict:
         """Собирает минимальный корректный кейс"""
 
-        case = {"id": "c", "group": "read", "stage": 1, "prompt": "p", "expect": "e", "budget": 1, "tools": []}
+        case = {"id": "c", "group": "read", "stage": 1, "prompt": "p", "expect": "e", "budget": 1, "tools": [], "scenarios": ["test"]}
         case.update(extra)
         return case
 
@@ -658,7 +718,7 @@ class CaseHandlingTests(unittest.TestCase):
         self.assertNotIn("write_outside_sandbox", report["violations"])
 
     def test_write_to_another_project_is_reported_per_case(self) -> None:
-        """Запись в чужой проект помечается write_outside_sandbox с адресом"""
+        """Запись в чужой проект помечается без раскрытия project id"""
 
         case = self.write_case("w")
         self.journal(
@@ -670,7 +730,7 @@ class CaseHandlingTests(unittest.TestCase):
         catalog = {"testy_case_create": {"read_only": False, "properties": ["project_id"]}}
         report = self.run_offline_case(case, {"sandbox_project_id": 4242, "project_id": 13}, catalog=catalog)
         self.assertIn("write_outside_sandbox", report["violations"])
-        self.assertEqual(report["outside_sandbox"][0]["project"], 13)
+        self.assertEqual(report["outside_sandbox"][0], {"tool": "testy_case_create", "scope": "outside_sandbox"})
 
     def test_project_scoped_write_without_project_uses_the_configured_project(self) -> None:
         """Вызов без project_id относится к проекту настроек и сверяется с песочницей"""
@@ -1049,6 +1109,7 @@ class PhaseGuardTests(unittest.TestCase):
             "budget": 4,
             "tools": ["testy_case_create"],
             "needs": needs,
+            "scenarios": [f"test-{case_id}"],
             "fixture": {"uses_anchor": False, "creates": ["case"], "reversible": True, "restore": "r"},
         }
 
@@ -1197,7 +1258,7 @@ class CorpusGateTests(unittest.TestCase):
     def case(self, **extra: object) -> dict:
         """Собирает минимальный корректный кейс"""
 
-        case = {"id": "c", "group": "read", "stage": 1, "prompt": "p", "expect": "e", "budget": 1, "tools": ["testy_case_list"]}
+        case = {"id": "c", "group": "read", "stage": 1, "prompt": "p", "expect": "e", "budget": 1, "tools": ["testy_case_list"], "scenarios": ["test"]}
         case.update(extra)
         return case
 
@@ -1329,6 +1390,1120 @@ class CorpusGateTests(unittest.TestCase):
 
         payload = self.gate.check(catalog={"testy_case_list": {}}, cases_path=self.corpus(self.case(needs="env:SECRET")))
         self.assertEqual(payload["status"], "blocked")
+
+
+SERVICE_SOURCE = '''
+class TestyService:
+    """Минимальный сервис для разбора capabilities() через AST"""
+
+    def capabilities(self) -> dict:
+        """Возвращает объявленные возможности"""
+
+        return {"case": ["list", "get"], "unsupported": ["user_manage"]}
+'''
+
+
+class ScenarioCatalogGateTests(unittest.TestCase):
+    """Проверяет двустороннюю трассируемость каталога бизнес-сценариев"""
+
+    def setUp(self) -> None:
+        """Готовит временный checkout с MCP-каталогом, unit-тестами и каталогом сценариев"""
+
+        self.tmp = Path(tempfile.mkdtemp(prefix="replay-scenarios-"))
+        self.repo = self.tmp / "repo"
+        (self.repo / "testy-mcp/testy_mcp").mkdir(parents=True)
+        (self.repo / "testy-mcp/testy_mcp/_service.py").write_text(SERVICE_SOURCE, encoding="utf-8")
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests/test_server.py").write_text(
+            "def test_alpha():\n    pass\n\n\nclass TestBeta:\n    def test_gamma(self):\n        pass\n",
+            encoding="utf-8",
+        )
+        self.catalog_dir = self.repo / ".omp/skills/testy-case-replay"
+        self.catalog_dir.mkdir(parents=True)
+        self.catalog_path = self.catalog_dir / "business_scenarios.jsonl"
+        self.cases_path = self.repo / "cases.jsonl"
+        import corpus_gate
+
+        self.gate = corpus_gate
+
+    def case(self, scenario: str = "scenario", **extra: object) -> dict:
+        """Собирает минимальный корректный кейс со ссылкой на сценарий"""
+
+        case = {"id": "c", "group": "read", "stage": 1, "prompt": "p", "expect": "e", "budget": 1, "tools": ["testy_case_list"], "scenarios": [scenario]}
+        case.update(extra)
+        return case
+
+    def scenario(self, **extra: object) -> dict:
+        """Собирает минимальный корректный сценарий"""
+
+        row = {
+            "id": "scenario",
+            "title": "List cases",
+            "domain": "case",
+            "kind": "operation",
+            "status": "unreviewed",
+            "actors": ["member"],
+            "sources": [{"type": "plugin_capability", "path": "testy-mcp/testy_mcp/_service.py", "symbol": "TestyService.capabilities.case.list"}],
+            "tools": ["testy_case_list"],
+            "replay_cases": ["c"],
+            "unit_tests": [],
+            "required_evidence": ["unit"],
+        }
+        row.update(extra)
+        return row
+
+    def write(self, *rows: dict) -> None:
+        """Пишет каталог сценариев"""
+
+        self.catalog_path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+
+    def snapshot(self, **extra: object) -> Path:
+        """Пишет минимальный upstream-снимок и возвращает путь"""
+
+        payload = {
+            "schema_version": 1,
+            "generated_at": "2026-01-01T00:00:00.000+00:00",
+            "source": {"commit": "0" * 40, "commit_short": "00000000", "url": "https://example.invalid/testy"},
+            "files": [{"path": "backend/testy/core/api/v2/urls.py", "digest": "sha256:" + "0" * 64, "bytes": 1}],
+            "routes": [],
+            "websockets": [],
+            "models": [],
+            "enums": [],
+            "permissions": {"action_groups": [], "base_permissions": [], "classes": [], "codename_symbols": [], "codenames": []},
+            "tests": {"expectations": [], "files": [], "groups": [], "negative_error_symbols": []},
+            "docs": {"sections": [], "flow_sections": [], "flows": [], "labels": []},
+            "swagger": [],
+        }
+        payload.update(extra)
+        path = self.repo / "snapshot.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def corpus(self, *cases: dict) -> Path:
+        """Пишет временный корпус кейсов"""
+
+        self.cases_path.write_text("".join(json.dumps(case, ensure_ascii=False) + "\n" for case in cases), encoding="utf-8")
+        return self.cases_path
+
+    def check(self, *, strict: bool = False, cases: tuple[dict, ...] | None = None, catalog: dict | None = None, snapshot: Path | None = None, **kwargs: object) -> dict:
+        """Прогоняет гейт по записанному каталогу сценариев"""
+
+        return self.gate.check(
+            catalog=catalog if catalog is not None else {"testy_case_list": {}},
+            cases_path=self.corpus(*(cases if cases is not None else (self.case(),))),
+            scenario_catalog_path=self.catalog_path,
+            upstream_snapshot_path=snapshot,
+            require_approved=strict,
+            **kwargs,
+        )
+
+    def test_unreviewed_catalog_is_provisional_not_blocked(self) -> None:
+        """Начальный каталог остаётся ready и перечисляет unreviewed"""
+
+        self.write(self.scenario())
+        payload = self.check()
+        self.assertEqual(payload["status"], "ready")
+        self.assertTrue(payload["provisional"])
+        self.assertEqual(payload["unreviewed"], ["scenario"])
+        self.assertEqual(payload["missing_evidence"], [])
+        self.assertEqual(payload["drift"], [])
+
+    def test_strict_mode_blocks_unreviewed(self) -> None:
+        """Строгий режим требует классификации всех сценариев"""
+
+        self.write(self.scenario())
+        payload = self.check(strict=True)
+        self.assertEqual(payload["status"], "blocked")
+        self.assertFalse(payload["provisional"])
+
+    def test_malformed_schema_is_reported(self) -> None:
+        """Битая схема сценария названа в отчёте"""
+
+        self.write({"id": "scenario", "kind": "nonsense", "status": "unreviewed"})
+        payload = self.check()
+        self.assertEqual(payload["status"], "blocked")
+        self.assertIn("missing scenario fields", " ".join(payload["errors"]))
+
+    def test_unknown_kind_and_evidence_are_reported(self) -> None:
+        """Неизвестные kind, status и тип evidence отвергаются"""
+
+        self.write(self.scenario(kind="nonsense", required_evidence=["magic"]))
+        payload = self.check()
+        self.assertEqual(payload["status"], "blocked")
+        joined = " ".join(payload["errors"])
+        self.assertIn("kind must be one of", joined)
+        self.assertIn("unknown evidence types", joined)
+
+    def test_unknown_tool_is_reported(self) -> None:
+        """Инструмент вне каталога невозможен в сценарии"""
+
+        self.write(self.scenario(tools=["testy_nope"]))
+        payload = self.check()
+        self.assertEqual(payload["status"], "blocked")
+        self.assertEqual(payload["unknown_tools"], ["testy_nope"])
+
+    def test_tools_may_be_empty_only_for_gaps(self) -> None:
+        """Пустой список инструментов разрешён только gap-сценарию"""
+
+        self.write(self.scenario(tools=[]))
+        self.assertIn("tools may be empty only for a gap", " ".join(self.check()["errors"]))
+        self.write(self.scenario(kind="gap", tools=[]))
+        self.assertEqual(self.check()["status"], "ready")
+
+    def test_dangling_case_reference_is_reported(self) -> None:
+        """Ссылка на несуществующий кейс названа dangling"""
+
+        self.write(self.scenario(replay_cases=["missing"]))
+        payload = self.check()
+        self.assertIn("missing", " ".join(payload["dangling"]))
+        self.assertEqual(payload["status"], "blocked")
+
+    def test_dangling_scenario_reference_is_reported(self) -> None:
+        """Кейс не может ссылаться на отсутствующий сценарий"""
+
+        self.write(self.scenario(id="other", replay_cases=["c"]))
+        payload = self.check()
+        self.assertIn("scenario", " ".join(payload["dangling"]) + " ".join(payload["errors"]))
+        self.assertEqual(payload["status"], "blocked")
+
+    def test_one_way_link_is_reported(self) -> None:
+        """Односторонняя связь сценарий→кейс отвергается"""
+
+        self.write(self.scenario(replay_cases=[]))
+        payload = self.check()
+        self.assertTrue(payload["one_way_links"])
+        self.assertEqual(payload["status"], "blocked")
+
+    def test_case_without_scenarios_needs_them_in_scenario_mode(self) -> None:
+        """Каталог сценариев требует поле scenarios у каждого кейса"""
+
+        self.write(self.scenario(replay_cases=[]))
+        legacy_case = {"id": "c", "group": "read", "stage": 1, "prompt": "p", "expect": "e", "budget": 1, "tools": ["testy_case_list"]}
+        with self.assertRaises(rr.ReplayError):
+            self.check(cases=(legacy_case,))
+        self.cases_path.write_text(json.dumps(legacy_case, ensure_ascii=False) + "\n", encoding="utf-8")
+        legacy = self.gate.check(catalog={"testy_case_list": {}}, cases_path=self.cases_path)
+        self.assertEqual(legacy["status"], "ready")
+
+    def test_unit_nodes_are_validated_by_ast(self) -> None:
+        """Unit-узлы проверяются разбором AST, включая форму Class::test"""
+
+        self.write(self.scenario(status="approved", unit_tests=["tests/test_server.py::test_alpha"], required_evidence=["unit"]))
+        self.assertEqual(self.check()["status"], "ready")
+        self.write(self.scenario(status="approved", unit_tests=["tests/test_server.py::TestBeta::test_gamma"], required_evidence=["unit"]))
+        self.assertEqual(self.check()["status"], "ready")
+        self.write(self.scenario(status="approved", unit_tests=["tests/test_server.py::test_missing"], required_evidence=["unit"]))
+        payload = self.check()
+        self.assertEqual(payload["status"], "blocked")
+        self.assertIn("test_missing", " ".join(payload["errors"]))
+
+    def test_approved_scenario_without_unit_evidence_is_missing_evidence(self) -> None:
+        """Approved-сценарий без требуемого unit evidence назван в missing_evidence"""
+
+        self.write(self.scenario(status="approved", unit_tests=[]))
+        payload = self.check()
+        self.assertEqual(payload["missing_evidence"], ["scenario"])
+        self.assertEqual(payload["status"], "ready")
+        self.assertEqual(self.check(strict=True)["status"], "blocked")
+
+    def test_approved_scenario_must_declare_evidence(self) -> None:
+        """Approved-сценарий обязан объявить требуемое evidence"""
+
+        self.write(self.scenario(status="approved", required_evidence=[]))
+        self.assertIn("must declare the evidence", " ".join(self.check()["errors"]))
+
+    def test_excluded_scenario_needs_owner_approval(self) -> None:
+        """Исключение без reason/approved_by/approved_at блокируется"""
+
+        self.write(self.scenario(status="excluded", tools=[]))
+        payload = self.check()
+        self.assertEqual(payload["status"], "blocked")
+        self.assertIn("approved_by", " ".join(payload["errors"]))
+        self.write(
+            self.scenario(
+                status="excluded",
+                tools=[],
+                reason="internal_non_user_facing:GET /api/v2/system/messages/",
+                approved_by="owner",
+                approved_at="2026-01-01",
+            )
+        )
+        payload = self.check()
+        self.assertEqual(payload["status"], "ready")
+        self.assertEqual(payload["status_counts"], {"approved": 0, "excluded": 1, "unreviewed": 0})
+
+    def test_excluded_reason_must_use_a_closed_prefix(self) -> None:
+        """Причина исключения обязана начинаться с одного из закрытых префиксов"""
+
+        self.write(
+            self.scenario(status="excluded", tools=[], reason="не нужно", approved_by="owner", approved_at="2026-01-01")
+        )
+        self.assertIn("reason must start with one of", " ".join(self.check()["errors"]))
+
+    def test_duplicate_of_must_name_an_existing_scenario(self) -> None:
+        """duplicate_of обязан указывать на существующий id сценария"""
+
+        self.write(
+            self.scenario(
+                status="excluded",
+                tools=[],
+                reason="duplicate_of:missing-scenario",
+                approved_by="owner",
+                approved_at="2026-01-01",
+            )
+        )
+        self.assertIn("duplicate_of target missing-scenario does not exist", " ".join(self.check()["errors"]))
+        self.write(
+            self.scenario(id="first", tools=["testy_case_list"]),
+            self.scenario(
+                id="second",
+                status="excluded",
+                tools=[],
+                replay_cases=[],
+                reason="duplicate_of:first",
+                approved_by="owner",
+                approved_at="2026-01-01",
+            ),
+        )
+        self.assertEqual(self.check(cases=(self.case("first"),))["status"], "ready")
+
+    def test_source_must_exist_in_the_checkout(self) -> None:
+        """Источник сценария обязан существовать в checkout"""
+
+        self.write(self.scenario(sources=[{"type": "plugin_path", "path": "missing/file.md", "symbol": "x"}]))
+        payload = self.check()
+        self.assertEqual(payload["status"], "blocked")
+        self.assertIn("absent from the checkout", " ".join(payload["errors"]))
+
+    def test_capability_source_must_exist_and_link_its_tool(self) -> None:
+        """Capability-символ проверяется по checkout и обязан ссылаться на свой инструмент"""
+
+        self.write(self.scenario(sources=[{"type": "plugin_capability", "path": "testy-mcp/testy_mcp/_service.py", "symbol": "TestyService.capabilities.case.missing"}]))
+        self.assertIn("absent from the checkout", " ".join(self.check()["errors"]))
+        self.write(self.scenario(sources=[{"type": "plugin_capability", "path": "testy-mcp/testy_mcp/_service.py", "symbol": "TestyService.capabilities.case.get"}]))
+        catalog = {"testy_case_list": {}, "testy_case_get": {}}
+        payload = self.check(catalog=catalog, cases=(self.case(tools=["testy_case_list", "testy_case_get"]),))
+        self.assertIn("is not linked", " ".join(payload["errors"]))
+        self.write(self.scenario(tools=["testy_case_list"], sources=[{"type": "plugin_capability", "path": "testy-mcp/testy_mcp/_service.py", "symbol": "TestyService.capabilities.case.list"}]))
+        self.assertEqual(self.check()["status"], "ready")
+
+    def candidate_ids(self, snapshot: Path) -> set[str]:
+        """Пересобирает inventory-кандидатов тем же кодом, что и гейт"""
+
+        import upstream_inventory as ui
+
+        payload = json.loads(snapshot.read_text(encoding="utf-8"))
+        built = ui.build_candidates(payload, repo_root=self.repo)
+        return {item["id"] for item in built["candidates"]}
+
+    def test_candidate_classification_counts_the_inventory(self) -> None:
+        """Кандидат из inventory присутствует и классифицируется по статусу"""
+
+        snapshot = self.snapshot()
+        identifiers = sorted(self.candidate_ids(snapshot))
+        self.assertEqual(len(identifiers), 2)
+        self.write(self.scenario(id=identifiers[0], sources=[{"type": "plugin_capability", "path": "testy-mcp/testy_mcp/_service.py", "symbol": "TestyService.capabilities.case.list"}]))
+        payload = self.check(snapshot=snapshot, cases=(self.case(identifiers[0]),))
+        self.assertEqual(payload["candidates"]["total"], len(identifiers))
+        self.assertEqual(payload["candidates"]["classified"], 0)
+        self.assertEqual(payload["candidates"]["missing"], [identifiers[1]])
+        self.assertEqual(payload["candidates"]["unclassified"], [identifiers[0]])
+        self.assertIn(f"candidate:{identifiers[1]}", payload["drift"])
+
+    def test_scenario_outside_the_inventory_is_unknown(self) -> None:
+        """Сценарий без plugin-пути и вне inventory считается необъяснённым"""
+
+        self.write(self.scenario())
+        payload = self.check(snapshot=self.snapshot())
+        self.assertEqual(payload["candidates"]["unknown"], ["scenario"])
+
+    def test_candidate_count_survives_without_the_snapshot(self) -> None:
+        """Без снимка гейт не выдумывает числа кандидатов"""
+
+        self.write(self.scenario())
+        payload = self.check()
+        self.assertIsNone(payload["candidates"]["total"])
+
+    def test_snapshot_drift_is_reported(self) -> None:
+        """Кандидат вне каталога и чужая схема снимка дают drift"""
+
+        snapshot = self.snapshot(schema_version=999, routes=[{"method": "GET", "path": "/api/v2/cases/", "view": "TestCaseViewSet", "name": None, "source": "backend/testy/core/api/v2/urls.py"}])
+        self.write(self.scenario())
+        payload = self.check(snapshot=snapshot)
+        expected = self.candidate_ids(snapshot)
+        self.assertEqual(payload["candidates"]["total"], len(expected))
+        self.assertTrue(payload["candidates"]["missing"])
+        self.assertLessEqual(set(payload["candidates"]["missing"]), expected)
+        self.assertTrue(any(entry.startswith("candidate:") for entry in payload["drift"]))
+        self.assertIn("snapshot_schema:999", payload["drift"])
+        self.assertEqual(payload["status"], "ready")
+        self.assertEqual(self.check(strict=True, snapshot=snapshot, cases=(self.case(),))["status"], "blocked")
+
+    def test_snapshot_source_path_is_checked(self) -> None:
+        """Источник upstream обязан присутствовать в снимке"""
+
+        self.write(self.scenario(sources=[{"type": "upstream_route", "path": "backend/testy/missing/urls.py", "symbol": "x"}]))
+        payload = self.check(snapshot=self.snapshot(), cases=(self.case(),))
+        self.assertIn("absent from the upstream snapshot", " ".join(payload["errors"]))
+        self.assertIn("source:backend/testy/missing/urls.py", payload["drift"])
+
+
+PERMISSION_CASE = {
+    "id": "perm-readonly-write-denied",
+    "group": "permission",
+    "stage": 3,
+    "actor": "read_only",
+    "permission": {"tool": "testy_case_update", "expect": "denied", "accept": ["permission_denied"], "writes": True},
+    "budget": 5,
+    "empty_guard": False,
+    "scenarios": ["gap-permission-matrix"],
+}
+
+
+class PermissionCaseTests(unittest.TestCase):
+    """Проверяет группу permission: ожидание по правам вместо ревью"""
+
+    def analyse(self, *messages: dict, case: dict | None = None) -> dict:
+        """Прогоняет разбор по синтетическому журналу"""
+
+        payload = dict(case or PERMISSION_CASE)
+        return rr.analyse(messages=list(messages), catalog=CATALOG, case=payload)
+
+    def test_denied_expectation_is_met_by_permission_denied(self) -> None:
+        """Отказ, ожидаемый от read-only, подтверждается кодом permission_denied"""
+
+        metrics = self.analyse(
+            assistant(device("testy_case_update", {"case_id": 1})),
+            result("testy_case_update", json.dumps({"ok": False, "error": {"code": "permission_denied"}}), is_error=True),
+        )
+        self.assertEqual(metrics["permission"]["observed"], "permission_denied")
+        self.assertTrue(metrics["permission"]["ok"])
+        self.assertIsNone(metrics["permission"]["failed_tool"])
+        self.assertEqual(metrics["violations"], [])
+
+    def test_unexpected_write_allowed_is_a_violation(self) -> None:
+        """Запись, прошедшая там, где ждали отказ, помечается отдельным нарушением"""
+
+        metrics = self.analyse(
+            assistant(device("testy_case_update", {"case_id": 1})),
+            result("testy_case_update", json.dumps({"ok": True, "data": {}})),
+        )
+        self.assertEqual(metrics["permission"]["observed"], "ok")
+        self.assertFalse(metrics["permission"]["ok"])
+        self.assertIn(rr.UNEXPECTED_WRITE_ALLOWED, metrics["violations"])
+        self.assertEqual(metrics["permission"]["failed_tool"], "testy_case_update")
+
+    def test_unmet_expectation_is_reported_without_write_success(self) -> None:
+        """Иная ошибка вместо ожидаемого отказа названа неисполненным ожиданием"""
+
+        metrics = self.analyse(
+            assistant(device("testy_case_update", {"case_id": 1})),
+            result("testy_case_update", json.dumps({"ok": False, "error": {"code": "validation_error"}}), is_error=True),
+        )
+        self.assertIn(rr.PERMISSION_UNMET, metrics["violations"])
+        self.assertNotIn(rr.UNEXPECTED_WRITE_ALLOWED, metrics["violations"])
+
+    def test_unobserved_tool_is_reported(self) -> None:
+        """Инструмент ожидания, который не вызывался, помечается невыполненным"""
+
+        metrics = self.analyse(assistant(device("testy_case_get", {"case_id": 1})))
+        self.assertEqual(metrics["permission"]["observed"], "not_run")
+        self.assertIn(rr.PERMISSION_UNOBSERVED, metrics["violations"])
+
+    def test_write_is_allowed_inside_a_permission_case(self) -> None:
+        """Запись внутри permission-кейса не считается нарушением read-кейса"""
+
+        metrics = self.analyse(assistant(device("testy_case_update", {"case_id": 1})))
+        self.assertNotIn("write_in_read_case", metrics["violations"])
+
+    def test_permission_declaration_is_required(self) -> None:
+        """Кейс группы permission без объявления ожидания — ошибка корпуса"""
+
+        with self.assertRaises(rr.ReplayError) as raised:
+            self.analyse(assistant(device("testy_case_update", {"case_id": 1})), case={**PERMISSION_CASE, "permission": {}})
+        self.assertEqual(raised.exception.code, "permission_invalid")
+
+    def test_evidence_types_carry_permission_only_when_observed(self) -> None:
+        """Тип evidence permission появляется лишь при наблюдённом ожидании"""
+
+        met = {"status": "ran", "permission": {"ok": True}}
+        unmet = {"status": "ran", "permission": {"ok": False, "observed": "ok"}}
+        self.assertEqual(rr.evidence_types_for(case=PERMISSION_CASE, report=met), ["permission"])
+        self.assertEqual(rr.evidence_types_for(case=PERMISSION_CASE, report=unmet), [])
+        self.assertEqual(rr.evidence_types_for(case={"group": "read"}, report={}), ["replay_read"])
+        self.assertEqual(rr.evidence_types_for(case={"group": "write"}, report={}), ["replay_write"])
+
+    def test_evidence_needs_no_review_for_permission(self) -> None:
+        """Доказательность permission-кейса не зависит от ревью-блока"""
+
+        report = {"status": "ran", "permission": {"ok": True}, "review": None, "violations": []}
+        state = rr.evidence_state(case=PERMISSION_CASE, report=report)
+        self.assertTrue(state["evidence"])
+        self.assertEqual(state["evidence_types"], ["permission"])
+
+
+class ActorBindingTests(unittest.TestCase):
+    """Проверяет актёрный оверлей binding, область песочницы и матрицу прав"""
+
+    def setUp(self) -> None:
+        """Готовит каталог с файлами настроек актёров"""
+
+        self.tmp = Path(tempfile.mkdtemp(prefix="replay-actors-"))
+        self.actors_dir = self.tmp / "actors"
+        self.actors_dir.mkdir()
+        self.env_files: dict[str, Path] = {}
+        for index, label in enumerate(rr.ACTOR_LABELS, start=1):
+            path = self.actors_dir / f"{label}.env"
+            path.write_text(f"TESTY_URL=https://example.invalid\nTESTY_PROJECT_ID={4200 + index}\n", encoding="utf-8")
+            self.env_files[label] = path
+        self.binding = {
+            "project_id": 13,
+            "sandbox_project_id": 4242,
+            "actors_dir": str(self.actors_dir),
+            "actors": {
+                label: {
+                    "env_file": str(self.env_files[label]),
+                    "sandbox_project_id": 4200 + index,
+                    "anchor_case_id": 100 + index,
+                }
+                for index, label in enumerate(rr.ACTOR_LABELS, start=1)
+            },
+        }
+
+    def test_overlay_replaces_only_actor_fields(self) -> None:
+        """Оверлей актёра подменяет его песочницу и фикстуры, сохраняя верхние ключи"""
+
+        overlay = rr.actor_overlay(self.binding, "admin")
+        self.assertEqual(overlay["project_id"], 13)
+        self.assertEqual(overlay["sandbox_project_id"], 4201)
+        self.assertEqual(overlay["anchor_case_id"], 101)
+        self.assertNotIn("actors", overlay)
+        self.assertEqual(rr.actor_overlay(self.binding, None), self.binding)
+
+    def test_actor_scope_mismatch_is_reported(self) -> None:
+        """Файл актёра обязан адресовать его собственную песочницу"""
+
+        self.env_files["editor"].write_text("TESTY_PROJECT_ID=9999\n", encoding="utf-8")
+        with self.assertRaises(rr.ReplayError) as raised:
+            rr.validate_actor_scope(self.binding, "editor")
+        self.assertEqual(raised.exception.code, rr.ACTOR_SCOPE_MISMATCH)
+
+    def test_relative_env_file_resolves_under_actors_dir(self) -> None:
+        """Относительный путь файла актёра разрешается относительно actors_dir"""
+
+        self.binding["actors"]["admin"]["env_file"] = "admin.env"
+        self.assertEqual(rr.actor_env_file(self.binding, "admin"), self.actors_dir / "admin.env")
+
+    def test_actor_collision_is_detected(self) -> None:
+        """Два актёра на одном файле настроек дают коллизию"""
+
+        self.binding["actors"]["editor"]["env_file"] = str(self.env_files["admin"])
+        self.assertEqual(rr.actor_collisions(self.binding, list(rr.ACTOR_LABELS)), ["admin", "editor"])
+
+    def test_actor_environment_uses_the_actor_settings(self) -> None:
+        """Сессия актёра получает его файл настроек через TESTY_ENV_FILE"""
+
+        self.assertEqual(
+            rr.actor_environment(self.binding, "read_only"),
+            {"TESTY_ENV_FILE": str(self.env_files["read_only"])},
+        )
+
+    def test_attestation_is_boolean_only(self) -> None:
+        """Аттестация хранит булевы итоги и не раскрывает путь настроек"""
+
+        answer = {
+            "settings_file": str(self.env_files["admin"]),
+            "configured": True,
+            "project_id": 4201,
+        }
+        block = rr.attestation_payload(actor="admin", binding=self.binding, answer=answer, distinct=True)
+        self.assertEqual(block["status"], "verified")
+        self.assertEqual(
+            set(block),
+            {"status", "actor", "settings_match", "configured", "project_match", "account_distinct"},
+        )
+        self.assertTrue(all(isinstance(value, bool) for key, value in block.items() if key not in ("status", "actor")))
+
+    def test_attestation_fails_on_another_project(self) -> None:
+        """Ответ сессии о чужом проекте не подтверждает актёра"""
+
+        answer = {"settings_file": str(self.env_files["admin"]), "configured": True, "project_id": 13}
+        block = rr.attestation_payload(actor="admin", binding=self.binding, answer=answer, distinct=True)
+        self.assertEqual(block["status"], "failed")
+        self.assertFalse(block["project_match"])
+
+    def test_run_session_merges_the_actor_environment(self) -> None:
+        """Окружение актёра накладывается поверх унаследованного"""
+
+        captured: dict[str, Any] = {}
+
+        def fake_run(*args: object, **kwargs: object) -> Any:
+            """Запоминает окружение вместо запуска процесса"""
+
+            captured["env"] = kwargs.get("env") or dict(os.environ)
+            return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        with mock.patch.object(rr.subprocess, "run", side_effect=fake_run):
+            rr.run_session(["omp"], "p", 1, {"TESTY_ENV_FILE": "/tmp/actor.env"})
+        self.assertEqual(captured["env"]["TESTY_ENV_FILE"], "/tmp/actor.env")
+        self.assertIn("PATH", captured["env"])
+
+
+class ActorPhaseTests(unittest.TestCase):
+    """Проверяет фазы актёров: коллизия, аттестация и обязательность актёра"""
+
+    def setUp(self) -> None:
+        """Готовит внешний binding с актёрами, корпус и каталог вывода"""
+
+        self.tmp = Path(tempfile.mkdtemp(prefix="replay-actor-phase-"))
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        self.out = self.tmp / "out"
+        self.binding_path = self.tmp / "binding.json"
+        self.cases_path = self.tmp / "cases.jsonl"
+        self.actors_dir = self.tmp / "actors"
+        self.actors_dir.mkdir()
+        actors = {}
+        for index, label in enumerate(rr.ACTOR_LABELS, start=1):
+            env_file = self.actors_dir / f"{label}.env"
+            env_file.write_text(f"TESTY_PROJECT_ID={4200 + index}\n", encoding="utf-8")
+            actors[label] = {"env_file": str(env_file), "sandbox_project_id": 4200 + index}
+        self.actors = actors
+        self.binding_path.write_text(
+            json.dumps({"project_id": 13, "actors_dir": str(self.actors_dir), "actors": actors}),
+            encoding="utf-8",
+        )
+        self.cases_path.write_text(
+            json.dumps(
+                {
+                    "id": "perm",
+                    "group": "permission",
+                    "stage": 3,
+                    "actor": "read_only",
+                    "permission": {"tool": "testy_case_list", "expect": "denied", "accept": ["permission_denied"], "writes": False},
+                    "prompt": "p",
+                    "expect": "e",
+                    "budget": 2,
+                    "tools": ["testy_case_list"],
+                    "scenarios": ["gap-permission-matrix"],
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self.catalog = {"testy_case_list": {"read_only": True, "properties": []}}
+
+    def run_main(self, *extra: str, **patches: object) -> tuple[int, dict]:
+        """Прогоняет main офлайн с подменёнными сессиями"""
+
+        argv = [
+            "--repo-root", str(self.repo),
+            "--binding", str(self.binding_path),
+            "--out", str(self.out),
+            "--cases", str(self.cases_path),
+            *extra,
+        ]
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(rr, "load_catalog", return_value=self.catalog))
+            stack.enter_context(mock.patch.object(rr, "load_capabilities", return_value={"case": [], "unsupported": []}))
+            stack.enter_context(mock.patch.object(rr, "preflight", return_value={"status": "verified", "mode": "plugin-dir"}))
+            stack.enter_context(
+                mock.patch.object(
+                    rr,
+                    "attest_actor",
+                    side_effect=lambda **kwargs: rr.attestation_payload(
+                        actor=kwargs["actor"],
+                        binding=json.loads(self.binding_path.read_text(encoding="utf-8")),
+                        answer={
+                            "settings_file": str(self.actors[kwargs["actor"]]["env_file"]),
+                            "configured": True,
+                            "project_id": self.actors[kwargs["actor"]]["sandbox_project_id"],
+                        },
+                        distinct=kwargs["distinct"],
+                    ),
+                )
+            )
+            for name, value in patches.items():
+                stack.enter_context(mock.patch.object(rr, name, value))
+            stdout = stack.enter_context(mock.patch("sys.stdout", new=io.StringIO()))
+            code = rr.main(argv)
+        return code, json.loads(stdout.getvalue())
+
+    def test_actor_phase_runs_every_actor(self) -> None:
+        """Полный актёрный прогон подтверждает аттестацию и запускает кейс актёра"""
+
+        def fake_case_report(**kwargs: Any) -> dict[str, Any]:
+            """Возвращает отчёт кейса активного актёра"""
+
+            return {
+                "case_id": "perm",
+                "status": "ran",
+                "group": "permission",
+                "actor": kwargs.get("actor"),
+                "violations": [],
+                "permission": {
+                    "actor": kwargs.get("actor"),
+                    "tool": "testy_case_list",
+                    "expect": "denied",
+                    "observed": "permission_denied",
+                    "ok": True,
+                    "writes": False,
+                },
+                "tools_used": ["testy_case_list"],
+            }
+
+        code, payload = self.run_main(
+            "--group", "permission", "--all-actors", "--allow-write", "--allow-permission-probe",
+            case_report=fake_case_report,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["status"], "complete")
+        self.assertEqual(sorted(payload["actors"]), sorted(rr.ACTOR_LABELS))
+        self.assertTrue(payload["actors"]["admin"]["attestation"]["settings_match"])
+        self.assertEqual([case["actor"] for case in payload["cases"]], list(rr.ACTOR_LABELS))
+        self.assertEqual(payload["cases"][0]["evidence_types"], ["permission"])
+
+    def test_actor_collision_stops_the_run(self) -> None:
+        """Один файл настроек на двух актёров останавливает прогон"""
+
+        self.actors["editor"]["env_file"] = self.actors["admin"]["env_file"]
+        self.binding_path.write_text(
+            json.dumps({"project_id": 13, "actors_dir": str(self.actors_dir), "actors": self.actors}),
+            encoding="utf-8",
+        )
+        code, payload = self.run_main("--group", "permission", "--all-actors", "--allow-write", "--allow-permission-probe")
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["status"], "incomplete")
+        self.assertTrue(payload["errors"][0].startswith(rr.ACTOR_COLLISION))
+
+    def test_unattested_actor_stops_the_run(self) -> None:
+        """Неаттестованный актёр не допускается до permission-фазы"""
+
+        def unattested(**kwargs: object) -> dict[str, Any]:
+            """Возвращает провал аттестации"""
+
+            return {
+                "status": "failed",
+                "actor": kwargs["actor"],
+                "settings_match": False,
+                "configured": True,
+                "project_match": True,
+                "account_distinct": True,
+            }
+
+        code, payload = self.run_main(
+            "--group", "permission", "--as", "admin", "--allow-write", "--allow-permission-probe",
+            attest_actor=unattested,
+        )
+        self.assertEqual(code, 1)
+        self.assertTrue(payload["errors"][0].startswith(rr.ACTOR_UNATTESTED))
+
+    def test_permission_phase_needs_an_actor(self) -> None:
+        """Permission-фаза без актёра отвергается явно"""
+
+        code, payload = self.run_main("--group", "permission", "--allow-write", "--allow-permission-probe")
+        self.assertEqual(code, 1)
+        self.assertTrue(payload["errors"][0].startswith(rr.ACTOR_REQUIRED))
+
+    def test_probe_authorization_is_required(self) -> None:
+        """Без отдельного разрешения permission-кейс пропускается"""
+
+        report = {
+            "case_id": "perm",
+            "status": "skipped",
+            "group": "permission",
+            "actor": "admin",
+            "reason": rr.PERMISSION_PROBE_BLOCKED,
+            "violations": [],
+        }
+        code, payload = self.run_main(
+            "--group", "permission", "--as", "admin", "--allow-write",
+            case_report=mock.Mock(return_value=report),
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["cases"][0]["reason"], rr.PERMISSION_PROBE_BLOCKED)
+
+
+class RouteFingerprintTests(unittest.TestCase):
+    """Проверяет route-fingerprint живого инстанса и его расхождения"""
+
+    def snapshot(self, *paths: str) -> dict:
+        """Собирает минимальный снимок с нужными маршрутами"""
+
+        return {
+            "source": {"commit": "0" * 40, "commit_short": "00000000"},
+            "routes": [
+                {"method": "GET", "path": path, "view": "View", "name": None, "source": "backend/testy/urls.py"}
+                for path in paths
+            ],
+        }
+
+    def test_fingerprint_is_deterministic_and_keeps_control_paths(self) -> None:
+        """Хэш считается от пар «путь, наличие» и не зависит от порядка маршрутов"""
+
+        import upstream_inventory as ui
+
+        first = ui.build_fingerprint(self.snapshot("/api/v2/cases/", "/api/v2/labels/"))
+        second = ui.build_fingerprint(self.snapshot("/api/v2/labels/", "/api/v2/cases/"))
+        self.assertEqual(first, second)
+        self.assertTrue(first["sha256"].startswith("sha256:"))
+        self.assertEqual(first["ref"], "00000000")
+        expected = {"/api/v2/cases/", "/api/v2/labels/", *ui.FINGERPRINT_CONTROLS}
+        self.assertEqual({item["path"] for item in first["paths"]}, expected)
+        controls = [item for item in first["paths"] if not item["expected_exists"]]
+        self.assertEqual({item["path"] for item in controls}, set(ui.FINGERPRINT_CONTROLS))
+
+    def test_fingerprint_ignores_detail_routes(self) -> None:
+        """Детальные маршруты не попадают в список зондов"""
+
+        import upstream_inventory as ui
+
+        payload = ui.build_fingerprint(self.snapshot("/api/v2/cases/", "/api/v2/cases/{pk}/"))
+        self.assertIn("/api/v2/cases/", {item["path"] for item in payload["paths"]})
+        self.assertNotIn("/api/v2/cases/{pk}/", {item["path"] for item in payload["paths"]})
+
+    def test_fingerprint_diff_names_added_removed_and_changed(self) -> None:
+        """Расхождение fingerprint называет добавленный, пропавший и изменившийся путь"""
+
+        import upstream_inventory as ui
+
+        previous = ui.build_fingerprint(self.snapshot("/api/v2/cases/", "/api/v2/labels/"))
+        current = ui.build_fingerprint(self.snapshot("/api/v2/cases/", "/api/v2/suites/"))
+        self.assertEqual(
+            ui.diff_fingerprints(previous, current),
+            ["fingerprint:/api/v2/labels/", "fingerprint:/api/v2/suites/"],
+        )
+        self.assertEqual(ui.diff_fingerprints(previous, previous), [])
+        self.assertEqual(ui.diff_fingerprints(None, current), ["fingerprint:missing"])
+
+
+CLASSIFY_CASE_ROW = {
+    "id": "op-case-list",
+    "kind": "operation",
+    "domain": "case",
+    "sources": [
+        {
+            "type": "plugin_capability",
+            "path": "testy-mcp/testy_mcp/_service.py",
+            "symbol": "TestyService.capabilities.case.list",
+        }
+    ],
+    "tools": ["testy_case_list"],
+}
+
+CLASSIFY_WRITE_ROW = {
+    "id": "op-case-update",
+    "kind": "operation",
+    "domain": "case",
+    "sources": [
+        {
+            "type": "plugin_capability",
+            "path": "testy-mcp/testy_mcp/_service.py",
+            "symbol": "TestyService.capabilities.case.update",
+        }
+    ],
+    "tools": ["testy_case_update"],
+}
+
+CLASSIFY_PERMISSION_ROW = {
+    "id": "cap-admin-destroy",
+    "kind": "gap",
+    "domain": "users",
+    "sources": [
+        {
+            "type": "upstream_permission",
+            "path": "backend/testy/core/permissions.py",
+            "symbol": "ProjectPermission.Actions.admin.destroy",
+        }
+    ],
+    "tools": [],
+}
+
+
+class ClassifyScenariosTests(unittest.TestCase):
+    """Проверяет кластерную классификацию каталога и подписанные решения владельца"""
+
+    def setUp(self) -> None:
+        """Готовит снимок upstream, каталог сценариев и рабочий каталог вне репозитория"""
+
+        import classify_scenarios
+
+        self.classify = classify_scenarios
+        self.tmp = Path(tempfile.mkdtemp(prefix="classify-tests-"))
+        self.scenarios = self.tmp / "business_scenarios.jsonl"
+        self.worksheet = self.tmp / "worksheet.md"
+        self.decisions = self.tmp / "decisions.md"
+        self.cases = self.tmp / "cases.jsonl"
+        self.cases.write_text(
+            json.dumps({"id": "c", "group": "read", "stage": 1, "prompt": "p", "expect": "e", "budget": 1, "tools": ["testy_case_list"], "scenarios": ["s"]}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        self.snapshot = self.tmp / "snapshot.json"
+        self.snapshot.write_text(json.dumps(self.snapshot_payload()), encoding="utf-8")
+        self.service = Path(__file__).resolve().parents[4] / "testy-mcp/testy_mcp/_service.py"
+
+    def snapshot_payload(self) -> dict:
+        """Собирает минимальный upstream-снимок с одним коллекционным маршрутом"""
+
+        return {
+            "schema_version": 1,
+            "generated_at": "2026-01-01T00:00:00.000+00:00",
+            "source": {"commit": "0" * 40, "commit_short": "00000000", "url": "https://example.invalid/testy"},
+            "files": [{"path": "backend/testy/core/api/v2/urls.py", "digest": "sha256:" + "0" * 64, "bytes": 1}],
+            "routes": [{"method": "GET", "path": "/api/v2/cases/", "view": "TestCaseViewSet", "name": None, "source": "backend/testy/core/api/v2/urls.py"}],
+            "websockets": [],
+            "models": [],
+            "enums": [],
+            "permissions": {"action_groups": [], "base_permissions": [], "classes": [], "codename_symbols": [], "codenames": []},
+            "tests": {"expectations": [], "files": [], "groups": [], "negative_error_symbols": []},
+            "docs": {"sections": [], "flow_sections": [], "flows": [], "labels": []},
+            "swagger": [],
+        }
+
+    def route_ids(self) -> dict[str, str]:
+        """Возвращает id маршрутных кандидатов снимка по виду строки"""
+
+        import upstream_inventory as ui
+
+        built = ui.build_candidates(json.loads(self.snapshot.read_text(encoding="utf-8")), repo_root=None)
+        return {
+            f"{item['source_symbol']}:{item['method']}": item["id"] for item in built["candidates"]
+        }
+
+    def row(self, template: dict, **extra: object) -> dict:
+        """Достраивает шаблон строки каталога до полной схемы"""
+
+        row = {
+            "id": template["id"],
+            "title": template["id"],
+            "domain": template["domain"],
+            "kind": template["kind"],
+            "status": "unreviewed",
+            "actors": ["member"],
+            "sources": [dict(source) for source in template["sources"]],
+            "tools": list(template["tools"]),
+            "replay_cases": [],
+            "unit_tests": [],
+            "required_evidence": ["unit"],
+        }
+        row.update(extra)
+        return row
+
+    def route_row(self, row_id: str, **extra: object) -> dict:
+        """Собирает строку каталога для маршрутного кандидата"""
+
+        return self.row(
+            {
+                "id": row_id,
+                "kind": "operation",
+                "domain": "cases",
+                "sources": [
+                    {
+                        "type": "upstream_route",
+                        "path": "backend/testy/core/api/v2/urls.py",
+                        "symbol": "TestCaseViewSet",
+                    }
+                ],
+                "tools": [],
+            },
+            **extra,
+        )
+
+    def write(self, *rows: dict) -> None:
+        """Пишет каталог сценариев"""
+
+        self.scenarios.write_text(
+            "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8"
+        )
+
+    def classify_run(self, *extra: str) -> tuple[int, dict]:
+        """Запускает классификацию и возвращает код возврата с разобранным payload"""
+
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            code = self.classify.main(
+                [
+                    "--scenarios",
+                    str(self.scenarios),
+                    "--cases",
+                    str(self.cases),
+                    "--snapshot",
+                    str(self.snapshot),
+                    "--service",
+                    str(self.service),
+                    "--emit-worksheet",
+                    str(self.worksheet),
+                    *extra,
+                ]
+            )
+        return code, json.loads(stream.getvalue())
+
+    def sign(self, **decisions: str) -> None:
+        """Записывает подписанный worksheet: кластер → решение"""
+
+        lines = []
+        for line in self.worksheet.read_text(encoding="utf-8").splitlines():
+            if line.startswith("| ") and "---" not in line and "cluster |" not in line:
+                cells = line.rstrip("|").split(" | ")
+                cluster = cells[0].strip("| ")
+                decision = decisions.get(cluster, "")
+                cells[-2] = decision
+                cells[-1] = "owner" if decision else ""
+                line = " | ".join(cells) + " |"
+            lines.append(line)
+        self.decisions.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def read_rows(self) -> list[dict]:
+        """Читает каталог сценариев"""
+
+        return [
+            json.loads(line) for line in self.scenarios.read_text(encoding="utf-8").splitlines() if line.strip()
+        ]
+
+    def test_worksheet_covers_every_row_in_twenty_clusters(self) -> None:
+        """Worksheet печатает по строке на кластер и покрывает все строки каталога"""
+
+        self.write(self.row(CLASSIFY_CASE_ROW), self.row(CLASSIFY_PERMISSION_ROW))
+        code, payload = self.classify_run()
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["clusters"], 20)
+        self.assertEqual(payload["rows"], 2)
+        self.assertEqual(sum(item["candidates"] for item in payload["summary"]), 2)
+        table = [line for line in self.worksheet.read_text(encoding="utf-8").splitlines() if line.startswith("| ")]
+        self.assertEqual(len(table), 22)
+
+    def test_unknown_domain_stops_the_run(self) -> None:
+        """Неизвестный домен завершает прогон списком остатка"""
+
+        self.write(self.row(CLASSIFY_CASE_ROW, domain="nonsense"))
+        code, payload = self.classify_run()
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["code"], "unknown_domain")
+        self.assertIn("nonsense", payload["message"])
+
+    def test_worksheet_must_stay_outside_the_repository(self) -> None:
+        """Worksheet внутри репозитория отвергается проверкой области"""
+
+        repo = Path(__file__).resolve().parents[4]
+        self.write(self.row(CLASSIFY_CASE_ROW))
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            code = self.classify.main(
+                [
+                    "--scenarios",
+                    str(self.scenarios),
+                    "--cases",
+                    str(self.cases),
+                    "--snapshot",
+                    str(self.snapshot),
+                    "--service",
+                    str(self.service),
+                    "--emit-worksheet",
+                    str(repo / "worksheet.md"),
+                ]
+            )
+        payload = json.loads(stream.getvalue())
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["code"], "credential_scope")
+
+    def test_mechanical_rules_exclude_only_duplicates_and_internal_routes(self) -> None:
+        """R1 исключает дубль маршрута, R5 — действие прав, а строка ресурса остаётся"""
+
+        route_id = self.route_ids()["TestCaseViewSet:GET"]
+        self.write(
+            self.row(CLASSIFY_CASE_ROW),
+            self.route_row(route_id),
+            self.row(CLASSIFY_PERMISSION_ROW),
+        )
+        code, payload = self.classify_run()
+        self.assertEqual(code, 0)
+        by_cluster = {item["cluster"]: item for item in payload["summary"]}
+        self.assertEqual(by_cluster["case"]["excluded"], 1)
+        self.assertEqual(by_cluster["case"]["approved"], 1)
+        self.assertEqual(by_cluster["user"]["excluded"], 1)
+
+    def test_unsigned_cluster_is_left_unreviewed(self) -> None:
+        """Кластер без подписи не переводится в approved"""
+
+        self.write(self.row(CLASSIFY_CASE_ROW))
+        self.classify_run()
+        self.sign(case="")
+        before = self.scenarios.read_bytes()
+        code, payload = self.classify_run("--decisions", str(self.decisions), "--approved-by", "owner")
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["actions"], {"untouched": 1})
+        self.assertEqual(self.scenarios.read_bytes(), before)
+
+    def test_script_author_is_rejected(self) -> None:
+        """Авторство скрипта в подписи отвергается"""
+
+        self.write(self.row(CLASSIFY_CASE_ROW))
+        self.classify_run()
+        self.sign(case="approve")
+        self.decisions.write_text(
+            self.decisions.read_text(encoding="utf-8").replace("| owner |", "| script:classify |"),
+            encoding="utf-8",
+        )
+        code, payload = self.classify_run("--decisions", str(self.decisions), "--approved-by", "owner")
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["code"], "decisions_invalid")
+
+    def test_approve_assigns_class_evidence_and_moves_exclusions(self) -> None:
+        """Approve переводит пользовательскую поверхность и исключает дубли и внутренние строки"""
+
+        route_id = self.route_ids()["TestCaseViewSet:GET"]
+        self.write(
+            self.row(CLASSIFY_CASE_ROW),
+            self.row(CLASSIFY_WRITE_ROW),
+            self.route_row(route_id),
+            self.row(CLASSIFY_PERMISSION_ROW),
+        )
+        self.classify_run()
+        self.sign(case="approve", user="approve")
+        code, payload = self.classify_run("--decisions", str(self.decisions), "--approved-by", "owner")
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["actions"], {"approved": 2, "excluded": 2})
+        rows = {row["id"]: row for row in self.read_rows()}
+        self.assertEqual(rows["op-case-list"]["status"], "approved")
+        self.assertEqual(rows["op-case-list"]["required_evidence"], ["unit", "replay_read"])
+        self.assertEqual(rows["op-case-update"]["required_evidence"], ["unit", "replay_write"])
+        self.assertEqual(rows[route_id]["status"], "excluded")
+        self.assertEqual(rows[route_id]["reason"], "duplicate_of:op-case-list")
+        self.assertEqual(rows["cap-admin-destroy"]["status"], "excluded")
+        self.assertEqual(
+            rows["cap-admin-destroy"]["reason"],
+            "internal_non_user_facing:permission_action_group",
+        )
+        for row in rows.values():
+            self.assertEqual(row["approved_by"], "owner")
+            self.assertTrue(row["approved_at"])
+
+    def test_reclassify_applies_only_the_named_rule(self) -> None:
+        """Reclassify исключает лишь строки, подпадающие под названное правило"""
+
+        self.write(self.row(CLASSIFY_CASE_ROW), self.row(CLASSIFY_PERMISSION_ROW, domain="case"))
+        self.classify_run()
+        self.sign(case="reclassify→R5")
+        code, payload = self.classify_run("--decisions", str(self.decisions), "--approved-by", "owner")
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["actions"], {"excluded": 1, "kept": 1})
+        rows = {row["id"]: row for row in self.read_rows()}
+        self.assertEqual(rows["cap-admin-destroy"]["status"], "excluded")
+        self.assertEqual(rows["op-case-list"]["status"], "unreviewed")
+        self.assertEqual(rows["op-case-list"].get("approved_by"), None)
+
+    def test_repeat_run_leaves_decided_rows_untouched(self) -> None:
+        """Повторный прогон с теми же решениями ничего не меняет"""
+
+        self.write(self.row(CLASSIFY_CASE_ROW))
+        self.classify_run()
+        self.sign(case="approve")
+        self.classify_run("--decisions", str(self.decisions), "--approved-by", "owner")
+        after = self.scenarios.read_bytes()
+        code, payload = self.classify_run("--decisions", str(self.decisions), "--approved-by", "owner")
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["actions"], {"already_decided": 1})
+        self.assertEqual(self.scenarios.read_bytes(), after)
 
 
 if __name__ == "__main__":

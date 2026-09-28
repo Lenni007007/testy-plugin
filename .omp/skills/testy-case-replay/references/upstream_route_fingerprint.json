@@ -1,0 +1,74 @@
+{
+  "paths": [
+    {
+      "expected_exists": true,
+      "path": "/api/v2/attachments/"
+    },
+    {
+      "expected_exists": true,
+      "path": "/api/v2/comments/"
+    },
+    {
+      "expected_exists": true,
+      "path": "/api/v2/custom-attributes/"
+    },
+    {
+      "expected_exists": true,
+      "path": "/api/v2/groups/"
+    },
+    {
+      "expected_exists": true,
+      "path": "/api/v2/integrations/"
+    },
+    {
+      "expected_exists": true,
+      "path": "/api/v2/labels/"
+    },
+    {
+      "expected_exists": true,
+      "path": "/api/v2/notifications/"
+    },
+    {
+      "expected_exists": true,
+      "path": "/api/v2/parameters/"
+    },
+    {
+      "expected_exists": false,
+      "path": "/api/v2/plans/"
+    },
+    {
+      "expected_exists": true,
+      "path": "/api/v2/projects/"
+    },
+    {
+      "expected_exists": true,
+      "path": "/api/v2/results/"
+    },
+    {
+      "expected_exists": true,
+      "path": "/api/v2/roles/"
+    },
+    {
+      "expected_exists": true,
+      "path": "/api/v2/statuses/"
+    },
+    {
+      "expected_exists": true,
+      "path": "/api/v2/suites/"
+    },
+    {
+      "expected_exists": true,
+      "path": "/api/v2/testplans/"
+    },
+    {
+      "expected_exists": false,
+      "path": "/api/v2/this-route-does-not-exist-xyz/"
+    },
+    {
+      "expected_exists": true,
+      "path": "/api/v2/users/"
+    }
+  ],
+  "ref": "b7dd0ee5",
+  "sha256": "sha256:720faee12467dbb5594b48dc993f1793fc72f4bc66a05d2fd482b148a67a8e88"
+}
