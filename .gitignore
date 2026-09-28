@@ -13,3 +13,6 @@ build/
 
 # OMP runtime state: project-scoped plugin installs and their lockfile.
 .omp/plugins/
+
+# Local handoff notes about unfinished work: not shipped, not committed.
+handoff-unfinished.md
