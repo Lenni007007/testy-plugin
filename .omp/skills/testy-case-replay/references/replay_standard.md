@@ -39,9 +39,13 @@ model settings into the profile or keeping the fallback as a documented unexerci
 
 In fallback mode the plugin cache is version-keyed: after any change under `testy-mcp/` or
 `skills/` bump the plugin version and run `plugin install --force testy@mlg-qa`, otherwise
-the run measures the previous build. The runner's preflight is the guard: a fresh session
-must answer `testy_capabilities` with `stats` in `data.case`, and a stale build exits
-`stale_plugin` before any case runs.
+the run measures the previous build. The runner's preflight is the guard: it compares the
+checkout catalog with the fresh session's `tools/list` **by exact name** and the checkout
+capabilities with the session's full `testy_capabilities` payload, with no substring
+heuristic. A missing or extra tool, a capability-only difference, a session with no plugin
+devices, or a failed preflight session exits `stale_plugin` before any case runs. The
+preflight result lands in `summary.json` as `preflight` with `status`, `mode`, `journal`,
+`checkout_tools`, `runtime_tools`, `missing_tools`, `extra_tools`, and `capability_diff`.
 
 ## Binding
 
@@ -51,9 +55,10 @@ The binding is a JSON file outside the repository, default
 ```json
 {
   "project_id": 13,
-  "sandbox_project_id": 13,
+  "sandbox_project_id": null,
   "anchor_case_id": null,
   "review_case_id": null,
+  "fixtures": null,
   "label_name": null,
   "suite_name": null,
   "model": null
@@ -63,36 +68,64 @@ The binding is a JSON file outside the repository, default
 | Field | Meaning |
 | --- | --- |
 | `project_id` | project the read cases ask about; the plugin's configured project |
-| `sandbox_project_id` | project the write cases may mutate; today the same project 13 |
+| `sandbox_project_id` | project the write cases may mutate; must differ from the configured default project |
 | `anchor_case_id` | the `[replay] anchor case` id, written by `--provision` |
 | `review_case_id` | the one-off `[replay] review case` id, written by `--provision` |
+| `fixtures` | provisioning proof written by `--provision`: sandbox project, anchor and review case ids, and the resolved `manual_unreviewed` label name |
 | `label_name` | a label that exists in `project_id`, used by name-based lookups |
 | `suite_name` | a suite that exists in `project_id`, used by name-based lookups |
 | `model` | optional `--model` value for the replayed session |
+| `invalidated` / `invalidated_at` | written when an irreversible write ran; while present the confirmed fixtures are gone and a new `--provision` is required |
 
 A binding file that resolves inside the repository is refused with `credential_scope`. A
 missing `needs` value skips the case with `needs_<field>`; the runner never guesses an id.
-`anchor_case_id` is the one field the run fills in itself, at provisioning.
+`anchor_case_id` and `review_case_id` are the fields the run fills in itself, at
+provisioning.
 
-The sandbox project of the current instance is 13, named `MLG - TOP` (the plan's earlier
+Guards applied before the write phase: `sandbox_project_id` must differ from the project
+`testy_config` reports as the default, otherwise `write_scope_errors` blocks the whole write
+phase with `write_outside_sandbox` (the same violation is recorded per case when a write
+call names another project, or names no project for a project-scoped tool and so falls back
+to the configured default). The anchor fixture is proven against the same sandbox, and every
+create payload is checked for project scope; the first mismatch stops the remaining write
+cases. A case that needs `binding.review_case_id` is validated before any write: the id must
+be provisioned, belong to `sandbox_project_id`, and carry the project-scoped
+`manual_unreviewed` role recorded as the proof. A missing or stale review fixture skips the
+case with `needs_manual_unreviewed_case` and no MCP write is issued.
+
+The configured project of the current instance is 13, named `MLG - TOP` (the plan's earlier
 label "blogratings" was wrong; the id is the one that matters). It carries 241 cases,
 15 projects are visible, and the plans of project 13 include `UI - Regress [review]` with
 223 records, which is where the plan-test and result cases read from. `label_name` is
-`smoke`, `suite_name` is `Блоги`.
+`smoke`, `suite_name` is `Блоги`. Because 13 is the configured default project, it is not a
+valid sandbox: a write run needs a distinct `sandbox_project_id`, and until one is
+provisioned the write phase stays blocked with `write_outside_sandbox`.
 
 `--provision` prepares two fixtures and writes both ids into the binding:
 
 - the **anchor** — suite `[replay] fixtures` and case `[replay] anchor case` with two steps.
   It is reused by every write case and stays visible in the project;
-- the **review case** — `[replay] review case` in the same suite, carrying `status:new`. New
-  cases do not get that label on their own and no shipped owner tool applies it, so the
-  provisioning session sets it explicitly. Finishing its review is the point of the case, so
-  the case is one-off: the operator deletes it after the run, and no case deletes it.
+- the **review case** — `[replay] review case` in the same suite, carrying the project's resolved
+  `manual_unreviewed` role. Provisioning reads the complete project label dictionary, accepts only one
+  controlled candidate (`new` or `status:new` after strip/casefold), and records the actual project
+  label name in its result. `status:new` is therefore a spelling of one binding project, not a
+  universal lifecycle contract. New cases do not get the role on their own and no shipped owner tool
+  applies it, so the provisioning session sets the resolved name explicitly. Finishing its review is
+  the point of the case, so the case is one-off: the operator deletes it after the run, and no case deletes it.
 
-`fixture.reversible: false` marks the one write case whose end state is the point of the
-case: `write-review-finish` moves a case out of `status:new` and never puts it back, so the
-runner does not require `restore.verified` there. Every other write case is reversible, and
-the runner tells two failures apart:
+`fixture.reversible` is a strict contract: a missing, `null`, or string value is a malformed
+fixture (`fixture_invalid`) that blocks the case, and `false` is accepted only for a case
+that sets `uses_anchor: false`, creates no fixtures, and needs exactly
+`binding.review_case_id`. `--allow-write` alone skips such a case with
+`irreversible_write_blocked`; it runs only under `--allow-irreversible`, which itself
+requires `--allow-write`. The one irreversible case is `write-review-finish`: it moves a case
+out of its resolved `manual_unreviewed` role and never puts it back, so the runner does not
+require `restore.verified` there. After it runs, the runner invalidates the binding — it
+drops `anchor_case_id`, `review_case_id`, and `fixtures` and records
+`invalidated: "irreversible_write"` with `invalidated_at` — and every later write case is
+`skipped: binding_invalidated` until a fresh `--provision`.
+
+Every other write case is reversible, and the runner tells two failures apart:
 
 - `restore_failed` — the fixture block arrived and reports `restore.verified` other than
   `true`. This is a proven teardown failure: it stops the write phase immediately and every
@@ -119,8 +152,8 @@ write tail before either violation is recorded.
 | `budget` | integer ≥ 1 | ceiling of MCP invocations |
 | `empty_guard` | bool | an empty answer must be corroborated by a second, orthogonal request |
 | `tools` | array of `testy_*` names | what the case intends to exercise, for declared coverage |
-| `needs` | `null` \| `binding.<field>` \| array of them | binding values the case cannot run without |
-| `fixture` | object, `group=write` only | `{uses_anchor, creates, reversible, restore}` |
+| `needs` | `null` \| `binding.<field>` \| array of them | binding values the case cannot run without; a single field may be written as a bare string |
+| `fixture` | object, `group=write` only | `{uses_anchor, creates, reversible, restore}`; `fixture.reversible` must be a strict boolean |
 
 `prompt`, `expect`, and `fixture.restore` may use the placeholders `{project_id}`,
 `{sandbox_project_id}`, `{anchor_case_id}`, `{review_case_id}`, `{label_name}`,
@@ -201,11 +234,15 @@ Each snapshot session is bounded by `--snapshot-timeout` (900 s by default), sep
 the per-case `--timeout`: a snapshot reads the whole marker-scoped state of the project and is
 the slowest session of a run. A snapshot that fails makes the run `incomplete` with
 `sandbox_before_failed` or `sandbox_after_failed`, because an unverified sandbox is exactly
-what this check exists to prevent.
+what this check exists to prevent. `summary.sandbox` also carries `binding_invalidated`,
+set to true when an irreversible write forced the binding to be invalidated; that run is
+`incomplete` and its remaining write cases are skipped.
 
 `--snapshot` repeats the after-snapshot on its own and compares it with
-`<out>/sandbox_before.json`: it prints `clean`, `drift` with both sides, or `no_baseline`, and
-exits non-zero only for a drift. It is how a sandbox is checked after an interrupted run
+`<out>/sandbox_before.json`: it prints `clean`, `drift` with both sides, or `no_baseline`,
+and returns 0 only for `clean` — both `drift` and `no_baseline` exit non-zero. `no_baseline`
+means the comparison never happened, so it is not evidence of a clean sandbox: the gate
+accepts only `status == "clean"`. It is how a sandbox is checked after an interrupted run
 without re-running the corpus.
 
 ## Coverage
@@ -296,7 +333,7 @@ Everything the run produces lives outside the repository, under `--out` (default
 <out>/sandbox_before/, sandbox_after/  read-only sandbox snapshots around a write run
 <out>/<case-id>/sessions/**.jsonl   session journal of the case
 <out>/<case-id>/answer.md           verbatim final answer
-<out>/<case-id>/report.json         {case_id, status, group, expect, mcp_calls, mcp_schema_reads, budget, violations, restore, review, fixture, journal_path, answer_path, duration_s}
+<out>/<case-id>/report.json         {case_id, status, group, reason, expect, mcp_calls, mcp_schema_reads, budget, violations, restore, review, fixture, irreversible, outside_sandbox, journal_path, answer_path, duration_s}
 <out>/summary.json                  {status, launch_mode, preflight, cases[], coverage, sandbox, totals, errors[]}
 ```
 

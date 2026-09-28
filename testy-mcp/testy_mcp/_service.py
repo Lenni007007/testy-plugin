@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -48,9 +48,11 @@ COMMENT_MODELS = {"testcase", "test", "testresult", "testplan"}
 MAX_PAGINATION_PAGES = 1_000
 
 AUTOTEST_METADATA_OPERATION = "autotest_metadata_sync"
-AUTO_LABEL = "status:auto"
-REV_LABEL = "status:rev"
-NEW_LABEL = "status:new"
+LIFECYCLE_ROLE_ALIASES: dict[str, tuple[str, ...]] = {
+    "automation": ("auto", "status:auto"),
+    "manual_unreviewed": ("new", "status:new"),
+    "reviewed": ("rev", "status:rev"),
+}
 RECONCILABLE_ERROR_CODES = {"upstream_error", "rate_limited"}
 
 
@@ -112,6 +114,61 @@ def _field_value(value: dict[str, Any], field: str) -> Any:
     if field == "auto_name":
         return value.get("auto_name") or (value.get("attributes") or {}).get("auto_name")
     return value.get(field)
+
+def _normalize_case_search(value: Any) -> str:
+    """Нормализует имя кейса и запрос для Unicode-регистронезависимого поиска"""
+
+    return str(value or "").casefold().replace("ё", "е")
+
+
+def _normalize_label_name(value: object) -> str:
+    """Нормализует имя метки только для controlled role matching"""
+
+    return str(value).strip().casefold()
+
+
+def _match_lifecycle_role(labels: Sequence[Mapping[str, Any]], role: str) -> tuple[int, str]:
+    """Разрешает semantic lifecycle role ровно к одной метке словаря проекта"""
+
+    aliases = LIFECYCLE_ROLE_ALIASES.get(role)
+    if aliases is None:
+        raise TestyError("validation_error", f"Unknown lifecycle role: {role}", operation="label_resolution")
+    candidates = {_normalize_label_name(alias) for alias in aliases}
+    available: list[dict[str, Any]] = []
+    matched: list[dict[str, Any]] = []
+    for item in labels:
+        if not isinstance(item, Mapping) or item.get("id") is None or item.get("name") is None:
+            continue
+        entry = {"id": item["id"], "name": item["name"]}
+        available.append(entry)
+        if _normalize_label_name(item["name"]) in candidates:
+            matched.append(entry)
+    data = {
+        "role": role,
+        "candidate_spellings": list(aliases),
+        "available_labels": available,
+        "matched_labels": matched,
+    }
+    if len(matched) == 1:
+        try:
+            return int(matched[0]["id"]), str(matched[0]["name"])
+        except (TypeError, ValueError) as exc:
+            raise TestyError(
+                "upstream_error",
+                f"Testy returned a non-numeric label id for lifecycle role {role!r}",
+                operation="label_resolution",
+                data=data,
+            ) from exc
+    code = "not_found" if not matched else "ambiguous"
+    matched_names = ", ".join(str(item["name"]) for item in matched) or "none"
+    available_names = ", ".join(str(item["name"]) for item in available) or "none"
+    qualifier = "was not found" if not matched else "is ambiguous"
+    message = (
+        f"Lifecycle role {role!r} {qualifier}; candidate spellings: {', '.join(aliases)}; "
+        f"matched project labels: {matched_names}; available project labels: {available_names}"
+    )
+    raise TestyError(code, message, operation="label_resolution", data=data)
+
 
 
 def _hierarchy_test_ids(nodes: list[dict[str, Any]]) -> list[int]:
@@ -214,29 +271,40 @@ def _autotest_unchanged(fresh: dict[str, Any], final: dict[str, Any]) -> bool:
 
 
 def _autotest_target_holds(
-    final: dict[str, Any], auto_name: str, fresh_labels: list[dict[str, Any]], replacement_applies: bool
+    final: dict[str, Any],
+    auto_name: str,
+    fresh_labels: list[dict[str, Any]],
+    lifecycle_roles: Mapping[str, tuple[int, str]],
+    replacement_applies: bool,
 ) -> bool:
     """Проверяет полное целевое состояние кейса после синхронизации"""
 
     if _version(final) is None or not TestyService._same_field("auto_name", auto_name, final):
         return False
+    automation_id = lifecycle_roles["automation"][0]
+    manual_id = lifecycle_roles["manual_unreviewed"][0]
+    reviewed_id = lifecycle_roles["reviewed"][0]
     final_ids = _label_ids(final)
-    final_names = _label_names(final)
-    if AUTO_LABEL not in final_names:
+    if automation_id not in final_ids:
         return False
     for item in fresh_labels:
         if item["id"] in final_ids:
             continue
-        if replacement_applies and item.get("name") == NEW_LABEL:
+        if replacement_applies and item.get("id") == manual_id:
             continue
         return False
-    if replacement_applies and (NEW_LABEL in final_names or REV_LABEL not in final_names):
+    if replacement_applies and (manual_id in final_ids or reviewed_id not in final_ids):
         return False
     return True
 
 
 def _autotest_verified(
-    fresh: dict[str, Any], final: dict[str, Any], case_id: int, auto_name: str, replacement_applies: bool
+    fresh: dict[str, Any],
+    final: dict[str, Any],
+    case_id: int,
+    auto_name: str,
+    lifecycle_roles: Mapping[str, tuple[int, str]],
+    replacement_applies: bool,
 ) -> dict[str, Any]:
     """Собирает подтверждённый результат синхронизации метаданных автотеста"""
 
@@ -245,9 +313,12 @@ def _autotest_verified(
         changed.append("attributes.auto_name")
     if _label_ids(fresh) != _label_ids(final):
         changed.append("labels")
-    proof = f"metadata sync proof: auto_name={auto_name}; label={AUTO_LABEL} verified for Testy case {case_id}"
+    automation_name = lifecycle_roles["automation"][1]
+    manual_name = lifecycle_roles["manual_unreviewed"][1]
+    reviewed_name = lifecycle_roles["reviewed"][1]
+    proof = f"metadata sync proof: auto_name={auto_name}; label={automation_name} verified for Testy case {case_id}"
     if replacement_applies:
-        proof = f"{proof}; {NEW_LABEL} replaced with {REV_LABEL}"
+        proof = f"{proof}; {manual_name} replaced with {reviewed_name}"
     return {
         "status": "verified",
         "case_id": case_id,
@@ -273,7 +344,7 @@ class TestyService:
 
         self.client.close()
 
-    def _project(self, project_id: int | None) -> int:
+    def _project(self, project_id: int | str | None) -> int | str:
         """Разрешает явный или настроенный идентификатор проекта"""
 
         resolved = project_id or self.client.config.project_id
@@ -283,6 +354,17 @@ class TestyService:
                 f"Testy is not configured: TESTY_PROJECT_ID is missing. {transport.configuration_hint()}",
             )
         return resolved
+
+
+    def _resolve_lifecycle_roles(self, project_id: int | str) -> dict[str, tuple[int, str]]:
+        """Читает полный словарь меток проекта и разрешает все lifecycle roles"""
+
+        resolved_project_id = self._project(project_id)
+        labels = self._all_results(
+            lambda page: self.label_list(project_id=resolved_project_id, page=page, page_size=200)
+        )
+        return {role: _match_lifecycle_role(labels, role) for role in LIFECYCLE_ROLE_ALIASES}
+
 
     @staticmethod
     def _changed(before: dict[str, Any], after: dict[str, Any], fields: Iterable[str]) -> list[str]:
@@ -688,7 +770,7 @@ class TestyService:
                 "cases_replace",
             ],
             "plan_test": ["get", "resolve_case", "update", "results_union", "status_set"],
-            "result": ["list", "create", "update", "delete"],
+            "result": ["list", "get", "create", "update", "delete"],
             "status": ["list", "get", "create", "update", "delete"],
             "suite": ["get", "list", "create", "update", "delete"],
             "label": ["list", "create", "update", "delete"],
@@ -730,6 +812,7 @@ class TestyService:
         project_id: int | None = None,
         suite_id: int | None = None,
         search: str | None = None,
+        search_case_insensitive: bool = False,
         labels: str | None = None,
         is_archive: bool = False,
         archived_only: bool = False,
@@ -743,7 +826,7 @@ class TestyService:
         params: dict[str, Any] = {"project": self._project(project_id), "ordering": "id"}
         if suite_id is not None:
             params["suite"] = suite_id
-        if search is not None:
+        if search is not None and not search_case_insensitive:
             params["search"] = search
         if is_archive or archived_only:
             params["is_archive"] = "true"
@@ -754,29 +837,44 @@ class TestyService:
                 lambda page: self.label_list(project_id=self._project(project_id), page=page, page_size=200)
             )
             by_name = {item.get("name"): item for item in dictionary}
-            by_id = {item.get("id"): item for item in dictionary}
-            missing = [token for token in tokens if not token.isdigit() and token not in by_name]
+            by_id = {str(item.get("id")): item for item in dictionary if item.get("id") is not None}
+            entries = [
+                (by_id.get(token) if token.isdigit() else by_name.get(token)) for token in tokens
+            ]
+            missing = [token for token, entry in zip(tokens, entries) if entry is None]
             if missing:
                 raise TestyError("not_found", f"Labels not found: {', '.join(missing)}", operation="case_list")
-            params["labels"] = ",".join(
-                token if token.isdigit() else str(by_name[token]["id"]) for token in tokens
-            )
-            resolved = [
-                {"id": entry.get("id"), "name": entry.get("name")}
-                for entry in (
-                    by_id.get(int(token)) if token.isdigit() else by_name.get(token) for token in tokens
-                )
-                if entry is not None
-            ]
-        result = self._case_page(params=params, page=page, page_size=page_size, archived_only=archived_only)
-        if search is not None and page == 1 and ("ё" in search or "Ё" in search) and not result.get("results"):
-            retried_search = search.replace("ё", "е").replace("Ё", "Е")
-            retried = self._case_page(
-                params={**params, "search": retried_search},
-                page=1,
+            resolved_entries = [entry for entry in entries if entry is not None]
+            params["labels"] = ",".join(str(entry["id"]) for entry in resolved_entries)
+            resolved = [{"id": entry.get("id"), "name": entry.get("name")} for entry in resolved_entries]
+        if search_case_insensitive and search is not None:
+            result = self._case_search_page(
+                params=params,
+                search=search,
+                page=page,
                 page_size=page_size,
                 archived_only=archived_only,
             )
+        elif archived_only:
+            result = self._archived_case_page(params=params, page=page, page_size=page_size)
+        else:
+            result = self._case_page(params=params, page=page, page_size=page_size)
+        if (
+            not search_case_insensitive
+            and search is not None
+            and page == 1
+            and ("ё" in search or "Ё" in search)
+            and not result.get("results")
+        ):
+            retried_search = search.replace("ё", "е").replace("Ё", "Е")
+            if archived_only:
+                retried = self._archived_case_page(params={**params, "search": retried_search}, page=1, page_size=page_size)
+            else:
+                retried = self._case_page(
+                    params={**params, "search": retried_search},
+                    page=1,
+                    page_size=page_size,
+                )
             if retried.get("results"):
                 retried["search_effective"] = retried_search
                 result = retried
@@ -791,11 +889,65 @@ class TestyService:
                     case["version"] = version
         if labels is not None:
             result["labels_resolved"] = resolved
+        filters: dict[str, Any] = {}
+        if search is not None:
+            filters["search"] = search
+            filters["search_case_insensitive"] = search_case_insensitive
+            if search_case_insensitive:
+                filters["search_normalized"] = _normalize_case_search(search)
+        if is_archive:
+            filters["is_archive"] = True
+        if archived_only:
+            filters["archived_only"] = True
+        if filters:
+            result["filters"] = filters
+
         return result
 
-    def _case_page(
-        self, *, params: dict[str, Any], page: int, page_size: int | None, archived_only: bool = False
+    def _case_search_page(
+        self,
+        *,
+        params: dict[str, Any],
+        search: str,
+        page: int,
+        page_size: int | None,
+        archived_only: bool,
     ) -> dict[str, Any]:
+        """Фильтрует выбранную область кейсов по Unicode-регистронезависимому имени"""
+
+        cases = self._all_results(
+            lambda current_page: self._case_page(params=params, page=current_page, page_size=200)
+        )
+        if archived_only:
+            cases = [case for case in cases if isinstance(case, dict) and case.get("is_archive") is True]
+        needle = _normalize_case_search(search)
+        matches = [case for case in cases if needle in _normalize_case_search(case.get("name"))]
+        return self._local_case_page(matches, page=page, page_size=page_size)
+
+    def _archived_case_page(
+        self, *, params: dict[str, Any], page: int, page_size: int | None
+    ) -> dict[str, Any]:
+        """Возвращает страницу только архивных кейсов с корректным общим количеством"""
+
+        cases = self._all_results(
+            lambda current_page: self._case_page(params=params, page=current_page, page_size=200)
+        )
+        archived = [case for case in cases if isinstance(case, dict) and case.get("is_archive") is True]
+        return self._local_case_page(archived, page=page, page_size=page_size)
+
+    def _local_case_page(
+        self, cases: list[dict[str, Any]], *, page: int, page_size: int | None
+    ) -> dict[str, Any]:
+        """Нарезает локально отфильтрованный список на страницу с полным total"""
+
+        effective_page_size = min(page_size or self.client.config.page_size, 200)
+        current_page = max(1, page)
+        start = (current_page - 1) * effective_page_size
+        end = start + effective_page_size
+        next_page = current_page + 1 if end < len(cases) else None
+        return {"results": cases[start:end], "next_page": next_page, "total": len(cases)}
+
+    def _case_page(self, *, params: dict[str, Any], page: int, page_size: int | None) -> dict[str, Any]:
         """Читает одну страницу кейсов, отдавая пустой список за пределами последней страницы"""
 
         try:
@@ -823,10 +975,6 @@ class TestyService:
             if not isinstance(total, int) or page <= max(1, (total + effective - 1) // effective):
                 raise
             return {"results": [], "next_page": None, "total": total}
-        if archived_only:
-            result["results"] = [
-                case for case in result.get("results", []) if isinstance(case, dict) and case.get("is_archive") is True
-            ]
         return result
 
     def case_stats(
@@ -1463,6 +1611,8 @@ class TestyService:
         result = self.case_update(case_id, {"labels": labels}, expected_version=expected_version)
         result.pop("response", None)
         return result
+
+
     def autotest_metadata_sync(self, case_id: int, auto_name: str, *, replace_status_new: bool) -> dict[str, Any]:
         """Связывает кейс с автотестом и приводит его метки к согласованному состоянию"""
 
@@ -1495,48 +1645,41 @@ class TestyService:
                 "precondition_read",
                 "none",
             )
+        project_id = case.get("project")
+        if isinstance(project_id, dict):
+            project_id = project_id.get("id")
+        try:
+            lifecycle_roles = self._resolve_lifecycle_roles(self._project(project_id))
+        except TestyError as exc:
+            observations = exc.data if exc.code in {"not_found", "ambiguous"} and isinstance(exc.data, dict) else None
+            raise _autotest_blocked(
+                exc.code,
+                _error_message(exc),
+                case_id,
+                "label_resolution",
+                "none",
+                retryable=exc.retryable,
+                status_code=exc.status_code,
+                observations=observations,
+            ) from exc
         fresh_labels = _case_labels(case)
-        fresh_names = _label_names(case)
-        replacement_applies = bool(replace_status_new) and NEW_LABEL in fresh_names
-        required = [AUTO_LABEL, REV_LABEL] if replacement_applies else [AUTO_LABEL]
-        missing = [name for name in required if name not in fresh_names]
-        definitions: dict[Any, dict[str, Any]] = {}
-        if missing:
-            try:
-                available = self._all_results(
-                    lambda page: self.label_list(project_id=case.get("project"), page=page, page_size=200)
-                )
-            except TestyError as exc:
-                raise _autotest_blocked(
-                    exc.code,
-                    _error_message(exc),
-                    case_id,
-                    "label_resolution",
-                    "none",
-                    retryable=exc.retryable,
-                    status_code=exc.status_code,
-                ) from exc
-            indexed = {
-                item.get("name"): item
-                for item in available
-                if isinstance(item, dict) and item.get("id") is not None
-            }
-            absent = [name for name in missing if name not in indexed]
-            if absent:
-                raise _autotest_blocked(
-                    "not_found", f"Labels not found: {', '.join(absent)}", case_id, "label_resolution", "none"
-                )
-            definitions = {name: indexed[name] for name in missing}
+        manual_id = lifecycle_roles["manual_unreviewed"][0]
+        replacement_applies = bool(replace_status_new) and manual_id in _label_ids(case)
+        required_roles = ("automation", "reviewed") if replacement_applies else ("automation",)
         target: dict[Any, dict[str, Any]] = {}
         for item in fresh_labels:
-            if replacement_applies and item.get("name") == NEW_LABEL:
+            if replacement_applies and item.get("id") == manual_id:
                 continue
             target[item["id"]] = item
-        for name in required:
-            definition = definitions.get(name) or next(
-                (item for item in fresh_labels if item.get("name") == name), None
+        for role in required_roles:
+            role_id, role_name = lifecycle_roles[role]
+            definition = next(
+                (dict(item) for item in fresh_labels if item.get("id") == role_id),
+                {"id": role_id},
             )
-            target[definition["id"]] = definition
+            definition["id"] = role_id
+            definition["name"] = role_name
+            target[role_id] = definition
         target_ids = set(target)
         patch: dict[str, Any] = {"auto_name": auto_name}
         if _label_ids(case) != target_ids:
@@ -1550,7 +1693,13 @@ class TestyService:
         def holds(candidate):
             """Проверяет целевое состояние конкретного чтения кейса"""
 
-            return _autotest_target_holds(candidate, auto_name, fresh_labels, replacement_applies)
+            return _autotest_target_holds(
+                candidate,
+                auto_name,
+                fresh_labels,
+                lifecycle_roles,
+                replacement_applies,
+            )
 
         if _field_value(case, "auto_name") == auto_name and _label_ids(case) == target_ids:
             final = case
@@ -1605,20 +1754,40 @@ class TestyService:
                 "confirmed",
                 observations=_autotest_observations(final),
             )
-        return _autotest_verified(case, final, case_id, auto_name, replacement_applies)
+        return _autotest_verified(case, final, case_id, auto_name, lifecycle_roles, replacement_applies)
+
 
     def case_review_finish(
         self, case_id: int, *, expected_version: Any, dry_run: bool = False
     ) -> dict[str, Any]:
-        """Завершает ревью кейса: убирает status:new и ставит status:rev, сохраняя остальные метки"""
+        """Завершает ревью кейса: переводит manual_unreviewed в reviewed, сохраняя остальные метки"""
 
         case = self.case_get(case_id)
         self._assert_version(
             case, expected_version, f"case:{case_id}", required=True, operation="case_review_finish"
         )
+        project_id = case.get("project")
+        if isinstance(project_id, dict):
+            project_id = project_id.get("id")
+        try:
+            lifecycle_roles = self._resolve_lifecycle_roles(self._project(project_id))
+        except TestyError as exc:
+            data = exc.data if exc.code in {"not_found", "ambiguous"} and isinstance(exc.data, dict) else None
+            raise TestyError(
+                exc.code,
+                _error_message(exc),
+                operation="case_review_finish",
+                resource=f"case:{case_id}",
+                retryable=exc.retryable,
+                status_code=exc.status_code,
+                data=data,
+            ) from exc
+        manual_id, manual_name = lifecycle_roles["manual_unreviewed"]
+        reviewed_id, reviewed_name = lifecycle_roles["reviewed"]
+        label_ids = _label_ids(case)
         names = _label_names(case)
-        removed = [NEW_LABEL] if NEW_LABEL in names else []
-        added = [REV_LABEL] if REV_LABEL not in names else []
+        removed = [manual_name] if manual_id in label_ids else []
+        added = [reviewed_name] if reviewed_id not in label_ids else []
         if not removed and not added:
             return {
                 "status": "no_change",
@@ -1629,25 +1798,12 @@ class TestyService:
                 "version": _version(case),
             }
         target: dict[Any, dict[str, Any]] = {
-            item["id"]: item for item in _case_labels(case) if item.get("name") != NEW_LABEL
+            item["id"]: item for item in _case_labels(case) if item.get("id") != manual_id
         }
-        if added:
-            definition = next((item for item in target.values() if item.get("name") == REV_LABEL), None)
-            if definition is None:
-                available = self._all_results(
-                    lambda page: self.label_list(project_id=case.get("project"), page=page, page_size=200)
-                )
-                definition = next(
-                    (
-                        item
-                        for item in available
-                        if isinstance(item, dict) and item.get("name") == REV_LABEL and item.get("id") is not None
-                    ),
-                    None,
-                )
-                if definition is None:
-                    raise TestyError("not_found", f"Labels not found: {REV_LABEL}", operation="case_review_finish")
-            target[definition["id"]] = dict(definition)
+        if reviewed_id in target:
+            target[reviewed_id] = {**target[reviewed_id], "id": reviewed_id, "name": reviewed_name}
+        else:
+            target[reviewed_id] = {"id": reviewed_id, "name": reviewed_name}
         before_names = sorted(name for name in names if name is not None)
         after_names = sorted(str(item.get("name")) for item in target.values())
         if dry_run:
@@ -1666,14 +1822,15 @@ class TestyService:
             {"labels": [target[label_id] for label_id in sorted(target)]},
             expected_version=expected_version,
         )
-        final_names = _label_names(result["after"])
-        if result["verification_status"] != "verified" or NEW_LABEL in final_names or REV_LABEL not in final_names:
+        final_ids = _label_ids(result["after"])
+        if result["verification_status"] != "verified" or manual_id in final_ids or reviewed_id not in final_ids:
             raise TestyError(
                 "verification_failed",
                 f"Testy did not confirm the review finish for case {case_id}",
                 operation="case_review_finish",
                 resource=f"case:{case_id}",
             )
+        final_names = _label_names(result["after"])
         version = _version(result["after"])
         return {
             "status": "verified",
@@ -1742,8 +1899,9 @@ class TestyService:
         }
 
     def plan_tree(self, plan_id: int) -> dict[str, Any]:
-        """Возвращает иерархию тест-плана"""
+        """Возвращает иерархию тест-плана, подтверждая существование плана"""
 
+        self.plan_get(plan_id)
         return self.client.request("GET", EPs.plan_hierarchy.format(plan_id=plan_id), operation="plan_tree")
 
     def plan_tests_list(
@@ -1975,13 +2133,17 @@ class TestyService:
                 f"Comment model must be one of: {', '.join(sorted(COMMENT_MODELS))}",
                 operation="comment_list",
             )
-        return self.client.paginate(
+        result = self.client.paginate(
             EPs.comments,
             params={"model": model, "object_id": object_id},
             page=page,
             page_size=page_size,
             operation="comment_list",
         )
+        for item in result.get("results", []):
+            if isinstance(item, dict) and item.get("deleted_at"):
+                item["deleted"] = True
+        return result
 
     def result_create(
         self,
@@ -2924,22 +3086,31 @@ class TestyService:
         )
 
     def result_list(self, test_id: int, *, page: int = 1, page_size: int | None = None) -> dict[str, Any]:
-        """Возвращает результаты выполнения записи тест-плана"""
+        """Возвращает страницу результатов выполнения записи тест-плана"""
 
         target = self.plan_test_get(test_id)
-        result = self.client.paginate(
+        payload = self.client.paginate(
             EPs.results,
             params={"project": int(target["project"]), "test": test_id},
-            page=page,
-            page_size=page_size,
+            page=1,
+            page_size=200,
             operation="result_list",
         )
-        for item in result.get("results", []):
+        records = payload.get("results", [])
+        size = min(page_size or self.client.config.page_size, 200)
+        current_page = max(1, page)
+        start = (current_page - 1) * size
+        results = records[start : start + size]
+        for item in results:
             if isinstance(item, dict):
                 version = _version(item)
                 if version is not None:
                     item["version"] = version
-        return result
+        return {
+            "results": results,
+            "total": len(records),
+            "next_page": current_page + 1 if start + size < len(records) else None,
+        }
 
     def test_results_union(self, test_id: int) -> dict[str, Any]:
         """Возвращает результаты и комментарии записи тест-плана"""
@@ -2995,19 +3166,25 @@ class TestyService:
     ) -> dict[str, Any]:
         """Возвращает страницу доступных проектов с локальной фильтрацией по project_id"""
 
-        result = self.client.paginate(
-            EPs.projects,
-            page=page,
-            page_size=page_size,
-            operation="project_list",
+        if project_id is None:
+            return self.client.paginate(
+                EPs.projects,
+                page=page,
+                page_size=page_size,
+                operation="project_list",
+            )
+        records = self._all_results(
+            lambda current_page: self.client.paginate(
+                EPs.projects,
+                page=current_page,
+                page_size=200,
+                operation="project_list",
+            )
         )
-        if project_id is not None:
-            result["results"] = [
-                item for item in result.get("results", []) if isinstance(item, dict) and str(item.get("id")) == str(project_id)
-            ]
-            result["total"] = len(result["results"])
-            result["next_page"] = None
-        return result
+        matches = [
+            item for item in records if isinstance(item, dict) and str(item.get("id")) == str(project_id)
+        ]
+        return {"results": matches, "total": len(matches), "next_page": None}
 
     def review_bundle(
         self,

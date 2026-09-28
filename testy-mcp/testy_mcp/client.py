@@ -203,6 +203,16 @@ class TestyMcpClient:
         future = asyncio.run_coroutine_threadsafe(self._call_tool_async(name, arguments or {}), self._loop)
         return future.result()
 
+    def capabilities(self) -> dict[str, Any]:
+        """Возвращает каталог подтверждённых операций Testy MCP"""
+
+        return self.call_tool("testy_capabilities", {})
+
+    def config(self) -> dict[str, Any]:
+        """Возвращает разрешённую не секретную конфигурацию Testy MCP"""
+
+        return self.call_tool("testy_config", {})
+
     async def _request_stop(self) -> None:
         """Ожидает завершения текущего вызова и останавливает MCP-сессию"""
 
@@ -242,14 +252,21 @@ class TestyMcpClient:
 
         return self.call_tool("testy_case_snapshot", {"case_id": case_id})
 
+    def case_history(self, case_id: int, *, page: int = 1, page_size: int = 100) -> dict[str, Any]:
+        """Возвращает одну страницу неизменяемой истории кейса"""
+
+        return self.call_tool("testy_case_history", {"case_id": case_id, "page": page, "page_size": page_size})
+
     def case_list(
         self,
         *,
         project_id: int | None = None,
         suite_id: int | None = None,
         search: str | None = None,
+        search_case_insensitive: bool = False,
         labels: str | None = None,
         is_archive: bool = False,
+        archived_only: bool = False,
         fields: list[str] | None = None,
         page: int = 1,
         page_size: int = 100,
@@ -263,6 +280,11 @@ class TestyMcpClient:
             arguments["suite_id"] = suite_id
         if search is not None:
             arguments["search"] = search
+        if search_case_insensitive:
+            arguments["search_case_insensitive"] = True
+        if archived_only:
+            arguments["archived_only"] = True
+
         if labels is not None:
             arguments["labels"] = labels
         if fields is not None:
@@ -294,6 +316,11 @@ class TestyMcpClient:
         if project_id is not None:
             arguments["project_id"] = project_id
         return self.call_tool("testy_automation_coverage", arguments)
+
+    def case_create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Создаёт кейс из полного payload"""
+
+        return self.call_tool("testy_case_create", {"payload": payload})
 
     def case_update(
         self,
@@ -329,6 +356,22 @@ class TestyMcpClient:
             {"case_id": case_id, "expected_version": expected_version, "confirmation": confirmation},
         )
 
+    def case_archive(self, case_id: int, *, expected_version: Any, confirmation: str) -> dict[str, Any]:
+        """Архивирует кейс после проверки версии и явного подтверждения"""
+
+        return self.call_tool(
+            "testy_case_archive",
+            {"case_id": case_id, "expected_version": expected_version, "confirmation": confirmation},
+        )
+
+    def case_restore(self, case_id: int, *, expected_version: Any, confirmation: str) -> dict[str, Any]:
+        """Восстанавливает кейс из архива после проверки версии и подтверждения"""
+
+        return self.call_tool(
+            "testy_case_restore",
+            {"case_id": case_id, "expected_version": expected_version, "confirmation": confirmation},
+        )
+
     def case_labels_add(self, case_id: int, labels: list[str], *, expected_version: Any = None) -> dict[str, Any]:
         """Добавляет метки к кейсу без удаления существующих"""
 
@@ -336,6 +379,21 @@ class TestyMcpClient:
         if expected_version is not None:
             arguments["expected_version"] = expected_version
         return self.call_tool("testy_case_labels_add", arguments)
+
+    def case_labels_remove(
+        self, case_id: int, labels: list[str], *, expected_version: Any, confirmation: str
+    ) -> dict[str, Any]:
+        """Удаляет метки кейса после проверки версии и явного подтверждения"""
+
+        return self.call_tool(
+            "testy_case_labels_remove",
+            {
+                "case_id": case_id,
+                "labels": labels,
+                "expected_version": expected_version,
+                "confirmation": confirmation,
+            },
+        )
 
     def autotest_metadata_sync(self, case_id: int, auto_name: str, *, replace_status_new: bool) -> dict[str, Any]:
         """Синхронизирует метаданные автотеста кейса: auto_name и метки статуса"""
@@ -346,12 +404,22 @@ class TestyMcpClient:
         )
 
     def case_review_finish(self, case_id: int, *, expected_version: Any, dry_run: bool = False) -> dict[str, Any]:
-        """Завершает ревью кейса: убирает status:new и ставит status:rev"""
+        """Завершает ревью кейса: переводит project-scoped manual_unreviewed в reviewed"""
 
         arguments: dict[str, Any] = {"case_id": case_id, "expected_version": expected_version}
         if dry_run:
             arguments["dry_run"] = True
         return self.call_tool("testy_case_review_finish", arguments)
+
+    def plan_list(
+        self, *, project_id: int | None = None, page: int = 1, page_size: int = 100
+    ) -> dict[str, Any]:
+        """Возвращает одну страницу тест-планов проекта"""
+
+        arguments = {"page": page, "page_size": page_size}
+        if project_id is not None:
+            arguments["project_id"] = project_id
+        return self.call_tool("testy_plan_list", arguments)
 
     def plan_create(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Создаёт тест-план"""
@@ -362,6 +430,11 @@ class TestyMcpClient:
         """Возвращает тест-план"""
 
         return self.call_tool("testy_plan_get", {"plan_id": plan_id})
+
+    def plan_tree(self, plan_id: int) -> dict[str, Any]:
+        """Возвращает иерархию тест-плана"""
+
+        return self.call_tool("testy_plan_tree", {"plan_id": plan_id})
 
     def plan_tests_list(
         self,
@@ -428,6 +501,51 @@ class TestyMcpClient:
                 "confirmation": confirmation,
             },
         )
+
+    def plan_cases_remove(
+        self,
+        plan_id: int,
+        case_ids: list[int],
+        *,
+        expected_case_ids: list[int],
+        confirmation: str,
+    ) -> dict[str, Any]:
+        """Убирает ровно перечисленные кейсы из плана после проверки состава"""
+
+        return self.call_tool(
+            "testy_plan_cases_remove",
+            {
+                "plan_id": plan_id,
+                "case_ids": case_ids,
+                "expected_case_ids": expected_case_ids,
+                "confirmation": confirmation,
+            },
+        )
+
+    def plan_cases_replace(
+        self,
+        plan_id: int,
+        case_ids: list[int],
+        *,
+        expected_case_ids: list[int],
+        confirmation: str,
+    ) -> dict[str, Any]:
+        """Заменяет весь состав кейсов плана после проверки прежнего состава"""
+
+        return self.call_tool(
+            "testy_plan_cases_replace",
+            {
+                "plan_id": plan_id,
+                "case_ids": case_ids,
+                "expected_case_ids": expected_case_ids,
+                "confirmation": confirmation,
+            },
+        )
+
+    def plan_test_get(self, plan_test_id: int) -> dict[str, Any]:
+        """Возвращает запись тест-плана"""
+
+        return self.call_tool("testy_plan_test_get", {"plan_test_id": plan_test_id})
 
     def resolve_case_to_plan_test(self, case_id: int, plan_id: int) -> int:
         """Возвращает идентификатор записи кейса внутри плана"""
@@ -587,6 +705,16 @@ class TestyMcpClient:
         """Удаляет сьют после подтверждения"""
 
         return self.call_tool("testy_suite_delete", {"suite_id": suite_id, "confirmation": confirmation})
+
+    def label_list(
+        self, *, project_id: int | None = None, page: int = 1, page_size: int = 100
+    ) -> dict[str, Any]:
+        """Возвращает одну страницу меток проекта"""
+
+        arguments = {"page": page, "page_size": page_size}
+        if project_id is not None:
+            arguments["project_id"] = project_id
+        return self.call_tool("testy_label_list", arguments)
 
     def label_create(self, name: str, color: str, *, project_id: int | None = None) -> dict[str, Any]:
         """Создаёт метку проекта"""

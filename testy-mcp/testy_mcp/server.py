@@ -14,7 +14,7 @@ from jsonschema import Draft202012Validator
 from mcp import types
 from mcp.server import Server, stdio
 
-from testy_mcp._service import CASE_LIST_FIELDS, CASE_STATS_GROUPS, TestyService
+from testy_mcp._service import CASE_LIST_FIELDS, CASE_MUTABLE_FIELDS, CASE_STATS_GROUPS, TestyService
 from testy_mcp._transport import TestyError, load_project_env
 
 
@@ -30,10 +30,14 @@ INSTRUCTIONS = (
     "pagination for large plans. "
     "Archive, version restore, step removal, and label removal require an expected "
     "version and confirmation equal to the resource ID; the exceptions are "
-    "testy_autotest_metadata_sync, which may remove only status:new, gated by the required "
-    "replace_status_new boolean and its own immediate fresh-read concurrency check, and "
-    "testy_case_review_finish, which may remove only status:new, gated by the required "
-    "expected_version of the case it re-reads. "
+    "testy_autotest_metadata_sync, which may remove only the project label resolved as "
+    "the manual_unreviewed role, gated by the required replace_status_new boolean and its own immediate "
+    "fresh-read concurrency check, and testy_case_review_finish, which may remove only that same "
+    "role, gated by the required expected_version of the case it re-reads. "
+    "Lifecycle labels are semantic roles resolved from the full project-scoped label dictionary: "
+    "automation candidates are exactly auto or status:auto, manual_unreviewed candidates are exactly "
+    "new or status:new, and reviewed candidates are exactly rev or status:rev. Missing or ambiguous "
+    "role matches fail closed; no universal label prefix is assumed. "
     "Plan membership writes require the complete "
     "expected case ID list and confirmation equal to the plan ID. "
     "Result statuses are written through the project's shared status dictionary: pass a project status name or "
@@ -58,6 +62,83 @@ REVIEW_DEFAULTS = {
     "max_history_per_case": 20,
     "max_comments_per_test": 50,
 }
+
+_STEP_PATCH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "step_id": ID,
+        "patch": {"type": "object"},
+        "remove": {"type": "boolean", "default": False},
+        "attachments": {
+            "oneOf": [
+                {"type": "string", "enum": ["preserve", "clear"]},
+                {
+                    "type": "object",
+                    "properties": {
+                        "mode": {"type": "string", "enum": ["replace"]},
+                        "ids": {"type": "array", "items": ID},
+                    },
+                    "required": ["mode", "ids"],
+                    "additionalProperties": False,
+                },
+            ]
+        },
+    },
+    "required": ["step_id"],
+    "anyOf": [
+        {"required": ["patch"]},
+        {"properties": {"remove": {"const": True}}, "required": ["remove"]},
+    ],
+    "additionalProperties": False,
+}
+
+
+def _case_patch_properties() -> dict[str, Any]:
+    """Собирает закрытый набор полей патча кейса из сервисного контракта CASE_MUTABLE_FIELDS"""
+
+    properties: dict[str, Any] = {
+        "name": {"type": ["string", "null"]},
+        "suite": {"type": ["integer", "string", "object", "null"]},
+        "setup": {"type": ["string", "null"]},
+        "scenario": {"type": ["string", "null"]},
+        "expected": {"type": ["string", "null"]},
+        "teardown": {"type": ["string", "null"]},
+        "estimate": {"type": ["number", "string", "null"]},
+        "description": {"type": ["string", "null"]},
+        "is_steps": {"type": "boolean"},
+        "is_archive": {"type": "boolean"},
+        "attributes": {"type": "object"},
+        "attachments": {"type": "array"},
+        "labels": {"type": "array"},
+        "steps": {"type": "array"},
+        "auto_name": {"type": ["string", "null"]},
+        "step_patches": {"type": "array", "minItems": 1, "items": _STEP_PATCH_SCHEMA},
+    }
+    missing = sorted(CASE_MUTABLE_FIELDS - set(properties))
+    if missing:
+        raise RuntimeError(f"Case patch schema misses mutable fields: {', '.join(missing)}")
+    return properties
+
+
+def _case_patch_schema() -> dict[str, Any]:
+    """Собирает закрытую схему патча кейса, общую для одиночного и пакетного обновления"""
+
+    return {"type": "object", "properties": _case_patch_properties(), "additionalProperties": False}
+
+
+def _configured_project_id(service: TestyService) -> int | None:
+    """Возвращает project id из разрешённой конфигурации сервиса, не догадываясь по данным ответа"""
+
+    settings = getattr(service, "config", None)
+    if callable(settings):
+        try:
+            resolved = settings()
+        except Exception:
+            resolved = None
+        if isinstance(resolved, dict) and resolved.get("project_id") is not None:
+            return resolved["project_id"]
+    client_config = getattr(getattr(service, "client", None), "config", None)
+    return getattr(client_config, "project_id", None)
 
 
 def _tool(
@@ -130,37 +211,47 @@ def tool_definitions() -> list[types.Tool]:
         _tool(
             "testy_case_list",
             "List one page of Testy cases. `suite_id` restricts the page to one suite; `search` is a "
-            "case-sensitive substring of the case name only, and on an empty first page it is retried once "
-            "with ё replaced by е; `labels` takes comma-separated names or IDs from the project label "
-            "dictionary and several labels are combined as a union, while an unknown name fails with "
-            "`not_found`; `is_archive` includes archived cases in the selection, while `archived_only` "
-            "returns only archived cases. `page_size` is capped at 200 and the page is always ordered by "
-            "case id, so paging through `page` returns every matching case exactly once. `meta.next_page` "
-            "is a full URL and empty on the last page; a `page` beyond the last one returns an empty list "
-            "with `meta.total` instead of an error. `meta.total` is the number of cases matching the filters, "
-            "`meta.labels_resolved` names each requested label, and `fields` projects every case onto the "
-            "listed keys.",
+            "case-sensitive substring of the case name only; set `search_case_insensitive` to true for "
+            "Unicode casefolded matching across the selected archive scope. Case-sensitive search on an "
+            "empty first page is retried once with ё replaced by е; `labels` takes comma-separated names "
+            "or IDs from the project label dictionary and several labels are combined as a union, while "
+            "an unknown name or ID fails with `not_found` before any case lookup; `is_archive` includes "
+            "archived cases alongside active cases, while `archived_only` returns only archived cases. "
+            "`page_size` is capped at 200 and the page is always ordered by case id, so paging through "
+            "`page` returns every matching case exactly once. Plain paging is upstream, so `meta.next_page` "
+            "is then a full URL and empty on the last page; when the plugin slices locally for "
+            "`search_case_insensitive` or `archived_only`, `meta.next_page` is instead the next page number "
+            "as an integer, and repeating the same filters with that number continues the scan. A `page` "
+            "beyond the last one returns an empty list with `meta.total` instead of an error. `meta.total` "
+            "is the number of cases matching the filters, `meta.filters` echoes the applied search and "
+            "archive flags, `meta.labels_resolved` names each requested label, and `fields` projects every "
+            "case onto the listed keys.",
             _schema(
                 {
                     **list_schema["properties"],
                     "suite_id": ID,
                     "search": {
                         "type": "string",
-                        "description": "Case-sensitive name substring; an empty first page retries once with ё replaced by е",
+                        "description": "Case-sensitive name substring; set search_case_insensitive=true for Unicode casefolded matching",
+                    },
+                    "search_case_insensitive": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Match the case name substring with Unicode casefolding across the selected archive scope",
                     },
                     "labels": {
                         "type": "string",
-                        "description": "Project label names or IDs, comma-separated; unknown names fail with not_found",
+                        "description": "Project label names or IDs, comma-separated; unknown names or IDs fail with not_found",
                     },
                     "is_archive": {
                         "type": "boolean",
                         "default": False,
-                        "description": "Include archived cases in the selection",
+                        "description": "Include archived cases alongside active cases",
                     },
                     "archived_only": {
                         "type": "boolean",
                         "default": False,
-                        "description": "Return only archived cases; the upstream selection includes archived cases first",
+                        "description": "Return only archived cases; implies archived selection",
                     },
                     "fields": {
                         "type": "array",
@@ -232,7 +323,10 @@ def tool_definitions() -> list[types.Tool]:
             "testy_plan_tests_list",
             "List plan-test records of the whole plan subtree, or of one plan when direct is true. "
             "`fields` projects each record; compact is id, case (id and name), name, and plan. "
-            "Large pages without a projection may be truncated by the caller.",
+            "Pagination is local: `page` and `page_size` slice the resolved record list, `meta.total` is "
+            "the number of records, `meta.next_page` is the next page number as an integer, and a page "
+            "beyond the last one returns an empty list with the same total. Large pages without a "
+            "projection may be truncated by the caller.",
             _schema(
                 {
                     "plan_id": ID,
@@ -327,58 +421,14 @@ def tool_definitions() -> list[types.Tool]:
             "Use step_patches for one-step edits or to delete a step with remove: true — a removal requires "
             "confirmation equal to case_id and renumbers the remaining steps from 1; dry_run inspects the "
             "compact diff without PUT; steps entries without id append new steps (existing ids must stay). "
-            "The attributes object is replaced as a whole, not merged; unknown patch keys are rejected.",
+            "The patch accepts every mutable case field (name, suite, setup, scenario, expected, teardown, "
+            "estimate, description, is_steps, is_archive, attributes, attachments, labels, steps, auto_name, "
+            "step_patches). The attributes object is replaced as a whole, not merged; unknown patch keys are "
+            "rejected.",
             _schema(
                 {
                     "case_id": ID,
-                    "patch": {
-                        "type": "object",
-                        "properties": {
-                            "name": {"type": ["string", "null"]},
-                            "description": {"type": ["string", "null"]},
-                            "setup": {"type": ["string", "null"]},
-                            "scenario": {"type": ["string", "null"]},
-                            "expected": {"type": ["string", "null"]},
-                            "teardown": {"type": ["string", "null"]},
-                            "estimate": {"type": ["number", "string", "null"]},
-                            "attributes": {"type": "object"},
-                            "labels": {"type": "array"},
-                            "steps": {"type": "array"},
-                            "step_patches": {
-                                "type": "array",
-                                "minItems": 1,
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "step_id": ID,
-                                        "patch": {"type": "object"},
-                                        "remove": {"type": "boolean", "default": False},
-                                        "attachments": {
-                                            "oneOf": [
-                                                {"type": "string", "enum": ["preserve", "clear"]},
-                                                {
-                                                    "type": "object",
-                                                    "properties": {
-                                                        "mode": {"type": "string", "enum": ["replace"]},
-                                                        "ids": {"type": "array", "items": ID},
-                                                    },
-                                                    "required": ["mode", "ids"],
-                                                    "additionalProperties": False,
-                                                },
-                                            ]
-                                        },
-                                    },
-                                    "required": ["step_id"],
-                                    "anyOf": [
-                                        {"required": ["patch"]},
-                                        {"properties": {"remove": {"const": True}}, "required": ["remove"]},
-                                    ],
-                                    "additionalProperties": False,
-                                },
-                            }
-                        },
-                        "additionalProperties": False,
-                    },
+                    "patch": _case_patch_schema(),
                     "expected_version": VERSION,
                     "dry_run": {"type": "boolean", "default": False},
                     "confirmation": {"type": "string"},
@@ -389,7 +439,8 @@ def tool_definitions() -> list[types.Tool]:
         _tool(
             "testy_case_update_batch",
             "Apply case updates sequentially and return a compact per-case diff; no rollback is attempted. "
-            "Step removal inside an update requires confirmation equal to the case id.",
+            "Each item uses the same closed patch schema as testy_case_update, so unknown patch keys are "
+            "rejected. Step removal inside an update requires confirmation equal to the case id.",
             _schema(
                 {
                     "updates": {
@@ -399,7 +450,7 @@ def tool_definitions() -> list[types.Tool]:
                             "type": "object",
                             "properties": {
                                 "case_id": ID,
-                                "patch": {"type": "object"},
+                                "patch": _case_patch_schema(),
                                 "expected_version": VERSION,
                                 "confirmation": {"type": "string"},
                             },
@@ -545,9 +596,11 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_autotest_metadata_sync",
-            "Bind a case to its autotest in one verified write: set attributes.auto_name, apply status:auto, and, "
-            "when replace_status_new is true and the case carries status:new, replace it with status:rev; every "
-            "other label is preserved and a concurrent change blocks the write.",
+            "Bind a case to its autotest in one verified write: set attributes.auto_name, ensure the "
+            "project label resolved as the automation role, and, when replace_status_new is true and "
+            "the case carries the manual_unreviewed role, replace it with the reviewed role; controlled "
+            "candidate spellings are auto/status:auto, new/status:new, and rev/status:rev. Every other "
+            "label is preserved, and missing or ambiguous project mappings block the write.",
             _schema(
                 {
                     "case_id": ID,
@@ -561,7 +614,9 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_review_finish",
-            "Finish the review of one case: remove status:new, add status:rev, and preserve every other label.",
+            "Finish the review of one case: resolve the project-scoped manual_unreviewed and reviewed "
+            "roles, remove the former and add the latter by label id, and preserve every other label. "
+            "Missing or ambiguous role mappings block the write.",
             _schema(
                 {"case_id": ID, "expected_version": VERSION, "dry_run": {"type": "boolean"}},
                 ["case_id", "expected_version"],
@@ -652,8 +707,9 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_comment_list",
-            "List comments attached to an object. Deleted comments remain in the response as the placeholder "
-            "`Comment was deleted` with `deleted_at` set; they are not filtered out.",
+            "List comments attached to an object. A soft-deleted comment stays in the response with the "
+            "placeholder content `Comment was deleted`, `deleted_at` set, and `deleted: true`; such rows are "
+            "never filtered out and keep `total` and the history intact.",
             _schema(
                 {
                     "model": {"type": "string", "enum": ["testcase", "test", "testresult", "testplan"]},
@@ -916,8 +972,10 @@ def tool_definitions() -> list[types.Tool]:
         _tool(
             "testy_attachment_list",
             "List attachments for a project; MIME is exposed as `file_extension`, `content_type` may be null, "
-            "`name` and `filename` duplicate each other, file contents are never downloaded, and page/page_size "
-            "are applied by the plugin with meta.total returned.",
+            "`name` and `filename` duplicate each other, file contents are never downloaded. The plugin reads "
+            "the full upstream attachment list once and slices it locally: `page` and `page_size` select the "
+            "slice, `meta.total` is the number of attachments, `meta.next_page` is the next page number as an "
+            "integer, and a page beyond the last one returns an empty list with the same total.",
             list_schema,
             read_only=True,
         ),
@@ -959,7 +1017,11 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_result_list",
-            "List results for a plan-test record.",
+            "List one page of results for a plan-test record. The plugin reads the full upstream result "
+            "list once and slices it locally: `page` and `page_size` (capped at 200) select the slice, "
+            "`meta.total` is the number of results, `meta.next_page` is the next page number as an "
+            "integer, and a page beyond the last one returns an empty list with the same `total` instead "
+            "of an error. Every returned result carries `version` for a safe delete.",
             _schema({"test_id": ID, "page": PAGE, "page_size": PAGE_SIZE}, ["test_id"]),
             read_only=True,
         ),
@@ -1005,7 +1067,9 @@ def tool_definitions() -> list[types.Tool]:
             "testy_project_list",
             "List available projects. `cases_count` counts non-archived cases only; `is_visible` means listed "
             "to the current user, `is_private` means not public, and `is_manageable` means the current user may "
-            "manage the project. When `project_id` is supplied, filtering is local in the plugin and returns one record.",
+            "manage the project. When `project_id` is supplied the plugin scans the full project collection "
+            "and returns that record with `total` 1 and a null `next_page`, regardless of its position on the "
+            "requested page; an unknown id returns an honest empty list with `total` 0.",
             list_schema,
             read_only=True,
         ),
@@ -1020,16 +1084,15 @@ def _success(
 ) -> types.CallToolResult:
     """Собирает структурированный успешный ответ MCP"""
 
-    if project_id is None and isinstance(data, dict):
-        project = data.get("project_id", data.get("project"))
-        project_id = project.get("id") if isinstance(project, dict) else project
+    if project_id is None:
+        project_id = _configured_project_id(service)
     meta = {
-        "project_id": project_id or service.client.config.project_id,
+        "project_id": project_id,
         "source": "live",
         "next_page": data.get("next_page") if isinstance(data, dict) else None,
     }
     if isinstance(data, dict):
-        for key in ("total", "labels_resolved"):
+        for key in ("total", "labels_resolved", "filters"):
             if key in data:
                 meta[key] = data[key]
     if isinstance(data, dict) and data.get("verification_status") == "mismatch":

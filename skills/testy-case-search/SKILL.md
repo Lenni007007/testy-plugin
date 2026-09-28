@@ -1,6 +1,6 @@
 ---
 name: testy-case-search
-description: Shipped by the testy plugin and needs its MCP server. Search Testy cases for one mode: `manual`, `auto`, or a project label named in the request. Use when a user asks which Testy cases to automate next, which reviewed cases should get an autotest, or wants a Testy case list by status or by any label of the project. Reports case IDs, suites, titles, creators, and a cross-check with the automation codebase when it is present. Read-only.
+description: Shipped by the testy plugin and needs its MCP server. Search Testy cases for one mode: `manual`, `auto`, or a project label named in the request. Manual and auto are semantic lifecycle roles resolved from the project's full label dictionary; project-label mode uses the exact requested project name. Reports case IDs, suites, titles, creators, and a cross-check with the automation codebase when it is present. Read-only.
 compatibility: Requires the testy plugin: its MCP server provides the case, label, suite, history, and coverage tools this skill calls.
 ---
 
@@ -14,8 +14,8 @@ Accept exactly one mode; every other parameter is optional and mode-scoped:
 
 | Mode | Criterion | Author filter |
 | --- | --- | --- |
-| `manual` | has the project's `status:new` label, neither the `status:rev` nor the `status:auto` one | must not be the current user |
-| `auto` | has the project's `status:rev` label, not the `status:auto` one | not filtered |
+| `manual` | has the project's uniquely resolved `manual_unreviewed` label, neither the uniquely resolved `reviewed` nor `automation` one | must not be the current user |
+| `auto` | has the project's uniquely resolved `reviewed` label, not the `automation` one | not filtered |
 | project label (`--label <name>`, or `--mode label --label <name>`) | has the label `<name>` exactly as the project spells it | not filtered |
 
 The status words above name canonical roles, not fixed label names: the project defines which label plays each role, and `--label` takes a name from that same project dictionary. Archived cases (`is_archive`) are excluded in every mode.
@@ -41,8 +41,8 @@ Resolve the mode from the request before running anything, in this order:
 1. a label request — `--label <name>` or `--mode label` — selects the project-label mode; the name is taken from the project dictionary and is never prefixed or normalized;
 2. an explicit mode word — `manual`, `auto`, `--mode manual`, `--mode auto`;
 3. the intent, when no mode word is present:
-   - "which cases to automate next", "automation candidates", `status:new` → `manual`;
-   - "which cases are waiting for an autotest", "reviewed cases", `status:rev` → `auto`;
+   - "which cases to automate next", "automation candidates", or an unreviewed/manual intent → `manual`;
+   - "which cases are waiting for an autotest", "reviewed cases", or a reviewed intent → `auto`;
    - "cases with the label <name>", "cases labelled <name>" → the project-label mode with that name;
 4. otherwise ask which of the three modes to run and name all three criteria. Never run more than one mode in one response and never pick a mode silently.
 
@@ -50,7 +50,7 @@ Arguments reach the skill as free text: `/skill:testy-case-search manual --suite
 
 ### Поиск по подстроке имени
 
-Если запрос просит найти кейсы по части имени, используй `testy_case_list` с `search`: сопоставление регистрозависимое. Выполни варианты в порядке «как в запросе», «с первой буквы в нижнем регистре», «полностью в верхнем регистре», убирая дубликаты вариантов. Явно реши и сообщи, включать ли архив: `is_archive` включает архивные в выборку, `archived_only` оставляет только архивные; по умолчанию архивные исключены. Если все варианты дали пустой результат, подтверди пустоту вторым запросом с независимым регистровым вариантом, а не объявляй отсутствие кейсов по одному ответу.
+Если запрос просит найти кейсы по части имени, используй `testy_case_list` с `search` и `search_case_insensitive: true`. Этот режим сопоставляет имя Unicode-регистронезависимо и нормализует `ё`/`е`; перебирать варианты регистра не нужно. `meta.filters` в ответе повторяет применённый поиск и область архива, поэтому контрольные подстроки не нужны. `is_archive: true` включает активные и архивные кейсы, а `archived_only: true` оставляет только архивные. Для вопроса о наличии кейсов в проекте сделай не больше двух поисковых запросов: один по активным кейсам и один с `archived_only: true`; затем, если нужен контекст размера области, выполни один `testy_case_stats(group_by="is_archive")`. Не перебирай регистр, синонимы, контрольные подстроки или варианты написания сверх пользовательского запроса.
 
 ## Required Context
 
@@ -75,8 +75,8 @@ A name the project dictionary does not contain is not a filter to drop: `testy_c
 ## Workflow
 
 1. Resolve the mode per the rules above and the project the run is scoped to; when the request names a project, pass its id as `project_id` to every tool call instead of letting the configured default decide.
-2. In the project-label mode, resolve the requested name through `testy_label_list` first and stop on a name the dictionary does not contain.
-3. Read the candidates through `testy_case_list`: the probe label (the project's `status:new` label for `manual`, its `status:rev` label for `auto`, the resolved label for the project-label mode), the suite filter when one is given, `page_size` up to 200, and the next page until `next_page` is empty. Keep the count of cases read with the probe label.
+2. Read the complete project label dictionary through `testy_label_list`. For `manual`, match `manual_unreviewed`; for `auto`, match `reviewed` and `automation`; each role must have exactly one candidate among `new`/`status:new`, `rev`/`status:rev`, and `auto`/`status:auto` after strip/casefold. Unknown or ambiguous role mapping is an error, not an empty result. In project-label mode, resolve the requested exact name there without adding a prefix.
+3. Read the candidates through `testy_case_list`: pass the actual uniquely resolved project label name for the selected role or the requested project label, the suite filter when one is given, `page_size` up to 200, and the next page until `next_page` is empty. Keep the count of cases read with the probe label and report `labels_resolved`.
 4. Filter locally, because a label filter is a union: drop archived cases and every case whose `labels` fail the mode criterion.
 5. In `manual` without `--include-mine`, resolve each surviving candidate's creator through `testy_case_history` and drop the cases created by the current user, keeping their IDs for the report.
 6. Cross-check the codebase with the bundled script: a candidate whose ID is already bound there is not a candidate. Report those separately as label lag, because the plugin's `testy-autotest-metadata` skill owns Testy metadata synchronization; this skill never relabels a case. When the codebase has no `tests/` tree, report the cross-check as skipped.
@@ -85,12 +85,12 @@ A name the project dictionary does not contain is not a filter to drop: `testy_c
 
 ## Output
 
-Report in Russian, shaped by `references/case_search_standard.md`: the mode criterion actually applied — in the project-label mode the requested name and the label id it resolved to — the project and suite scope queried, the number of cases read with the probe label, the matches as `TC-<id> | <suite id and name> | <case title>`, the cross-check outcome, and, for an empty result, the distribution of the project's labels over the cases read, so an empty answer is never confused with "nothing left".
+Report in Russian, shaped by `references/case_search_standard.md`: the mode criterion actually applied, every lifecycle role and actual project label name/id resolved for that mode, the project and suite scope queried, the number of cases read with the probe label, the matches as `TC-<id> | <suite id and name> | <case title>`, the cross-check outcome, and, for an empty result, the distribution of the project's labels over the cases read, so an empty answer is never confused with "nothing left".
 
 ## Rules
 
 - Never write to Testy: no label, case, or plan is added, removed, or rewritten, and the metadata binding belongs to `testy-autotest-metadata`.
-- Never invent a label name and never guess a prefix: resolve the name through `testy_label_list`, and report the exact `not_found` code and message when the project does not define it.
+- Never invent a label name, silently drop an unknown name, or guess a prefix: resolve against the full project dictionary with the controlled candidate spellings, and report the exact `not_found` or `ambiguous` failure when a role or requested name does not resolve uniquely.
 - Never call a case unautomated from the label alone when the codebase cross-check found its binding ID; report both facts.
 - Never report an empty result without the count of cases read and the label distribution behind it, and never page the whole project to obtain that distribution: `testy_case_stats` answers it in one call.
 - Never let a run answer for the configured project when the request names another one: pass `project_id` explicitly, and report the project the answer is about.

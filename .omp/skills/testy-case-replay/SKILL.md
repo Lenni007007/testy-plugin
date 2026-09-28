@@ -54,25 +54,38 @@ the binding before launching a session.
    the checkout directly; otherwise the checkout is installed into an isolated
    `OMP_PROFILE` and the runner launches `--profile testy-replay`. In profile mode every
    change under `testy-mcp/` or `skills/` needs a plugin version bump and
-   `plugin install --force`, because the plugin cache is version-keyed.
+   `plugin install --force`, because the plugin cache is version-keyed. Before any case the
+   preflight compares the checkout catalog with the fresh session's `tools/list` by exact
+   name and the checkout capabilities with the session's full `testy_capabilities`; a
+   missing or extra tool or any capability difference exits `stale_plugin`.
 1. Read `references/functionality_map.md` for what the instance exposes and what the
    plugin covers; treat a map row marked `[unverified]` as a hypothesis.
 2. Resolve the binding and check `needs` per case; a missing value skips the case with
    `needs_<field>` instead of guessing an identifier.
-3. Provision the anchor fixture before the first write case with `--provision`: it finds or
-   creates the suite `[replay] fixtures` and the case `[replay] anchor case` with two steps,
-   then writes the case id into the binding. The anchor is reused and stays visible; one-off
-   fixtures are created and removed inside the run, and a write case never touches an entity
-   it did not create.
+3. Provision both fixtures before the first write case with `--provision`: the anchor
+   (suite `[replay] fixtures` and case `[replay] anchor case` with two steps) and the
+   review case carrying the project-resolved `manual_unreviewed` role. Provisioning
+   validates the complete project label dictionary and records the proof — sandbox
+   project, anchor and review case ids, resolved role name — in the binding; an unusable
+   dictionary or fixture is `provision_invalid`, and a missing or stale review fixture
+   skips a dependent case with `needs_manual_unreviewed_case` without any write. The
+   anchor is reused and stays visible; one-off fixtures are created and removed inside the
+   run, and a write case never touches an entity it did not create.
 4. Run the corpus: `uv run --project testy-mcp python
    .omp/skills/testy-case-replay/scripts/replay_runner.py --repo-root . --cases
    .omp/skills/testy-case-replay/cases.jsonl --binding <file> --out <dir>
-   [--stage <n>] [--case <id>]... [--allow-write]`. A write run is bracketed by two
-   read-only sandbox snapshots, and a difference between them fails the run.
-5. Read `<out>/summary.json`: per-case `status`, `mcp_calls`, `violations`, and `review`;
-   per-case detail in `<out>/<id>/report.json` and the verbatim answer in
+   [--stage <n>] [--case <id>]... [--allow-write] [--allow-irreversible]`. A write run is
+   bracketed by two read-only sandbox snapshots, and a difference between them fails the
+   run; an interrupted run is re-checked with `--snapshot`, whose gate passes only on
+   `status == "clean"` — `no_baseline` is not proof of a clean sandbox. `--allow-write`
+   alone skips an irreversible case with `irreversible_write_blocked`;
+   `--allow-irreversible` requires `--allow-write`, and once an irreversible case runs the
+   runner invalidates the binding and every later write case is `binding_invalidated` until
+   a fresh `--provision`.
+5. Read `<out>/summary.json`: per-case `status`, `reason`, `mcp_calls`, `violations`, and
+   `review`; per-case detail in `<out>/<id>/report.json` and the verbatim answer in
    `<out>/<id>/answer.md`. Read `coverage.observed` for what was really exercised and
-   `sandbox` for the before/after state.
+   `sandbox` for the before/after state and `binding_invalidated`.
 6. Turn the reviews into a verdict table: `закрыто правкой` with the exact fix,
    `не воспроизводится`, `вне scope плагина`, or `стоимость правки выше выгоды`, plus the
    aggregate per class and the cases that left their budget. Findings with `закрыто
@@ -83,12 +96,15 @@ the binding before launching a session.
 The runner prints one JSON object to stdout and exits 0 only for a complete run:
 
 ```
-{"status":"complete","out":"<dir>","launch_mode":"plugin-dir","preflight":{"status":"verified"},"cases":[{"case_id":"...","status":"ran|skipped|failed","mcp_calls":0,"budget":0,"violations":[],"review":{"verdict":"sufficient|issues"}}],"coverage":{"tools_total":72,"declared":{"covered":[],"uncovered":[]},"selected_declared":{"covered":[],"uncovered":[]},"observed":{"covered":[],"uncovered":[]}},"sandbox":{"before":{},"after":{}},"totals":{"mcp_calls":0,"violations":0,"skipped":0,"failed":0},"errors":[]}
+{"status":"complete","out":"<dir>","launch_mode":"plugin-dir","preflight":{"status":"verified"},"cases":[{"case_id":"...","status":"ran|skipped|failed","mcp_calls":0,"budget":0,"violations":[],"review":{"verdict":"sufficient|issues"}}],"coverage":{"tools_total":74,"declared":{"covered":[],"uncovered":[]},"selected_declared":{"covered":[],"uncovered":[]},"observed":{"covered":[],"uncovered":[]}},"sandbox":{"before":{},"after":{},"binding_invalidated":false},"totals":{"mcp_calls":0,"violations":0,"skipped":0,"failed":0},"errors":[]}
 ```
 
 `status` is `complete` when every selected case finished or was skipped by an explicit
-`needs_*` or `needs_authorization` reason, and `incomplete` with `errors[]` when a case
-failed to launch, a preflight refused the run, or the sandbox drifted. Violations never
+reason — `needs_*`, `needs_authorization`, `irreversible_write_blocked`,
+`write_phase_stopped`, `binding_invalidated`, or `upstream_outage` — and `incomplete` with
+`errors[]` when a case failed to launch, a preflight refused the run, a write escaped the
+sandbox, the binding was invalidated by an irreversible write, or the sandbox drifted.
+Violations never
 change the exit code: they are a measurement, not a runner failure. Coverage is reported in
 three views — `declared` (the corpus), `selected_declared` (this selection), and `observed`
 (the tools actually invoked) — and only `observed` says what the run really exercised.
@@ -98,7 +114,13 @@ three views — `declared` (the corpus), `selected_declared` (this selection), a
 - Never put a credential, a project id, a case id, or an artifact inside the repository;
   the corpus is project-free and the binding lives outside.
 - Never run a `group=write` case without `--allow-write`, and never write outside the
-  sandbox project and the replay fixtures.
+  sandbox project and the replay fixtures. The write phase is refused outright with
+  `write_outside_sandbox` when `sandbox_project_id` equals the configured default project,
+  and the same violation stops the run when a write call names another project.
+- Never run an irreversible case without both `--allow-write` and `--allow-irreversible`;
+  `--allow-write` alone skips it with `irreversible_write_blocked`. After such a case runs,
+  the binding is invalidated on purpose and the remaining write cases are
+  `binding_invalidated` until a fresh `--provision`.
 - Never change or delete a foreign entity: a write case touches only what it created, and the
   anchor fixture is the one exception that the replay owns and restores.
 - Never trust the agent's restore report alone: the before/after sandbox snapshots are the

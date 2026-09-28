@@ -6,14 +6,19 @@ Normative facts and report requirements for the `testy-case-search` skill. The p
 
 These facts define the implementation; do not re-derive them from inference:
 
-- `testy_case_list` accepts `labels` as comma-separated names or IDs; names resolve to project label IDs and unknown names fail with `not_found`;
-- label names belong to the project and are read from `testy_label_list`: no `status:` prefix is part of the contract, and the same role can carry a different name in another project. Resolve every name against the project dictionary before filtering;
-- a label request that matches no name is an error, not an empty result: report the exact `not_found` code and its message instead of a zero count;
+- `testy_label_list` returns the complete project-scoped `id`/`name` dictionary; resolve lifecycle roles with only these controlled candidate spellings: `manual_unreviewed` = `new` or `status:new`, `reviewed` = `rev` or `status:rev`, `automation` = `auto` or `status:auto`. Normalize only `str(name).strip().casefold()`.
+- Every requested role must match exactly one dictionary entry. Zero matches fail with `not_found`; multiple matches fail with `ambiguous`; neither case is an empty result and the resolver never chooses a first or last match.
+- Pass the actual uniquely resolved project label name to `testy_case_list`, and report the resolved `{id,name}` entries as `labels_resolved`. A name or numeric `id` from another project is unknown in the selected project and fails with `not_found` before any case lookup, so an absent id is never a silently empty page.
 - several labels are combined as a **union (OR)**, so the filter cannot express "has this label and not that label"; select by one label and filter the returned `labels` of each case;
-- `next_page` is a full URL, not a page number: increment the `page` argument and stop when `next_page` is empty;
+- pagination depends on the mode: the plain case list is upstream, so `next_page` is a full URL and the scan stops when it is empty; a list sliced locally for `search_case_insensitive` or `archived_only` returns `next_page` as the next page number, so repeat the same filters with that number and stop on `null`;
 - `page_size` is capped at `200`;
 - a case payload has no author field; the creator comes from `testy_case_history`, where the entry with `action == "Created"` carries `user.username`;
 - no tool returns the authenticated login, and a skill never reads `.env`, the home settings file, or environment variables: the current user's login is a request input.
+- `search` по умолчанию сопоставляет имя регистрозависимо; `search_case_insensitive=true` включает Unicode-регистронезависимое сопоставление и нормализацию `ё`/`е` с сохранением пагинации;
+- `is_archive=true` включает активные и архивные кейсы в выборку, а `archived_only=true` оставляет только архивные и возвращает корректный `total` этой области;
+- `testy_case_list` сортирует выдачу по `id`; для раздельных active/archive результатов нужно выполнить два запроса, потому что `is_archive` не является фильтром только архивных кейсов;
+- Для пустого результата по имени достаточно независимого запроса в другой архивной области и, при необходимости контекста размера проекта, одного `testy_case_stats`; перебор регистра, синонимов и контрольных подстрок не является проверкой запроса и не выполняется.
+- `meta.filters` возвращает эхо применённых `search`, `search_case_insensitive`, нормализованной строки и флагов архивной области; по этому эху не нужны диагностические контрольные запросы;
 
 ## Report standard
 

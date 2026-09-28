@@ -45,20 +45,22 @@ Never invent steps, expected results, parameters, or preconditions the payload d
 
 ## Label lifecycle
 
-The three names below are canonical roles, not fixed label names: each names the part a project label plays, and the project defines which label plays it. Resolve label names against the project through `testy_label_list` before matching, filtering, or reporting one; never assume a prefix, and never treat a name the project does not define as a label.
+Testy returns the full project-scoped label dictionary as `id`/`name` definitions. The three lifecycle entries below are semantic roles, not universal names. Resolve all three roles from that dictionary before matching, filtering, or reporting one; normalize only `str(name).strip().casefold()`. Do not infer a role from a prefix or from a label belonging to another project.
 
-| Label | State |
-| --- | --- |
-| `status:new` | manual case, not reviewed |
-| `status:rev` | reviewed |
-| `status:auto` | automated |
+| Role | Candidate spellings | State |
+| --- | --- | --- |
+| `manual_unreviewed` | `new`, `status:new` | manual case, not reviewed |
+| `reviewed` | `rev`, `status:rev` | reviewed |
+| `automation` | `auto`, `status:auto` | automated |
 
-`attributes.auto_name` holds the autotest function name bound to the case. Status labels have exactly two writers, and both preserve every other label:
+Each role must resolve to exactly one project label. Zero matches block with `not_found`; more than one match blocks with `ambiguous`; the resolver never picks the first or last match. Labels outside the candidate spellings are unrelated and must be preserved. Returned writes report the project's actual label names.
 
-- the `testy-autotest-metadata` skill through `testy_autotest_metadata_sync` writes `auto_name` and the autotest state: it ensures `status:auto` and, on explicit request, replaces `status:new` with `status:rev`;
-- the `testy-review-finish` skill through `testy_case_review_finish` writes the review transition alone: it removes `status:new` and adds `status:rev` without touching `auto_name`.
+`attributes.auto_name` holds the autotest function name bound to the case. Lifecycle labels have exactly two writers, and both preserve every unrelated label:
 
-No other tool or skill edits these by hand: `testy_case_update`, `testy_case_labels_add`, and `testy_case_labels_remove` are never used for the status labels.
+- the `testy-autotest-metadata` skill through `testy_autotest_metadata_sync` writes `auto_name` and the automation role; when `replace_status_new` is true, it replaces the manual_unreviewed role with the reviewed role;
+- the `testy-review-finish` skill through `testy_case_review_finish` writes the manual_unreviewed → reviewed transition alone without touching `auto_name`.
+
+No other tool or skill edits these roles by hand: `testy_case_update`, `testy_case_labels_add`, and `testy_case_labels_remove` are never used for lifecycle labels.
 
 ## Canonical links
 

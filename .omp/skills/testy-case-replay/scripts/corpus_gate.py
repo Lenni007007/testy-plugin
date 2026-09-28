@@ -16,6 +16,42 @@ if str(SCRIPTS) not in sys.path:
 import replay_runner as rr  # noqa: E402
 
 
+REVIEW_FIXTURE_NEED = "binding.review_case_id"
+
+
+def need_values(case: dict) -> list[str]:
+    """Возвращает нужды кейса одним списком независимо от формы записи"""
+
+    needs = case.get("needs")
+    if isinstance(needs, str):
+        return [needs]
+    return [str(item) for item in (needs or [])]
+
+
+def fixture_errors(case: dict) -> list[str]:
+    """Проверяет строгий контракт fixture: обратимый кейс либо только review-фикстура"""
+
+    identifier = case["id"]
+    if case.get("group") != "write":
+        return []
+    fixture = case.get("fixture")
+    if not isinstance(fixture, dict):
+        return [f"{identifier}: a write case needs a fixture block"]
+    reversible = fixture.get("reversible")
+    if not isinstance(reversible, bool):
+        return [f"{identifier}: fixture.reversible must be a boolean"]
+    if reversible:
+        return []
+    errors: list[str] = []
+    if fixture.get("uses_anchor") is not False:
+        errors.append(f"{identifier}: an irreversible case must set fixture.uses_anchor to false")
+    if fixture.get("creates"):
+        errors.append(f"{identifier}: an irreversible case must not create fixtures")
+    if need_values(case) != [REVIEW_FIXTURE_NEED]:
+        errors.append(f"{identifier}: an irreversible case may only need {REVIEW_FIXTURE_NEED}")
+    return errors
+
+
 def check(*, catalog: dict, cases_path: Path) -> dict:
     """Собирает отчёт о согласованности корпуса и каталога"""
 
@@ -31,14 +67,8 @@ def check(*, catalog: dict, cases_path: Path) -> dict:
     for case in cases:
         if int(case["budget"]) < 1:
             errors.append(f"{case['id']}: budget must be at least 1")
-        if case.get("group") == "write":
-            fixture = case.get("fixture")
-            if not isinstance(fixture, dict):
-                errors.append(f"{case['id']}: a write case needs a fixture block")
-            elif "reversible" not in fixture:
-                errors.append(f"{case['id']}: fixture.reversible is required")
-        needs = case.get("needs")
-        for item in [needs] if isinstance(needs, str) else (needs or []):
+        errors.extend(fixture_errors(case))
+        for item in need_values(case):
             if not str(item).startswith("binding."):
                 errors.append(f"{case['id']}: needs must name a binding field")
     return {

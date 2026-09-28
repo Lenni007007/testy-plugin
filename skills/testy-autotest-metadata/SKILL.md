@@ -1,12 +1,12 @@
 ---
 name: testy-autotest-metadata
-description: Shipped by the testy plugin and needs its MCP server. Bind a Testy case to its autotest in one verified write: set the auto_name attribute, apply the status:auto label, and, on request, replace status:new with status:rev while preserving every other label. Use when a user asks to bind an autotest to a case, update auto_name, apply status:auto, replace status:new with status:rev, or verify autotest metadata after automation.
+description: Shipped by the testy plugin and needs its MCP server. Bind a Testy case to its autotest in one verified write: set the auto_name attribute, resolve and apply the project automation role, and, on request, replace the project manual_unreviewed role with the reviewed role while preserving every unrelated label. Use when a user asks to bind an autotest to a case, update auto_name, complete the automation transition, or verify autotest metadata after automation.
 compatibility: Requires the testy plugin: its MCP server provides the testy_autotest_metadata_sync tool this skill calls.
 ---
 
 # Testy Autotest Metadata
 
-Synchronize the autotest metadata of one Testy case through a single verified write. This skill is the only owner of that write: never reach for `testy_case_update`, `testy_case_labels_add`, or `testy_case_labels_remove` to change `auto_name` or the status labels by hand.
+Synchronize the autotest metadata of one Testy case through a single verified write. This skill is the only owner of that write: never reach for `testy_case_update`, `testy_case_labels_add`, or `testy_case_labels_remove` to change `auto_name` or lifecycle labels by hand.
 
 ## Input
 
@@ -16,9 +16,9 @@ Accept exactly three inputs and refuse the request when one is missing instead o
 | --- | --- |
 | `case_id` | the Testy testcase ID being automated |
 | `auto_name` | the autotest function name bound to the case, non-blank, stored exactly as given |
-| `replace_status_new` | explicit `true` or `false` — never default it |
+| `replace_status_new` | explicit `true` or `false` — a semantic decision about the manual_unreviewed → reviewed transition |
 
-`replace_status_new` is a caller decision, not an inference: `true` means the case left manual review, so an existing `status:new` is replaced by `status:rev`. When the case does not carry `status:new`, `true` changes nothing beyond the rest of the sync and the result reports `status_new_replaced: false`.
+`replace_status_new` is a caller decision, not a label name and not an inference: `true` means the case left manual review, so an existing project label resolved as `manual_unreviewed` is replaced by the label resolved as `reviewed`. When the case does not carry the resolved manual_unreviewed id, `true` changes nothing beyond the rest of the sync and the result reports `status_new_replaced: false`.
 
 ## Testy access
 
@@ -26,7 +26,7 @@ Read the connection context with `testy_config` before the first call. If `confi
 
 There is no fallback transport. When the tool is unavailable, returns `configuration_error`, or fails, report that exact failure immediately and stop: never finish the sync through another tool, another client, or an HTTP call.
 
-Call only `testy_autotest_metadata_sync` with the three inputs. The server owns everything else: the immediate fresh read, the concurrency token, label-name resolution over the whole project label list, complete label preservation, the single write, and the final comparison.
+Call only `testy_autotest_metadata_sync` with the three inputs. The server owns everything else: the immediate fresh read, the concurrency token, resolution of all three lifecycle roles against the complete project label dictionary, complete label preservation, the single write, and the final comparison.
 
 ### Откат привязки
 
@@ -37,7 +37,7 @@ Call only `testy_autotest_metadata_sync` with the three inputs. The server owns 
 1. Resolve the three inputs; ask for the missing ones when the request is incomplete.
 2. Read `testy_config`.
 3. Call `testy_autotest_metadata_sync` once.
-4. On success, report the structured result verbatim: `status`, `case_id`, `auto_name`, the final `labels`, `status_new_replaced`, `changed_fields`, `version`, and the returned `proof` line.
+4. On success, report the structured result verbatim: `status`, `case_id`, `auto_name`, the final project label `labels` as returned, `status_new_replaced`, `changed_fields`, `version`, and the returned `proof` line.
 5. On an error, normalize it and stop.
 
 ## Output
@@ -54,13 +54,13 @@ Blocked result, built from the MCP error and printed as one JSON object:
 {"status":"blocked","case_id":<input id>,"code":"<error code>","message":"<safe message>","retryable":true|false}
 ```
 
-Follow either result with the canonical proof line for a verified sync, or with `metadata sync blocked: <exact safe external failure>` for a blocked one. The safe external failure is the error's `message`; when the error carries no service `data` — a schema-level validation error, for example — use the message as it arrives and never invent a stage or a `partial_mutation`.
+Follow either result with the canonical proof line for a verified sync, or with `metadata sync blocked: <exact safe external failure>` for a blocked one. The safe external failure is the error's `message`; when the error carries service `data`, preserve its `stage`, `partial_mutation`, and safe role-resolution details, and when it carries no service `data` — a schema-level validation error, for example — use the message as it arrives and never invent diagnostics.
 
 ## Rules
 
 - Never retry a blocked result, and never retry after a `conflict`: the case changed under the caller, so re-read the case and ask the user before another attempt.
 - Never claim completion after a blocked result, and never report a `partial_mutation` value the error did not carry.
-- Never widen the write: this tool removes only `status:new`, and only when `replace_status_new` is true and the case carries that label.
+- Never widen the write: this tool removes only the resolved manual_unreviewed label id, and only when `replace_status_new` is true and the case carries that id.
 - Never edit the case through any other tool to "finish" a blocked sync.
 - Report the returned `version` as the case's version after the sync; a missing version is a server-side verification failure, not something to fill in.
 

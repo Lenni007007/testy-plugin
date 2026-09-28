@@ -1,12 +1,12 @@
 ---
 name: testy-review-finish
-description: Shipped by the testy plugin and needs its MCP server. Close the review of one Testy case: remove status:new, add status:rev, set the passed-or-failed status of the case's plan-test record, and optionally add a plan-test comment. Use when a user asks to finish a case review, replace status:new with status:rev, mark a reviewed case passed or failed in its test plan, or record a review comment.
+description: Shipped by the testy plugin and needs its MCP server. Close the review of one Testy case: resolve and transition the project's manual_unreviewed role to reviewed, set the passed-or-failed status of the case's plan-test record, and optionally add a plan-test comment. Use when a user asks to finish a case review, close the manual-to-reviewed transition, mark a reviewed case passed or failed in its test plan, or record a review comment.
 compatibility: Requires the testy plugin: its MCP server provides the case, plan-test, status, and comment tools this skill calls.
 ---
 
 # Testy Review Finish
 
-Close the review of one Testy case. This skill is the only owner of the review transition: it removes `status:new`, adds `status:rev`, and preserves every other label through `testy_case_review_finish`, then writes the review outcome into the plan-test record that holds the case. Never edit the status labels by hand through `testy_case_update`, `testy_case_labels_add`, or `testy_case_labels_remove`.
+Close the review of one Testy case. This skill is the only owner of the review transition: it resolves the project-scoped manual_unreviewed and reviewed roles, removes the former label id, adds the latter label id, and preserves every unrelated label through `testy_case_review_finish`, then writes the review outcome into the plan-test record that holds the case. Never edit lifecycle labels by hand through `testy_case_update`, `testy_case_labels_add`, or `testy_case_labels_remove`.
 
 ## Input
 
@@ -20,11 +20,11 @@ These inputs are request text: the skill resolves them from what the user wrote,
 
 Refuse instead of guessing:
 
-- Ask the user and stop when the case carries any label other than `status:new` and `status:rev`. List those labels and require an explicit confirmation before touching them.
-- Ask a separate, explicit question when the case carries `status:auto`, and recommend refusing the review finish: the autotest metadata already owns that label.
+- Ask the user and stop when the case carries any label outside the resolved `manual_unreviewed` and `reviewed` roles. List those actual project label names and require an explicit confirmation before touching them.
+- Ask a separate, explicit question when the case carries the resolved `automation` role, and recommend refusing the review finish: the autotest metadata already owns that label.
 - Ask which plan to use when `testy_case_tests` returns more than one plan-test record; never pick one silently.
 - Never invent a missing `case_id`, status, or plan.
-- A case that already carries `status:rev` is a `no_change` result — a success, not an error.
+- A case that already carries the resolved `reviewed` role is a `no_change` result — a success, not an error.
 
 ## Testy access
 
@@ -47,8 +47,8 @@ The server owns the write: it re-reads the case, checks the `expected_version` y
 ## Workflow
 
 1. Call `testy_config`. When `configured` is `false`, name `settings_template`, `TESTY_URL`, and `TESTY_PROJECT_ID`, then stop.
-2. Fresh read the case with `testy_case_get`; record its `version` and its labels.
-3. Label gate: the only expected labels are `status:new` (removed) and `status:rev` (added). Show the user every other label and require an explicit confirmation; ask a separate question when `status:auto` is present. Without confirmation, stop.
+2. Fresh read the case with `testy_case_get`; record its `version` and its actual project label names.
+3. Label gate: use the server's project-scoped semantic resolution. The expected transition removes the resolved `manual_unreviewed` label and adds the resolved `reviewed` label; show the user every unrelated actual label and require explicit confirmation, and ask a separate question when the resolved `automation` label is present. Missing or ambiguous role resolution blocks before any write.
 4. Call `testy_case_tests(case_id)`. One record: use it. More than one: show the plans and ask. None: stop.
 5. Obtain explicit authorization for the three writes — labels, plan status, comment — before the first write.
 6. Call `testy_case_review_finish(case_id, expected_version=<version from step 2>, dry_run=true)`, then the same call without `dry_run`. When the user asked for a preview only, stop after `dry_run`.
@@ -61,7 +61,7 @@ The server owns the write: it re-reads the case, checks the `expected_version` y
 Verified result, printed as returned by the tools:
 
 ```
-{"status":"verified","case_id":<id>,"plan_test_id":<id>,"plan_id":<id>,"labels":[...],"removed":["status:new"],"added":["status:rev"],"plan_status":{"status_name":"<имя>","result_id":<id>,"previous_status":<id|null>},"comment_id":<id|null>,"proof":"review finish proof: case=<id>; labels=<...>; version=<token>"}
+{"status":"verified","case_id":<id>,"plan_test_id":<id>,"plan_id":<id>,"labels":[...],"removed":["<manual_unreviewed project label>"],"added":["<reviewed project label>"],"plan_status":{"status_name":"<имя>","result_id":<id>,"previous_status":<id|null>},"comment_id":<id|null>,"proof":"review finish proof: case=<id>; labels=<...>; version=<token>"}
 ```
 
 Blocked result, built from the MCP error and printed as one JSON object:
@@ -74,9 +74,9 @@ Blocked result, built from the MCP error and printed as one JSON object:
 
 - Never write without explicit authorization; state the three writes and get it before the first call.
 - Never retry automatically after a `conflict` or a blocked result: re-read the case and ask the user, because the fresh read no longer matches.
-- Never change the status labels through `testy_case_update`, `testy_case_labels_add`, or `testy_case_labels_remove`.
+- Never change lifecycle labels through `testy_case_update`, `testy_case_labels_add`, or `testy_case_labels_remove`.
 - Never guess the plan or the status: an ambiguous plan or an unknown status is a question, not a default.
-- Preserve every unrelated label; the review transition touches only `status:new` and `status:rev`.
+- Preserve every unrelated label; the review transition touches only the resolved manual_unreviewed and reviewed label ids.
 - Report the partial state after a failure: name each step as verified, not applied, or unknown, and stop there.
 - Claim `verified` only after the tool's own verification by re-reading the written resource; never fill in a version or proof line the tool did not return.
 

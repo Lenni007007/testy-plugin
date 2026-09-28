@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ast
 import copy
 import dataclasses
 import importlib
@@ -247,10 +248,24 @@ def test_capabilities_list_every_exposed_operation():
         "labels_remove",
     ]
     assert "get" in capabilities["status"]
+    assert "get" in capabilities["result"]
     assert "list" in capabilities["suite"]
     assert "get" in capabilities["parameter"]
     assert "get" in capabilities["attachment"]
     assert capabilities["user"] == ["list"]
+
+
+def test_capabilities_meta_reports_the_configured_project_id():
+    client = type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+    service = service_module.TestyService(client)
+    server = server_module.build_server(lambda: service)
+
+    result = invoke(server, "testy_capabilities", {})
+
+    assert result.is_error is False
+    body = result.structured_content
+    assert body["meta"]["project_id"] == 13
+    assert body["data"] == service.capabilities()
 
 
 
@@ -581,7 +596,7 @@ def test_resolve_case_to_plan_test_reads_plan_project_once():
     service = service_module.TestyService(client)
 
     assert service.resolve_case_to_plan_test(7, plan_id=3) == 41
-    assert [call[3] for call in client.calls] == ["plan_get", "plan_tree", "plan_tests_list"]
+    assert [call[3] for call in client.calls] == ["plan_get", "plan_get", "plan_tree", "plan_tests_list"]
 
 
 def test_plan_test_records_walk_whole_plan_subtree():
@@ -820,6 +835,33 @@ def test_plan_tests_list_direct_returns_only_own_records():
         }
     ]
 
+
+def test_plan_tree_reports_a_missing_plan_as_not_found_without_reading_the_hierarchy():
+    class MissingPlanClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+
+        def request(self, _method, _path, *, operation, **_kwargs):
+            self.calls.append(operation)
+            if operation == "plan_get":
+                raise service_module.TestyError("not_found", "Testy resource was not found", operation="plan_get")
+            return {"data": []}
+
+        def close(self):
+            pass
+
+    client = MissingPlanClient()
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.plan_tree(999999999)
+
+    assert exc_info.value.code == "not_found"
+    assert client.calls == ["plan_get"]
+
+
 def test_attachment_list_slices_full_upstream_response_and_reports_total():
     class AttachmentClient:
         config = type("Config", (), {"project_id": 13, "page_size": 100})()
@@ -843,6 +885,56 @@ def test_attachment_list_slices_full_upstream_response_and_reports_total():
     assert [item["id"] for item in last["results"]] == [5]
     assert last["next_page"] is None
     assert all(call[2:4] == (1, 200) for call in client.calls)
+
+
+def test_result_list_slices_full_upstream_response_and_reports_total():
+    class ResultListClient:
+        config = type("Config", (), {"project_id": 13, "page_size": 100})()
+
+        def __init__(self, records):
+            self.records = records
+            self.pages = []
+
+        def request(self, _method, _path, *, operation, **_kwargs):
+            assert operation == "plan_test_get"
+            return {"id": 9, "project": 13, "case": 5}
+
+        def paginate(self, _path, *, params, page, page_size, operation, **_kwargs):
+            assert operation == "result_list"
+            assert params == {"project": 13, "test": 9}
+            self.pages.append(page)
+            return {"results": [dict(item) for item in self.records], "next_page": None}
+
+        def close(self):
+            pass
+
+    records = [{"id": number, "status": 1, "version": number} for number in range(1, 6)]
+    client = ResultListClient(records)
+    service = service_module.TestyService(client)
+
+    first = service.result_list(9, page=1, page_size=2)
+    second = service.result_list(9, page=2, page_size=2)
+    third = service.result_list(9, page=3, page_size=2)
+    empty = service.result_list(9, page=4, page_size=2)
+
+    assert [item["id"] for item in first["results"]] == [1, 2]
+    assert first["total"] == 5
+    assert first["next_page"] == 2
+    assert [item["id"] for item in second["results"]] == [3, 4]
+    assert second["next_page"] == 3
+    assert [item["id"] for item in third["results"]] == [5]
+    assert third["next_page"] is None
+    assert empty == {"results": [], "total": 5, "next_page": None}
+    assert [item["version"] for item in first["results"] + second["results"] + third["results"]] == [1, 2, 3, 4, 5]
+    assert client.pages == [1, 1, 1, 1]
+
+    server = server_module.build_server(lambda: service)
+    result = invoke(server, "testy_result_list", {"test_id": 9, "page": 1, "page_size": 2})
+
+    assert result.is_error is False
+    assert result.structured_content["meta"]["total"] == 5
+    assert result.structured_content["meta"]["next_page"] == 2
+    assert [item["id"] for item in result.structured_content["data"]["results"]] == [1, 2]
 
 
 def test_successful_empty_body_is_allowed_for_known_bodyless_mutations():
@@ -1144,6 +1236,34 @@ def test_public_client_maps_comment_operations(monkeypatch):
     ]
 
 
+def test_comment_list_marks_soft_deleted_comments_without_dropping_them():
+    class CommentClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def paginate(self, _path, *, params, page, page_size, operation, include_total=False):
+            assert operation == "comment_list"
+            assert params == {"model": "test", "object_id": 42}
+            return {
+                "results": [
+                    {"id": 1, "content": "живой", "deleted_at": None},
+                    {"id": 2, "content": "Comment was deleted", "deleted_at": "2026-01-01T00:00:00Z"},
+                ],
+                "next_page": None,
+                "total": 2,
+            }
+
+        def close(self):
+            pass
+
+    result = service_module.TestyService(CommentClient()).comment_list(42)
+
+    assert [item["id"] for item in result["results"]] == [1, 2]
+    assert result["total"] == 2
+    assert "deleted" not in result["results"][0]
+    assert result["results"][1]["deleted"] is True
+    assert result["results"][1]["content"] == "Comment was deleted"
+
+
 def test_public_client_maps_result_and_test_operations(monkeypatch):
     captured = []
 
@@ -1222,6 +1342,94 @@ def test_public_client_maps_parameter_and_user_lists(monkeypatch):
     assert captured == [
         ("testy_parameter_list", {"project_id": 13, "page": 2, "page_size": 5}),
         ("testy_user_list", {"page": 3, "page_size": 7}),
+    ]
+
+
+def test_client_wrappers_cover_the_exposed_tool_catalog():
+    """Каждый объявленный инструмент имеет типизированную обёртку в публичном клиенте"""
+
+    tree = ast.parse(Path(client_module.__file__).read_text(encoding="utf-8"))
+    client_class = next(
+        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "TestyMcpClient"
+    )
+    wrapped: set[str] = set()
+    for member in client_class.body:
+        if (
+            not isinstance(member, ast.FunctionDef)
+            or member.name == "call_tool"
+            or member.name.startswith("_")
+        ):
+            continue
+        for node in ast.walk(member):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "call_tool"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                wrapped.add(node.args[0].value)
+
+    exposed = {tool.name for tool in server_module.tool_definitions()}
+
+    assert sorted(exposed - wrapped) == []
+    assert sorted(wrapped - exposed) == []
+
+
+def test_public_client_maps_the_remaining_catalog_operations(monkeypatch):
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"id": 1, "verification_status": "verified"}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    assert client.capabilities() == {"id": 1, "verification_status": "verified"}
+    client.config()
+    client.case_history(5189)
+    client.case_history(5189, page=2, page_size=5)
+    client.plan_list()
+    client.plan_list(project_id=13, page=2, page_size=5)
+    client.plan_tree(7)
+    client.plan_test_get(41)
+    client.label_list()
+    client.label_list(project_id=13, page=2, page_size=5)
+    client.case_create({"name": "new"})
+    client.case_archive(5050, expected_version=2, confirmation="5050")
+    client.case_restore(5050, expected_version=3, confirmation="5050")
+    client.plan_cases_remove(3, [7], expected_case_ids=[7], confirmation="3")
+    client.plan_cases_replace(3, [7], expected_case_ids=[7], confirmation="3")
+    client.case_labels_remove(5, ["status:new"], expected_version=3, confirmation="5")
+
+    assert captured == [
+        ("testy_capabilities", {}),
+        ("testy_config", {}),
+        ("testy_case_history", {"case_id": 5189, "page": 1, "page_size": 100}),
+        ("testy_case_history", {"case_id": 5189, "page": 2, "page_size": 5}),
+        ("testy_plan_list", {"page": 1, "page_size": 100}),
+        ("testy_plan_list", {"page": 2, "page_size": 5, "project_id": 13}),
+        ("testy_plan_tree", {"plan_id": 7}),
+        ("testy_plan_test_get", {"plan_test_id": 41}),
+        ("testy_label_list", {"page": 1, "page_size": 100}),
+        ("testy_label_list", {"page": 2, "page_size": 5, "project_id": 13}),
+        ("testy_case_create", {"payload": {"name": "new"}}),
+        ("testy_case_archive", {"case_id": 5050, "expected_version": 2, "confirmation": "5050"}),
+        ("testy_case_restore", {"case_id": 5050, "expected_version": 3, "confirmation": "5050"}),
+        (
+            "testy_plan_cases_remove",
+            {"plan_id": 3, "case_ids": [7], "expected_case_ids": [7], "confirmation": "3"},
+        ),
+        (
+            "testy_plan_cases_replace",
+            {"plan_id": 3, "case_ids": [7], "expected_case_ids": [7], "confirmation": "3"},
+        ),
+        (
+            "testy_case_labels_remove",
+            {"case_id": 5, "labels": ["status:new"], "expected_version": 3, "confirmation": "5"},
+        ),
     ]
 
 
@@ -1712,8 +1920,10 @@ def test_public_client_maps_case_list_filters(monkeypatch):
         project_id=13,
         suite_id=515,
         search="geo",
+        search_case_insensitive=True,
         labels="status:new",
         is_archive=True,
+        archived_only=True,
         fields=["id", "name"],
         page=2,
         page_size=50,
@@ -1724,8 +1934,10 @@ def test_public_client_maps_case_list_filters(monkeypatch):
             "project_id": 13,
             "suite_id": 515,
             "search": "geo",
+            "search_case_insensitive": True,
             "labels": "status:new",
             "is_archive": True,
+            "archived_only": True,
             "fields": ["id", "name"],
             "page": 2,
             "page_size": 50,
@@ -1756,6 +1968,8 @@ def test_case_list_schema_accepts_suite_id_and_rejects_legacy_suite():
     assert "suite" not in properties
     assert properties["fields"]["items"]["enum"] == ["id", "name", "suite", "labels", "is_archive"]
     assert properties["is_archive"]["type"] == "boolean"
+    assert properties["search_case_insensitive"]["type"] == "boolean"
+    assert properties["archived_only"]["type"] == "boolean"
     assert case_list.input_schema["additionalProperties"] is False
     assert case_list.annotations.read_only_hint is True
     assert case_list.annotations.open_world_hint is False
@@ -1767,6 +1981,18 @@ def test_case_list_schema_accepts_suite_id_and_rejects_legacy_suite():
     projected = invoke(server, "testy_case_list", {"fields": ["id", "name"], "is_archive": True})
     assert projected.is_error is False
     assert service.arguments == {"fields": ["id", "name"], "is_archive": True}
+
+    insensitive = invoke(
+        server,
+        "testy_case_list",
+        {"search": "geo", "search_case_insensitive": True, "archived_only": True},
+    )
+    assert insensitive.is_error is False
+    assert service.arguments == {
+        "search": "geo",
+        "search_case_insensitive": True,
+        "archived_only": True,
+    }
 
     legacy = invoke(server, "testy_case_list", {"suite": 515})
     assert legacy.is_error is True
@@ -1787,6 +2013,7 @@ def test_case_list_meta_carries_total_and_resolved_labels():
                 "next_page": None,
                 "total": 0,
                 "labels_resolved": [{"id": 2, "name": "smoke"}],
+                "filters": {"search": "geo", "search_case_insensitive": True},
             }
 
         def close(self):
@@ -1798,6 +2025,7 @@ def test_case_list_meta_carries_total_and_resolved_labels():
     assert result.is_error is False
     assert result.structured_content["meta"]["total"] == 0
     assert result.structured_content["meta"]["labels_resolved"] == [{"id": 2, "name": "smoke"}]
+    assert result.structured_content["meta"]["filters"] == {"search": "geo", "search_case_insensitive": True}
 
 
 def test_case_stats_meta_carries_the_scanned_total():
@@ -1913,7 +2141,9 @@ def test_case_list_service_maps_suite_id_to_upstream_suite_query():
             self.params = None
 
         def paginate(self, _path, *, params, page, page_size, operation, include_total=False):
-            del page, page_size, operation, include_total
+            del page, page_size, include_total
+            if operation == "label_list":
+                return {"results": [{"id": 83, "name": "smoke"}], "next_page": None}
             self.params = params
             return {"results": [], "next_page": None}
 
@@ -2218,6 +2448,58 @@ def test_capabilities_declares_case_update_steps_constraint():
             "batch": "sequential_no_rollback",
         }
     }
+
+
+def test_case_update_single_and_batch_share_one_closed_patch_schema():
+    server = server_module.build_server(FakeService)
+    tools = asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools
+    by_name = {tool.name: tool for tool in tools}
+
+    single_patch = by_name["testy_case_update"].input_schema["properties"]["patch"]
+    batch_item = by_name["testy_case_update_batch"].input_schema["properties"]["updates"]["items"]
+    batch_patch = batch_item["properties"]["patch"]
+
+    assert single_patch["additionalProperties"] is False
+    assert batch_patch["additionalProperties"] is False
+    assert set(single_patch["properties"]) == set(batch_patch["properties"])
+    assert service_module.CASE_MUTABLE_FIELDS <= set(single_patch["properties"])
+    assert "step_patches" in single_patch["properties"]
+    assert by_name["testy_case_update"].input_schema["required"] == ["case_id", "patch", "expected_version"]
+    assert batch_item["required"] == ["case_id", "patch", "expected_version"]
+    assert batch_item["additionalProperties"] is False
+
+    supported = {
+        "suite": 5,
+        "is_steps": False,
+        "is_archive": True,
+        "attachments": [],
+        "auto_name": "search_by_country",
+    }
+    accepted = invoke(
+        server, "testy_case_update", {"case_id": 7, "patch": dict(supported), "expected_version": 3}
+    )
+    assert accepted.is_error is False
+
+    accepted_batch = invoke(
+        server,
+        "testy_case_update_batch",
+        {"updates": [{"case_id": 7, "patch": dict(supported), "expected_version": 3}]},
+    )
+    assert accepted_batch.is_error is False
+
+    unknown = invoke(
+        server, "testy_case_update", {"case_id": 7, "patch": {"mystery": 1}, "expected_version": 3}
+    )
+    assert unknown.is_error is True
+    assert unknown.structured_content["code"] == "validation_error"
+
+    unknown_batch = invoke(
+        server,
+        "testy_case_update_batch",
+        {"updates": [{"case_id": 7, "patch": {"mystery": 1}, "expected_version": 3}]},
+    )
+    assert unknown_batch.is_error is True
+    assert unknown_batch.structured_content["code"] == "validation_error"
 
 
 def test_case_update_appends_step_without_id_and_verifies_by_content():
@@ -2984,14 +3266,17 @@ def test_testy_error_str_without_operation_has_no_none_segment():
 class _LabelListClient:
     config = type("Config", (), {"project_id": 13})()
 
-    def __init__(self, labels):
+    def __init__(self, labels, *, project_id=13):
         self.labels = labels
+        self.project_id = project_id
         self.calls = []
 
     def paginate(self, _path, *, params, page, page_size, operation, include_total=False):
         del include_total
         self.calls.append({"params": dict(params), "operation": operation})
         if operation == "label_list":
+            if str(params.get("project")) != str(self.project_id):
+                return {"results": [], "next_page": None}
             return {"results": self.labels, "next_page": None}
         search = params.get("search", "")
         if "ё" in search or "Ё" in search:
@@ -2999,18 +3284,25 @@ class _LabelListClient:
         return {"results": [{"id": 5189, "name": "case"}], "next_page": None}
 
 
-def test_case_list_resolves_label_names_to_ids():
-    client = _LabelListClient([{"id": 83, "name": "status:new"}, {"id": 91, "name": "smoke"}])
+@pytest.mark.parametrize(
+    ("label_name", "label_id", "labels"),
+    [
+        ("status:new", 83, [{"id": 83, "name": "status:new"}, {"id": 91, "name": "smoke"}]),
+        ("new", 51, [{"id": 51, "name": "new"}, {"id": 52, "name": "smoke"}]),
+    ],
+)
+def test_case_list_resolves_project_label_names_to_ids(label_name, label_id, labels):
+    client = _LabelListClient(labels)
     service = service_module.TestyService(client)
 
-    service.case_list(project_id=13, labels="status:new")
+    service.case_list(project_id=13, labels=label_name)
     case_call = next(call for call in client.calls if call["operation"] == "case_list")
-    assert case_call["params"]["labels"] == "83"
+    assert case_call["params"]["labels"] == str(label_id)
 
     client.calls.clear()
-    service.case_list(project_id=13, labels="83, status:new")
+    service.case_list(project_id=13, labels=f"{label_id}, {label_name}")
     case_call = next(call for call in client.calls if call["operation"] == "case_list")
-    assert case_call["params"]["labels"] == "83,83"
+    assert case_call["params"]["labels"] == f"{label_id},{label_id}"
 
 
 def test_case_list_rejects_unknown_label_name():
@@ -3021,24 +3313,104 @@ def test_case_list_rejects_unknown_label_name():
         service.case_list(project_id=13, labels="nonexistent-label")
     assert exc_info.value.code == "not_found"
     assert exc_info.value.operation == "case_list"
-def test_project_list_filters_requested_id_locally():
+
+
+def test_case_list_rejects_a_label_name_from_another_project():
+    client = _LabelListClient([{"id": 83, "name": "status:new"}], project_id=13)
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError, match="Labels not found: status:new") as exc_info:
+        service.case_list(project_id=9, labels="status:new")
+    assert exc_info.value.code == "not_found"
+    assert exc_info.value.operation == "case_list"
+
+
+def test_case_list_rejects_unknown_numeric_label_id_without_listing_cases():
+    client = _LabelListClient([{"id": 83, "name": "status:new"}, {"id": 91, "name": "smoke"}])
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError, match="Labels not found: 999") as exc_info:
+        service.case_list(project_id=13, labels="999")
+
+    assert exc_info.value.code == "not_found"
+    assert exc_info.value.operation == "case_list"
+    assert [call["operation"] for call in client.calls] == ["label_list"]
+
+
+def test_case_list_rejects_a_numeric_label_id_from_another_project():
+    client = _LabelListClient([{"id": 83, "name": "status:new"}], project_id=13)
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError, match="Labels not found: 83") as exc_info:
+        service.case_list(project_id=9, labels="83")
+
+    assert exc_info.value.code == "not_found"
+    assert [call["operation"] for call in client.calls] == ["label_list"]
+
+
+def test_case_list_blocks_a_mixed_label_list_with_an_unknown_numeric_id():
+    client = _LabelListClient([{"id": 2, "name": "smoke"}])
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError, match="Labels not found: 999") as exc_info:
+        service.case_list(project_id=13, labels="999,smoke")
+
+    assert exc_info.value.code == "not_found"
+    assert [call["operation"] for call in client.calls] == ["label_list"]
+
+
+def test_case_list_reports_resolved_numeric_label_ids():
+    client = _LabelListClient([{"id": 83, "name": "status:new"}, {"id": 91, "name": "smoke"}])
+    service = service_module.TestyService(client)
+
+    result = service.case_list(project_id=13, labels="83, smoke")
+
+    assert result["labels_resolved"] == [
+        {"id": 83, "name": "status:new"},
+        {"id": 91, "name": "smoke"},
+    ]
+    case_call = next(call for call in client.calls if call["operation"] == "case_list")
+    assert case_call["params"]["labels"] == "83,91"
+
+
+def test_project_list_filters_the_full_collection_not_only_the_current_page():
     class ProjectClient:
         config = type("Config", (), {"project_id": 13})()
 
+        def __init__(self, records):
+            self.records = records
+            self.pages = []
+
         def paginate(self, _path, *, page, page_size, operation, **_kwargs):
             assert operation == "project_list"
+            self.pages.append(page)
+            size = page_size or len(self.records) or 1
+            start = (page - 1) * size
+            chunk = self.records[start : start + size]
             return {
-                "results": [{"id": 1, "name": "one"}, {"id": 13, "name": "target"}],
-                "next_page": "next",
-                "total": 2,
+                "results": [dict(item) for item in chunk],
+                "next_page": page + 1 if start + size < len(self.records) else None,
+                "total": len(self.records),
             }
 
-    result = service_module.TestyService(ProjectClient()).project_list(project_id=13)
+    records = [{"id": number, "name": f"project-{number}"} for number in range(1, 13)] + [
+        {"id": 13, "name": "target"}
+    ]
+    client = ProjectClient(records)
+    service = service_module.TestyService(client)
 
-    assert result["results"] == [{"id": 13, "name": "target"}]
-    assert result["total"] == 1
-    assert result["next_page"] is None
+    found = service.project_list(project_id=13, page_size=5)
 
+    assert found["results"] == [{"id": 13, "name": "target"}]
+    assert found["total"] == 1
+    assert found["next_page"] is None
+    assert client.pages == [1]
+
+    wide = service.project_list(project_id=13, page_size=200)
+    assert wide["results"] == [{"id": 13, "name": "target"}]
+
+    missing = service.project_list(project_id=999999, page_size=200)
+    assert missing == {"results": [], "total": 0, "next_page": None}
 
 
 class _CaseListClient:
@@ -3104,7 +3476,119 @@ def test_case_list_includes_archived_cases_only_on_request():
 
     archived = service.case_list(archived_only=True)
     assert [case["id"] for case in archived["results"]] == [2]
+    assert archived["total"] == 1
     assert service.client.params["is_archive"] == "true"
+
+def test_case_list_supports_case_insensitive_search_and_archive_scope():
+    cases = [
+        {"id": 1, "name": "Логин", "is_archive": False},
+        {"id": 2, "name": "лОГИН", "is_archive": False},
+        {"id": 3, "name": "ЛОГИН", "is_archive": True},
+        {"id": 4, "name": "other", "is_archive": False},
+    ]
+    client = _CaseListClient(cases)
+    service = service_module.TestyService(client)
+
+    first_page = service.case_list(
+        search="логин",
+        search_case_insensitive=True,
+        is_archive=True,
+        page=1,
+        page_size=2,
+    )
+    second_page = service.case_list(
+        search="логин",
+        search_case_insensitive=True,
+        is_archive=True,
+        page=2,
+        page_size=2,
+    )
+    archived = service.case_list(
+        search="логин",
+        search_case_insensitive=True,
+        archived_only=True,
+        page_size=10,
+    )
+
+    assert [case["id"] for case in first_page["results"]] == [1, 2]
+    assert first_page["total"] == 3
+    assert first_page["filters"] == {
+        "search": "логин",
+        "search_case_insensitive": True,
+        "search_normalized": "логин",
+        "is_archive": True,
+    }
+    assert first_page["next_page"] is not None
+    assert [case["id"] for case in second_page["results"]] == [3]
+    assert second_page["next_page"] is None
+    assert [case["id"] for case in archived["results"]] == [3]
+    assert "search" not in client.params
+
+
+def test_case_list_local_paging_repeats_filters_and_returns_integer_next_page():
+    class ScopedCaseListClient:
+        config = type("Config", (), {"project_id": 13, "page_size": 100})()
+
+        def __init__(self, cases):
+            self.cases = cases
+            self.params = None
+
+        def paginate(self, _path, *, params, page, page_size, operation, include_total=False):
+            del page, page_size, include_total
+            if operation == "label_list":
+                return {"results": [{"id": 83, "name": "smoke"}], "next_page": None}
+            self.params = dict(params)
+            project = params.get("project")
+            return {
+                "results": [dict(case) for case in self.cases if case.get("project") == project],
+                "next_page": None,
+            }
+
+        def close(self):
+            pass
+
+    cases = [
+        {"id": 1, "project": 13, "name": "Логин smoke", "is_archive": False},
+        {"id": 2, "project": 13, "name": "ЛОГИН smoke", "is_archive": False},
+        {"id": 3, "project": 13, "name": "Логин smoke", "is_archive": True},
+        {"id": 4, "project": 13, "name": "Логин only", "is_archive": True},
+        {"id": 5, "project": 13, "name": "ЛОГИН SMOKE", "is_archive": True},
+        {"id": 99, "project": 7, "name": "Логин smoke", "is_archive": True},
+    ]
+    client = ScopedCaseListClient(cases)
+    service = service_module.TestyService(client)
+    arguments = {
+        "project_id": 13,
+        "suite_id": 487,
+        "labels": "83",
+        "search": "логин smoke",
+        "search_case_insensitive": True,
+        "archived_only": True,
+        "page_size": 1,
+    }
+
+    first = service.case_list(page=1, **arguments)
+    second = service.case_list(page=2, **arguments)
+
+    assert [case["id"] for case in first["results"]] == [3]
+    assert first["total"] == 2
+    assert first["next_page"] == 2
+    assert [case["id"] for case in second["results"]] == [5]
+    assert second["next_page"] is None
+    expected_filters = {
+        "search": "логин smoke",
+        "search_case_insensitive": True,
+        "search_normalized": "логин smoke",
+        "archived_only": True,
+    }
+    assert first["filters"] == second["filters"] == expected_filters
+    assert client.params == {
+        "project": 13,
+        "ordering": "id",
+        "suite": 487,
+        "labels": "83",
+        "is_archive": "true",
+    }
 
 
 def test_case_list_page_past_the_end_returns_empty_page_with_total():
@@ -3374,6 +3858,7 @@ class StatefulCaseClient:
         self.labels = [dict(item) for item in labels]
         self.puts = 0
         self.reads = 0
+        self.label_calls = []
         self.write_error = write_error
         self.apply_on_error = apply_on_error
         self.reconcile_error = reconcile_error
@@ -3386,8 +3871,14 @@ class StatefulCaseClient:
         pass
 
     def paginate(self, _path, *, params=None, page=1, page_size=200, operation=None):
-        del params, page, page_size, operation
-        return {"results": [dict(item) for item in self.labels], "next_page": None}
+        del page, page_size
+        if operation == "label_list":
+            self.label_calls.append(dict(params or {}))
+            project_id = (params or {}).get("project")
+            if project_id is not None and str(project_id) != str(self.case.get("project")):
+                return {"results": [], "next_page": None}
+            return {"results": [dict(item) for item in self.labels], "next_page": None}
+        raise AssertionError(f"unexpected paginated Testy operation {operation}")
 
     def _apply(self, payload, *, attributes=True, labels=True):
         for field in ("name", "suite", "project", "scenario", "expected", "setup", "teardown", "description"):
@@ -3431,6 +3922,13 @@ PROJECT_LABELS = [
     {"id": 4, "name": "status:rev", "color": "yellow"},
 ]
 
+CURRENT_PROJECT_LABELS = [
+    {"id": 51, "name": "new", "color": "blue"},
+    {"id": 52, "name": "smoke", "color": "green"},
+    {"id": 49, "name": "auto", "color": "grey"},
+    {"id": 53, "name": "rev", "color": "yellow"},
+]
+
 
 def primary_case(**overrides):
     """Возвращает кейс основного сценария синхронизации метаданных"""
@@ -3445,6 +3943,94 @@ def primary_case(**overrides):
     }
     case.update(overrides)
     return case
+
+
+def current_case(**overrides):
+    """Возвращает аналогичный кейс проекта с bare lifecycle names"""
+
+    case = primary_case(
+        project=9,
+        labels=[{"id": 51, "name": "new"}, {"id": 52, "name": "smoke"}],
+    )
+    case.update(overrides)
+    return case
+
+@pytest.mark.parametrize(
+    ("case_factory", "labels", "project_id", "expected"),
+    [
+        (
+            primary_case,
+            PROJECT_LABELS,
+            13,
+            {
+                "automation": (3, "status:auto"),
+                "manual_unreviewed": (1, "status:new"),
+                "reviewed": (4, "status:rev"),
+            },
+        ),
+        (
+            current_case,
+            CURRENT_PROJECT_LABELS,
+            9,
+            {
+                "automation": (49, "auto"),
+                "manual_unreviewed": (51, "new"),
+                "reviewed": (53, "rev"),
+            },
+        ),
+    ],
+)
+def test_lifecycle_roles_resolve_against_the_selected_project(case_factory, labels, project_id, expected):
+    client = StatefulCaseClient(case_factory(), labels)
+    service = service_module.TestyService(client)
+
+    assert service._resolve_lifecycle_roles(project_id) == expected
+    assert client.label_calls == [{"project": project_id}]
+
+
+def test_lifecycle_role_matching_normalizes_only_strip_and_casefold():
+    assert service_module._match_lifecycle_role(
+        [{"id": "49", "name": "  AUTO "}], "automation"
+    ) == (49, "  AUTO ")
+
+
+def test_autotest_metadata_sync_blocks_missing_role_before_noop_put():
+    labels = [item for item in CURRENT_PROJECT_LABELS if item["name"] != "rev"]
+    case = current_case(
+        attributes={"auto_name": "test_search_by_country"},
+        labels=[{"id": 52, "name": "smoke"}, {"id": 49, "name": "auto"}],
+    )
+    client = StatefulCaseClient(case, labels)
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=False)
+
+    error = exc_info.value
+    assert error.code == "not_found"
+    assert error.data["stage"] == "label_resolution"
+    assert error.data["partial_mutation"] == "none"
+    assert error.data["role"] == "reviewed"
+    assert error.data["candidate_spellings"] == ["rev", "status:rev"]
+    assert error.data["matched_labels"] == []
+    assert client.puts == 0
+
+
+def test_autotest_metadata_sync_blocks_ambiguous_role_without_first_wins_put():
+    labels = [*CURRENT_PROJECT_LABELS, {"id": 54, "name": "status:new"}]
+    client = StatefulCaseClient(current_case(), labels)
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=False)
+
+    error = exc_info.value
+    assert error.code == "ambiguous"
+    assert error.data["stage"] == "label_resolution"
+    assert error.data["role"] == "manual_unreviewed"
+    assert {item["name"] for item in error.data["matched_labels"]} == {"new", "status:new"}
+    assert client.puts == 0
+
 
 
 def test_autotest_metadata_sync_rejects_blank_auto_name_before_transport():
@@ -3532,8 +4118,17 @@ def test_autotest_metadata_sync_rejects_a_stale_token_without_put():
     assert client.puts == 0
 
 
-def test_autotest_metadata_sync_verifies_the_primary_flow():
-    client = StatefulCaseClient(primary_case(), PROJECT_LABELS)
+@pytest.mark.parametrize(
+    ("case_factory", "project_labels", "expected_labels", "expected_ids", "automation_name", "manual_name", "reviewed_name"),
+    [
+        (primary_case, PROJECT_LABELS, ["smoke", "status:auto", "status:rev"], {2, 3, 4}, "status:auto", "status:new", "status:rev"),
+        (current_case, CURRENT_PROJECT_LABELS, ["auto", "rev", "smoke"], {49, 52, 53}, "auto", "new", "rev"),
+    ],
+)
+def test_autotest_metadata_sync_verifies_the_primary_flow(
+    case_factory, project_labels, expected_labels, expected_ids, automation_name, manual_name, reviewed_name
+):
+    client = StatefulCaseClient(case_factory(), project_labels)
     service = service_module.TestyService(client)
 
     result = service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True)
@@ -3543,25 +4138,31 @@ def test_autotest_metadata_sync_verifies_the_primary_flow():
         "status": "verified",
         "case_id": 7,
         "auto_name": "test_search_by_country",
-        "labels": ["smoke", "status:auto", "status:rev"],
+        "labels": expected_labels,
         "status_new_replaced": True,
         "changed_fields": ["attributes.auto_name", "labels"],
         "version": 8,
         "proof": (
-            "metadata sync proof: auto_name=test_search_by_country; label=status:auto verified for Testy case 7; "
-            "status:new replaced with status:rev"
+            f"metadata sync proof: auto_name=test_search_by_country; label={automation_name} verified for Testy case 7; "
+            f"{manual_name} replaced with {reviewed_name}"
         ),
     }
     assert client.case["attributes"]["auto_name"] == "test_search_by_country"
-    assert {item["id"] for item in client.case["labels"]} == {2, 3, 4}
+    assert {item["id"] for item in client.case["labels"]} == expected_ids
 
 
-def test_autotest_metadata_sync_is_a_noop_when_the_target_state_holds():
-    case = primary_case(
-        attributes={"auto_name": "test_search_by_country"},
-        labels=[{"id": 2, "name": "smoke"}, {"id": 3, "name": "status:auto"}],
-    )
-    client = StatefulCaseClient(case, PROJECT_LABELS)
+@pytest.mark.parametrize(
+    ("case_factory", "project_labels", "case_labels", "expected_labels", "automation_name"),
+    [
+        (primary_case, PROJECT_LABELS, [{"id": 2, "name": "smoke"}, {"id": 3, "name": "status:auto"}], ["smoke", "status:auto"], "status:auto"),
+        (current_case, CURRENT_PROJECT_LABELS, [{"id": 52, "name": "smoke"}, {"id": 49, "name": "auto"}], ["auto", "smoke"], "auto"),
+    ],
+)
+def test_autotest_metadata_sync_is_a_noop_when_the_target_state_holds(
+    case_factory, project_labels, case_labels, expected_labels, automation_name
+):
+    case = case_factory(attributes={"auto_name": "test_search_by_country"}, labels=case_labels)
+    client = StatefulCaseClient(case, project_labels)
     service = service_module.TestyService(client)
 
     result = service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True)
@@ -3570,16 +4171,25 @@ def test_autotest_metadata_sync_is_a_noop_when_the_target_state_holds():
     assert result["status"] == "verified"
     assert result["version"] == 7
     assert result["changed_fields"] == []
-    assert result["labels"] == ["smoke", "status:auto"]
+    assert result["labels"] == expected_labels
     assert result["status_new_replaced"] is False
     assert result["proof"] == (
-        "metadata sync proof: auto_name=test_search_by_country; label=status:auto verified for Testy case 7"
+        f"metadata sync proof: auto_name=test_search_by_country; label={automation_name} verified for Testy case 7"
     )
 
 
-def test_autotest_metadata_sync_adds_the_missing_status_auto_label():
-    case = primary_case(attributes={"auto_name": "test_search_by_country"})
-    client = StatefulCaseClient(case, PROJECT_LABELS)
+@pytest.mark.parametrize(
+    ("case_factory", "project_labels", "expected_labels", "expected_ids", "manual_name", "automation_name"),
+    [
+        (primary_case, PROJECT_LABELS, ["smoke", "status:auto", "status:new"], {1, 2, 3}, "status:new", "status:auto"),
+        (current_case, CURRENT_PROJECT_LABELS, ["auto", "new", "smoke"], {49, 51, 52}, "new", "auto"),
+    ],
+)
+def test_autotest_metadata_sync_adds_the_missing_automation_label(
+    case_factory, project_labels, expected_labels, expected_ids, manual_name, automation_name
+):
+    case = case_factory(attributes={"auto_name": "test_search_by_country"})
+    client = StatefulCaseClient(case, project_labels)
     service = service_module.TestyService(client)
 
     result = service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=False)
@@ -3587,14 +4197,25 @@ def test_autotest_metadata_sync_adds_the_missing_status_auto_label():
     assert client.puts == 1
     assert result["status"] == "verified"
     assert result["changed_fields"] == ["labels"]
-    assert result["labels"] == ["smoke", "status:auto", "status:new"]
+    assert result["labels"] == expected_labels
     assert result["status_new_replaced"] is False
-    assert {item["id"] for item in client.case["labels"]} == {1, 2, 3}
+    assert {item["id"] for item in client.case["labels"]} == expected_ids
+    assert manual_name in result["labels"]
+    assert automation_name in result["labels"]
 
 
-def test_autotest_metadata_sync_without_status_new_leaves_status_rev_untouched():
-    case = primary_case(labels=[{"id": 2, "name": "smoke"}, {"id": 3, "name": "status:auto"}])
-    client = StatefulCaseClient(case, PROJECT_LABELS)
+@pytest.mark.parametrize(
+    ("case_factory", "project_labels", "case_labels", "expected_labels", "automation_name", "reviewed_name"),
+    [
+        (primary_case, PROJECT_LABELS, [{"id": 2, "name": "smoke"}, {"id": 3, "name": "status:auto"}], ["smoke", "status:auto"], "status:auto", "status:rev"),
+        (current_case, CURRENT_PROJECT_LABELS, [{"id": 52, "name": "smoke"}, {"id": 49, "name": "auto"}], ["auto", "smoke"], "auto", "rev"),
+    ],
+)
+def test_autotest_metadata_sync_without_manual_role_leaves_reviewed_role_untouched(
+    case_factory, project_labels, case_labels, expected_labels, automation_name, reviewed_name
+):
+    case = case_factory(labels=case_labels)
+    client = StatefulCaseClient(case, project_labels)
     service = service_module.TestyService(client)
 
     result = service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True)
@@ -3603,10 +4224,10 @@ def test_autotest_metadata_sync_without_status_new_leaves_status_rev_untouched()
     assert result["status"] == "verified"
     assert result["status_new_replaced"] is False
     assert result["changed_fields"] == ["attributes.auto_name"]
-    assert result["labels"] == ["smoke", "status:auto"]
-    assert "status:rev" not in {item["name"] for item in client.case["labels"]}
+    assert result["labels"] == expected_labels
+    assert reviewed_name not in {item["name"] for item in client.case["labels"]}
     assert result["proof"] == (
-        "metadata sync proof: auto_name=test_search_by_country; label=status:auto verified for Testy case 7"
+        f"metadata sync proof: auto_name=test_search_by_country; label={automation_name} verified for Testy case 7"
     )
 
 
@@ -3627,6 +4248,27 @@ def test_autotest_metadata_sync_preserves_every_unrelated_label_id():
     assert client.puts == 1
     assert result["labels"] == ["azure_workitem_id:412", "negative", "smoke", "status:auto", "status:rev"]
     assert {item["id"] for item in client.case["labels"]} == {2, 3, 4, 9, 11}
+
+def test_autotest_metadata_sync_preserves_every_unrelated_label_id_in_current_dictionary():
+    case = current_case(
+        labels=[
+            {"id": 51, "name": "new"},
+            {"id": 52, "name": "smoke"},
+            {"id": 60, "name": "negative"},
+            {"id": 61, "name": "azure_workitem_id:412"},
+        ]
+    )
+    client = StatefulCaseClient(
+        case,
+        [*CURRENT_PROJECT_LABELS, {"id": 60, "name": "negative"}, {"id": 61, "name": "other"}],
+    )
+    service = service_module.TestyService(client)
+
+    result = service.autotest_metadata_sync(7, "test_search_by_country", replace_status_new=True)
+
+    assert client.puts == 1
+    assert result["labels"] == ["auto", "azure_workitem_id:412", "negative", "rev", "smoke"]
+    assert {item["id"] for item in client.case["labels"]} == {49, 52, 53, 60, 61}
 
 
 def test_autotest_metadata_sync_blocks_on_case_update_mismatch():
@@ -4153,26 +4795,44 @@ def test_public_client_maps_plan_test_status_set_arguments(monkeypatch):
     }
 
 
-def test_case_review_finish_removes_status_new_and_adds_status_rev():
-    client = StatefulCaseClient(primary_case(), PROJECT_LABELS)
+@pytest.mark.parametrize(
+    ("case_factory", "project_labels", "manual_name", "reviewed_name", "expected_labels", "expected_ids"),
+    [
+        (primary_case, PROJECT_LABELS, "status:new", "status:rev", ["smoke", "status:rev"], {2, 4}),
+        (current_case, CURRENT_PROJECT_LABELS, "new", "rev", ["rev", "smoke"], {52, 53}),
+    ],
+)
+def test_case_review_finish_removes_manual_role_and_adds_reviewed_role(
+    case_factory, project_labels, manual_name, reviewed_name, expected_labels, expected_ids
+):
+    client = StatefulCaseClient(case_factory(), project_labels)
     service = service_module.TestyService(client)
 
     result = service.case_review_finish(7, expected_version=7)
 
     assert result["status"] == "verified"
     assert result["case_id"] == 7
-    assert result["removed"] == ["status:new"]
-    assert result["added"] == ["status:rev"]
-    assert result["labels"] == ["smoke", "status:rev"]
+    assert result["removed"] == [manual_name]
+    assert result["added"] == [reviewed_name]
+    assert result["labels"] == expected_labels
     assert result["changed_fields"] == ["labels"]
-    assert result["proof"].startswith("review finish proof: case=7; labels=smoke,status:rev; version=")
-    assert {item["id"] for item in client.case["labels"]} == {2, 4}
+    assert result["proof"].startswith(
+        f"review finish proof: case=7; labels={','.join(expected_labels)}; version="
+    )
+    assert {item["id"] for item in client.case["labels"]} == expected_ids
     assert client.puts == 1
 
 
-def test_case_review_finish_repeat_is_no_change():
-    case = primary_case(labels=[{"id": 2, "name": "smoke"}, {"id": 4, "name": "status:rev"}])
-    client = StatefulCaseClient(case, PROJECT_LABELS)
+@pytest.mark.parametrize(
+    ("case_factory", "project_labels", "case_labels", "expected_labels"),
+    [
+        (primary_case, PROJECT_LABELS, [{"id": 2, "name": "smoke"}, {"id": 4, "name": "status:rev"}], ["smoke", "status:rev"]),
+        (current_case, CURRENT_PROJECT_LABELS, [{"id": 52, "name": "smoke"}, {"id": 53, "name": "rev"}], ["rev", "smoke"]),
+    ],
+)
+def test_case_review_finish_repeat_is_no_change(case_factory, project_labels, case_labels, expected_labels):
+    case = case_factory(labels=case_labels)
+    client = StatefulCaseClient(case, project_labels)
     service = service_module.TestyService(client)
 
     result = service.case_review_finish(7, expected_version=7)
@@ -4180,23 +4840,33 @@ def test_case_review_finish_repeat_is_no_change():
     assert result["status"] == "no_change"
     assert result["removed"] == []
     assert result["added"] == []
-    assert result["labels"] == ["smoke", "status:rev"]
+    assert result["labels"] == expected_labels
     assert client.puts == 0
 
 
-def test_case_review_finish_dry_run_reports_the_transition_without_writing():
-    client = StatefulCaseClient(primary_case(), PROJECT_LABELS)
+@pytest.mark.parametrize(
+    ("case_factory", "project_labels", "manual_name", "reviewed_name", "labels_before", "labels_after"),
+    [
+        (primary_case, PROJECT_LABELS, "status:new", "status:rev", ["smoke", "status:new"], ["smoke", "status:rev"]),
+        (current_case, CURRENT_PROJECT_LABELS, "new", "rev", ["new", "smoke"], ["rev", "smoke"]),
+    ],
+)
+def test_case_review_finish_dry_run_reports_the_transition_without_writing(
+    case_factory, project_labels, manual_name, reviewed_name, labels_before, labels_after
+):
+    client = StatefulCaseClient(case_factory(), project_labels)
     service = service_module.TestyService(client)
 
     result = service.case_review_finish(7, expected_version=7, dry_run=True)
 
     assert result["status"] == "dry_run"
     assert result["action"] == "update"
-    assert result["removed"] == ["status:new"]
-    assert result["added"] == ["status:rev"]
-    assert result["labels_before"] == ["smoke", "status:new"]
-    assert result["labels_after"] == ["smoke", "status:rev"]
+    assert result["removed"] == [manual_name]
+    assert result["added"] == [reviewed_name]
+    assert result["labels_before"] == labels_before
+    assert result["labels_after"] == labels_after
     assert client.puts == 0
+
 
 
 def test_case_review_finish_rejects_a_stale_version_without_writing():
@@ -4210,15 +4880,41 @@ def test_case_review_finish_rejects_a_stale_version_without_writing():
     assert client.puts == 0
 
 
-def test_case_review_finish_blocks_when_status_rev_is_missing_from_the_project():
-    client = StatefulCaseClient(primary_case(), [{"id": 1, "name": "status:new"}, {"id": 2, "name": "smoke"}])
+@pytest.mark.parametrize(
+    ("case_factory", "project_labels"),
+    [
+        (primary_case, [item for item in PROJECT_LABELS if item["name"] != "status:rev"]),
+        (current_case, [item for item in CURRENT_PROJECT_LABELS if item["name"] != "rev"]),
+    ],
+)
+def test_case_review_finish_blocks_when_reviewed_role_is_missing_from_the_project(case_factory, project_labels):
+    client = StatefulCaseClient(case_factory(), project_labels)
     service = service_module.TestyService(client)
 
     with pytest.raises(service_module.TestyError) as excinfo:
         service.case_review_finish(7, expected_version=7)
 
-    assert excinfo.value.code == "not_found"
-    assert "Labels not found: status:rev" in str(excinfo.value)
+    error = excinfo.value
+    assert error.code == "not_found"
+    assert error.operation == "case_review_finish"
+    assert error.data["role"] == "reviewed"
+    assert error.data["matched_labels"] == []
+    assert client.puts == 0
+
+
+def test_case_review_finish_blocks_ambiguous_reviewed_role_without_put():
+    labels = [*CURRENT_PROJECT_LABELS, {"id": 54, "name": "status:rev"}]
+    client = StatefulCaseClient(current_case(), labels)
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as excinfo:
+        service.case_review_finish(7, expected_version=7)
+
+    error = excinfo.value
+    assert error.code == "ambiguous"
+    assert error.operation == "case_review_finish"
+    assert error.data["role"] == "reviewed"
+    assert {item["name"] for item in error.data["matched_labels"]} == {"rev", "status:rev"}
     assert client.puts == 0
 
 

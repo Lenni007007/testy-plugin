@@ -14,6 +14,33 @@
   tag `v<версия плагина>`;
 - опубликованный тег не переиспользуется и не переставляется: новая правка — новая версия.
 
+## 0.2.40 — 2026-09-27
+
+Плагин 0.2.40, пакет `testy-mcp` 0.2.26.
+
+- Replay-прогон стал fail-closed: `project_labels` из provisioning проверяются на форму и дают `provision_invalid` вместо `NameError`; `fixture.reversible` обязан быть строгим `bool`, а `reversible:false` разрешён только кейсу без якоря, без создаваемых фикстур и с `needs` равным одному review-кейсу.
+- Перед `--allow-write` binding сверяется с проектом `testy_config`: совпадение с default project, чужой project scope у anchor/review fixture или create payload и невалидный либо устаревший review fixture блокируют запись (`write_outside_sandbox`, `needs_manual_unreviewed_case`); необратимые кейсы без отдельного разрешения получают `irreversible_write_blocked`, а после разрешённого irreversible-сценария binding инвалидируется.
+- Preflight сверяет checkout-каталог с runtime `tools/list` и полным `testy_capabilities` по точным именам; `--snapshot` со статусом `no_baseline` больше не считается доказательством `clean`.
+- `testy_case_list` больше не отдаёт ложный upstream-URL для локально нарезанных страниц: локальный срез возвращает номер следующей страницы, поэтому следующий вызов повторяет исходные `project_id`, `suite_id`, `labels`, `search_case_insensitive` и `archived_only`, а не теряет их.
+- Разрешение меток в `testy_case_list` идёт по project-scoped словарю `id/name`: неизвестный числовой ID даёт структурированный `not_found` до обращения к upstream, numeric ID другого проекта не проходит, union-семантика и порядок токенов сохранены.
+- `testy_result_list` читает полную upstream-выдачу и нарезает её локально по `page`/`page_size`, возвращая честный `total`, integer `next_page` и `version` каждой записи; `testy_project_list` фильтрует по `project_id` по всей доступной коллекции, а не по текущей странице.
+- `meta.project_id` вычисляется из аргумента `project_id` или конфигурации сервиса и больше не берётся из `data["project"]`; `capabilities.result` включает `get`.
+- Single и batch схемы `testy_case_update` используют один закрытый набор свойств `CASE_MUTABLE_FIELDS` с `additionalProperties: false`; `testy_plan_tree` подтверждает существование плана и возвращает `not_found` вместо retryable `upstream_error`; `comment_list` помечает soft-deleted строки структурным `deleted: true` без фильтрации.
+- Public `TestyMcpClient` дополнен 13 typed-обёртками (`capabilities`, `config`, `case_history`, `plan_list`, `plan_tree`, `plan_test_get`, `label_list`, `case_create`, `case_archive`, `case_restore`, `plan_cases_remove`, `plan_cases_replace`, `case_labels_remove`); паритетный тест требует пустой разности каталога инструментов и wrapper mappings.
+- Описания `testy_case_list`, `testy_result_list`, `testy_plan_tests_list` и `testy_attachment_list`, README и replay-references явно различают upstream URL и plugin-local integer paging. Каталог MCP не изменился — 74 инструмента.
+
+## 0.2.39 — 2026-09-25
+
+Плагин 0.2.39, пакет `testy-mcp` 0.2.25.
+
+- Добавлен явный режим `search_case_insensitive` для поиска кейсов по имени без перебора вариантов регистра; режим нормализует `ё` и `е` и сохраняет постраничную выдачу.
+- Исправлен `archived_only`: выдача теперь возвращает корректный `total` только архивных кейсов; публичный `TestyMcpClient.case_list` получил этот параметр.
+- Уточнены описания `is_archive` и `archived_only` в MCP-каталоге, README и `testy-case-search`; добавлены проверки нового контракта.
+- В ответы `testy_case_list` добавлено `meta.filters` с эхом строки поиска, режима нормализации и архивной области; replay-проверка запрещает диагностический перебор сверх запроса.
+- Lifecycle labels в `testy_autotest_metadata_sync` и `testy_case_review_finish` разрешаются как semantic roles по полному project-scoped словарю `id/name`; project-specific names `new/auto/rev` поддерживаются наравне с кандидатами `status:new/status:auto/status:rev`.
+- Role resolution нормализует только `strip`/`casefold`, fail-closed обрабатывает `not_found` и `ambiguous`, сохраняет unrelated labels и возвращает фактические project label names без изменения MCP schemas и каталога из 74 инструментов.
+- `testy-case-search`, shipped skills и replay/smoke harness используют resolved project names; добавлены fixtures и проверки legacy/current dictionary shapes, no-op, conflicts, partial mutation и безопасного reversible flow.
+
 ## 0.2.38 — 2026-09-25
 
 Плагин 0.2.38, пакет `testy-mcp` 0.2.24.

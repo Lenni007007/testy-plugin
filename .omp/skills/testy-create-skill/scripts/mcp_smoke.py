@@ -29,8 +29,10 @@ READ_TOOL = "testy_status_list"
 REVIEW_TOOL = "testy_case_review_finish"
 UPDATE_TOOL = "testy_case_update"
 VERSION_RESTORE_TOOL = "testy_case_version_restore"
-NEW_LABEL = "status:new"
-REV_LABEL = "status:rev"
+LIFECYCLE_ROLE_CANDIDATES = {
+    "manual_unreviewed": ("new", "status:new"),
+    "reviewed": ("rev", "status:rev"),
+}
 CONFIGURATION_FIELDS = ("TESTY_URL", "TESTY_PROJECT_ID", "TESTY_USERNAME", "TESTY_PASSWORD", "TESTY_API_TOKEN")
 
 
@@ -136,24 +138,62 @@ def label_names(payload: dict[str, Any]) -> list[str]:
     return sorted(str(name) for name in names if name is not None)
 
 
-def review_precondition(before_names: list[str]) -> str | None:
-    """Требует ровно то состояние кейса, которое переводит инструмент завершения ревью"""
+def _normalize_label_name(value: object) -> str:
+    """Нормализует имя метки только для controlled role matching"""
 
-    if NEW_LABEL not in before_names:
-        return f"the target case must carry {NEW_LABEL} before the {REVIEW_TOOL} round trip"
-    if REV_LABEL in before_names:
-        return f"the target case must not carry {REV_LABEL} before the {REVIEW_TOOL} round trip"
+    return str(value).strip().casefold()
+
+
+def resolve_lifecycle_label(labels: list[dict[str, Any]], role: str) -> str:
+    """Возвращает фактическое имя единственной project label для роли"""
+
+    aliases = LIFECYCLE_ROLE_CANDIDATES.get(role)
+    if aliases is None:
+        raise SmokeError("label_resolution", f"unknown lifecycle role {role!r}")
+    candidates = {_normalize_label_name(alias) for alias in aliases}
+    available = [
+        item
+        for item in labels
+        if isinstance(item, dict) and item.get("id") is not None and item.get("name") is not None
+    ]
+    matches = [item for item in available if _normalize_label_name(item["name"]) in candidates]
+    if len(matches) == 1:
+        return str(matches[0]["name"])
+    code = "not_found" if not matches else "ambiguous"
+    matched_names = ", ".join(str(item["name"]) for item in matches) or "none"
+    available_names = ", ".join(str(item["name"]) for item in available) or "none"
+    qualifier = "was not found" if not matches else "is ambiguous"
+    raise SmokeError(
+        code,
+        f"lifecycle role {role!r} {qualifier}; candidate spellings: {', '.join(aliases)}; "
+        f"matched project labels: {matched_names}; available project labels: {available_names}",
+    )
+
+
+def resolve_lifecycle_labels(labels: list[dict[str, Any]]) -> dict[str, str]:
+    """Разрешает роли, необходимые для review round trip"""
+
+    return {role: resolve_lifecycle_label(labels, role) for role in LIFECYCLE_ROLE_CANDIDATES}
+
+
+def review_precondition(before_names: list[str], manual_label: str, reviewed_label: str) -> str | None:
+    """Требует состояние кейса, которое переводит инструмент завершения ревью"""
+
+    if manual_label not in before_names:
+        return f"the target case must carry {manual_label} before the {REVIEW_TOOL} round trip"
+    if reviewed_label in before_names:
+        return f"the target case must not carry {reviewed_label} before the {REVIEW_TOOL} round trip"
     return None
 
 
-def restore_actions(before_names: list[str]) -> list[str]:
+def restore_actions(before_names: list[str], manual_label: str, reviewed_label: str) -> list[str]:
     """Возвращает детерминированный план возврата меток к состоянию до проверки"""
 
     actions: list[str] = []
-    if NEW_LABEL in before_names:
-        actions.append(f"add {NEW_LABEL}")
-    if REV_LABEL not in before_names:
-        actions.append(f"remove {REV_LABEL}")
+    if manual_label in before_names:
+        actions.append(f"add {manual_label}")
+    if reviewed_label not in before_names:
+        actions.append(f"remove {reviewed_label}")
     return actions
 
 
@@ -210,6 +250,24 @@ async def _call(session: ClientSession, name: str, arguments: dict[str, Any], *,
     return body["data"]
 
 
+async def _project_label_dictionary(session: ClientSession, project_id: Any, *, timeout: float) -> list[dict[str, Any]]:
+    """Читает полный словарь меток выбранного проекта"""
+
+    labels: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        payload = await _call(
+            session,
+            "testy_label_list",
+            {"project_id": project_id, "page": page, "page_size": 200},
+            timeout=timeout,
+        )
+        labels.extend(item for item in payload.get("results") or [] if isinstance(item, dict))
+        if not payload.get("next_page"):
+            return labels
+        page += 1
+
+
 async def _review_round_trip(
     session: ClientSession, case_id: int, *, project_id: Any, timeout: float
 ) -> dict[str, Any]:
@@ -221,8 +279,16 @@ async def _review_round_trip(
             "precondition_failed",
             f"case {case_id} belongs to project {case.get('project')}, not the configured {project_id}",
         )
+    label_project_id = case.get("project")
+    if isinstance(label_project_id, dict):
+        label_project_id = label_project_id.get("id")
+    roles = resolve_lifecycle_labels(
+        await _project_label_dictionary(session, label_project_id, timeout=timeout)
+    )
+    manual_label = roles["manual_unreviewed"]
+    reviewed_label = roles["reviewed"]
     before = label_names(case)
-    problem = review_precondition(before)
+    problem = review_precondition(before, manual_label, reviewed_label)
     if problem is not None:
         raise SmokeError("precondition_failed", problem)
     token = version_token(case)
@@ -233,9 +299,15 @@ async def _review_round_trip(
     )
     if preview.get("status") != "dry_run":
         raise SmokeError("gate_failed", f"{REVIEW_TOOL} dry_run answered {preview.get('status')!r}")
+    if preview.get("removed") != [manual_label] or preview.get("added") != [reviewed_label]:
+        raise SmokeError(
+            "gate_failed",
+            f"{REVIEW_TOOL} dry_run resolved {preview.get('removed')!r} -> {preview.get('added')!r}, "
+            f"expected {manual_label!r} -> {reviewed_label!r}",
+        )
     applied = await _call(session, REVIEW_TOOL, {"case_id": case_id, "expected_version": token}, timeout=timeout)
     applied_labels = label_names(applied)
-    if applied.get("status") != "verified" or NEW_LABEL in applied_labels or REV_LABEL not in applied_labels:
+    if applied.get("status") != "verified" or manual_label in applied_labels or reviewed_label not in applied_labels:
         raise SmokeError("gate_failed", f"{REVIEW_TOOL} did not verify the transition for case {case_id}")
     repeated = await _call(
         session, REVIEW_TOOL, {"case_id": case_id, "expected_version": applied.get("version")}, timeout=timeout
@@ -243,21 +315,21 @@ async def _review_round_trip(
     if repeated.get("status") != "no_change":
         raise SmokeError("gate_failed", f"{REVIEW_TOOL} repeat answered {repeated.get('status')!r}, not no_change")
     current = applied.get("version")
-    if NEW_LABEL in before:
+    if manual_label in before:
         added = await _call(
             session,
             "testy_case_labels_add",
-            {"case_id": case_id, "labels": [NEW_LABEL], "expected_version": current},
+            {"case_id": case_id, "labels": [manual_label], "expected_version": current},
             timeout=timeout,
         )
         current = added.get("version")
-    if REV_LABEL not in before:
+    if reviewed_label not in before:
         removed = await _call(
             session,
             "testy_case_labels_remove",
             {
                 "case_id": case_id,
-                "labels": [REV_LABEL],
+                "labels": [reviewed_label],
                 "expected_version": current,
                 "confirmation": str(case_id),
             },
@@ -277,10 +349,11 @@ async def _review_round_trip(
         "case_id": case_id,
         "labels_before": before,
         "labels_after_restore": after,
+        "resolved_roles": roles,
         "dry_run": preview.get("status"),
         "applied": applied.get("status"),
         "repeat": repeated.get("status"),
-        "restore_actions": restore_actions(before),
+        "restore_actions": restore_actions(before, manual_label, reviewed_label),
         "restored": True,
     }
 

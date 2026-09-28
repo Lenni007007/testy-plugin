@@ -26,7 +26,7 @@ Resolve the request before touching a file, and stop with `blocked` when it cann
 
 - the request names no single capability, or its inputs, result, and read/write nature cannot be stated;
 - `skills/<name>/` already exists — that name has an owner; report `duplicate_owner` and never fall back to updating it in place;
-- the word "status" is the only specification of the resource and both Testy meanings are possible: case status labels (`status:new`, `status:rev`, `status:auto`) and plan-test result status (`Passed`, `Failed`, `Retest`, or a project status). Name both resources and ask which one is meant before writing anything;
+- the word "status" is the only specification of the resource and both Testy meanings are possible: project-scoped case lifecycle labels resolved by semantic role (`manual_unreviewed`, `reviewed`, `automation`, with controlled candidate spellings) and plan-test result status (`Passed`, `Failed`, `Retest`, or a project status). Name both resources and ask which one is meant before writing anything;
 - the request asks for a second MCP server, another server key, or a direct HTTP path — the plugin extends only the existing Testy server `api`;
 - the requested operation has no Testy API support.
 

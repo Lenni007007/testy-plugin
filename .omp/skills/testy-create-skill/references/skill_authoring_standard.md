@@ -34,10 +34,10 @@ A request that fails admission is answered with `blocked` and zero file changes:
 
 The word "status" is always resolved into exactly one resource before any file is written:
 
-- **case status labels** — the Testy case labels `status:new`, `status:rev`, `status:auto`;
+- **case lifecycle labels** — project-scoped labels resolved by semantic role. The controlled candidate spellings are `manual_unreviewed` = `new` or `status:new`, `reviewed` = `rev` or `status:rev`, and `automation` = `auto` or `status:auto`; normalize only `str(name).strip().casefold()`, require exactly one match, and fail closed with `not_found` or `ambiguous` otherwise;
 - **plan-test result status** — the project's result statuses, for example `Passed`, `Failed`, `Retest`.
 
-A request that leaves both meanings possible is `ambiguous_request`.
+A request that leaves both meanings possible is `ambiguous_request`. Authoring and replay guidance must use the full project label dictionary and actual resolved names; it must not assume a universal prefix or select a first match.
 
 ## 2. Canon of a shipped skill
 

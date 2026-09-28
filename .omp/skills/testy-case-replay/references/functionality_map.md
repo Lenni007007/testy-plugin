@@ -61,7 +61,7 @@ an upstream limit.
 
 | Entity | Operation | Path + verb | Plugin tool | Safety contract | Status |
 | --- | --- | --- | --- | --- | --- |
-| case | list | `GET /api/v2/cases/` | `testy_case_list` | — | covered |
+| case | list | `GET /api/v2/cases/` | `testy_case_list` | unknown label name or numeric id → `not_found` before any lookup; plain paging returns an upstream URL `next_page`, local `search_case_insensitive`/`archived_only` slices return an integer `next_page` | covered |
 | case | stats | `GET /api/v2/cases/` (all pages) | `testy_case_stats` | — | covered |
 | case | automation coverage | composite over `case_list` | `testy_automation_coverage` | requires `functional_coverage` | covered |
 | case | read one | `GET /api/v2/cases/{id}/` | `testy_case_get` | — | covered |
@@ -93,7 +93,7 @@ an upstream limit.
 | plan | list | `GET /api/v2/testplans` | `testy_plan_list` | — | covered |
 | plan | read one | `GET /api/v2/testplans/{id}/` | `testy_plan_get` | — | covered |
 | plan | tree | `GET /plugins/test-plan-exporter/api/plan/{id}/tests/hierarchy/` | `testy_plan_tree` | — | covered |
-| plan | records list | `GET /api/v2/testplans/union` | `testy_plan_tests_list` | — | covered |
+| plan | records list | `GET /api/v2/testplans/union` | `testy_plan_tests_list` | local integer `next_page` slice over the resolved records | covered |
 | plan | create | `POST /api/v2/testplans/` | `testy_plan_create` | — | covered |
 | plan | delete | `DELETE /api/v2/testplans/{id}/` | `testy_plan_delete` | `expected_case_ids` + `confirmation` | covered |
 | plan | copy | `POST /api/v2/testplans/copy/` | `testy_plan_copy` | — | covered |
@@ -115,7 +115,7 @@ an upstream limit.
 | plan-test | status set | `PATCH`/`POST /api/v2/results/` | `testy_plan_test_status_set` | `dry_run`, `no_change` short-circuit | covered |
 | plan-test | results union | `GET /api/v2/tests/{id}/results-union/` | `testy_test_results_union` | — | covered |
 | plan-test | bulk update | `PATCH /api/v2/tests/bulk-update/` | — | — | declared-unused |
-| result | list | `GET /api/v2/results/` | `testy_result_list` | — | covered |
+| result | list | `GET /api/v2/results/` | `testy_result_list` | reads the full upstream list once and slices locally with an integer `next_page`; every result carries `version` | covered |
 | result | read one | `GET /api/v2/results/{id}/` | `testy_result_get` | — | covered |
 | result | create | `POST /api/v2/results/` | `testy_result_create` | — | covered |
 | result | update | `PATCH /api/v2/results/{id}/` | `testy_result_update` | — | covered |
@@ -152,12 +152,12 @@ an upstream limit.
 | parameter | create | `POST /api/v2/parameters/` | `testy_parameter_create` | — | covered |
 | parameter | update | `PATCH /api/v2/parameters/{id}/` | `testy_parameter_update` | — | covered |
 | parameter | delete | `DELETE /api/v2/parameters/{id}/` | `testy_parameter_delete` | `confirmation` | covered |
-| attachment | list | `GET /api/v2/attachments/` | `testy_attachment_list` | — | covered |
+| attachment | list | `GET /api/v2/attachments/` | `testy_attachment_list` | reads the full upstream list once and slices locally with an integer `next_page` | covered |
 | attachment | read one | `GET /api/v2/attachments/{id}/` | `testy_attachment_get` | — | covered |
 | attachment | upload | `POST /api/v2/attachments/` (multipart) | `testy_attachment_upload` | — | covered |
 | attachment | delete | `DELETE /api/v2/attachments/{id}/` | `testy_attachment_delete` | `confirmation` | covered |
 | attachment | download binary | `GET /api/v2/attachments/{id}/download/` | — | prohibited by the server instructions | absent |
-| project | list | `GET /api/v2/projects/` | `testy_project_list` | — | covered |
+| project | list | `GET /api/v2/projects/` | `testy_project_list` | `project_id` filters the full available collection, not one page | covered |
 | project | read one | `GET /api/v2/projects/{id}/` | — | no tool reads a single project | api-only |
 | project | cases of a project | `GET /api/v2/projects/{id}/cases/` | — | `testy_case_list(project_id=...)` covers it | absent |
 
@@ -196,8 +196,8 @@ management only: user directory listing is covered by `testy_user_list`.
    `testy_test_update`.
 2. `GET /api/v2/parameters/` requires the project filter; `testy_parameter_list` supplies it,
    so `testy_parameter_get` no longer depends on guessing an id when the project is enumerated.
-3. `testy_case_review_finish` moves the case labels `status:new` → `status:rev` and never
-   writes the plan-test status; that write belongs to `testy_plan_test_status_set`. The
-   split is documented in the shipped skills, not in the tool description.
+3. `testy_case_review_finish` moves the project-resolved `manual_unreviewed` label to the project-resolved
+   `reviewed` label by id and never writes the plan-test status; that write belongs to
+   `testy_plan_test_status_set`. The role names come from the full project label dictionary, not a universal prefix.
 4. `testy_user_list` supplies the readable user directory needed to turn the numeric
    `assignee` accepted by `testy_test_update` into a discoverable user id.

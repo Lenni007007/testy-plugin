@@ -109,25 +109,44 @@ class CredentialSourceTests(unittest.TestCase):
 class RestorePlanTests(unittest.TestCase):
     """Проверяет детерминированный возврат меток к состоянию до проверки"""
 
-    def test_restore_plan_returns_the_pre_state(self) -> None:
+    def test_restore_plan_returns_the_pre_state_for_legacy_names(self) -> None:
         self.assertEqual(
-            mcp_smoke.restore_actions(["smoke", "status:new"]),
+            mcp_smoke.restore_actions(["smoke", "status:new"], "status:new", "status:rev"),
             ["add status:new", "remove status:rev"],
         )
-        self.assertEqual(mcp_smoke.restore_actions(["smoke"]), ["remove status:rev"])
-        self.assertEqual(mcp_smoke.restore_actions(["smoke", "status:rev"]), [])
-        self.assertEqual(mcp_smoke.restore_actions(["smoke", "status:new", "status:rev"]), ["add status:new"])
+        self.assertEqual(mcp_smoke.restore_actions(["smoke"], "status:new", "status:rev"), ["remove status:rev"])
+
+    def test_restore_plan_returns_the_pre_state_for_bare_names(self) -> None:
+        self.assertEqual(
+            mcp_smoke.restore_actions(["smoke", "new"], "new", "rev"), ["add new", "remove rev"]
+        )
+        self.assertEqual(mcp_smoke.restore_actions(["smoke", "rev"], "new", "rev"), [])
+        self.assertEqual(
+            mcp_smoke.restore_actions(["smoke", "new", "rev"], "new", "rev"), ["add new"]
+        )
 
 
 class ReviewPreconditionTests(unittest.TestCase):
     """Проверяет, что обратимый переход выполняется только из ожидаемого состояния"""
 
-    def test_the_transition_state_is_required(self) -> None:
-        self.assertIsNone(mcp_smoke.review_precondition(["smoke", "status:new"]))
-        self.assertIn("must carry status:new", mcp_smoke.review_precondition(["smoke"]))
-        self.assertIn(
-            "must not carry status:rev", mcp_smoke.review_precondition(["smoke", "status:new", "status:rev"])
+    def test_the_transition_state_is_required_for_both_dictionary_shapes(self) -> None:
+        self.assertIsNone(mcp_smoke.review_precondition(["smoke", "status:new"], "status:new", "status:rev"))
+        self.assertIsNone(mcp_smoke.review_precondition(["smoke", "new"], "new", "rev"))
+        self.assertIn("must carry status:new", mcp_smoke.review_precondition(["smoke"], "status:new", "status:rev"))
+        self.assertIn("must not carry rev", mcp_smoke.review_precondition(["smoke", "new", "rev"], "new", "rev"))
+
+    def test_role_dictionary_is_fail_closed(self) -> None:
+        self.assertEqual(
+            mcp_smoke.resolve_lifecycle_labels(
+                [{"id": 51, "name": "new"}, {"id": 49, "name": "auto"}, {"id": 53, "name": "rev"}]
+            ),
+            {"manual_unreviewed": "new", "reviewed": "rev"},
         )
+        with self.assertRaises(mcp_smoke.SmokeError) as error:
+            mcp_smoke.resolve_lifecycle_label(
+                [{"id": 51, "name": "new"}, {"id": 54, "name": "status:new"}], "manual_unreviewed"
+            )
+        self.assertEqual(error.exception.code, "ambiguous")
 
 
 class StepsPreconditionTests(unittest.TestCase):
@@ -244,13 +263,20 @@ def _tool_result(data):
 class StubSession:
     """Отвечает на вызовы инструментов предсказуемыми данными: живой путь проверки без сети"""
 
-    def __init__(self, *, case=None, drop_rev=False, ignore_remove=False, misreport=False):
+    def __init__(self, *, case=None, project_labels=None, configured_project_id=13, drop_rev=False, ignore_remove=False, misreport=False):
         self.case = case if case is not None else {
             "id": 7,
             "project": 13,
             "version": 7,
             "labels": [{"id": 1, "name": "status:new"}, {"id": 2, "name": "smoke"}],
         }
+        self.project_id = configured_project_id
+        self.project_labels = project_labels or [
+            {"id": 1, "name": "status:new"},
+            {"id": 2, "name": "smoke"},
+            {"id": 3, "name": "status:auto"},
+            {"id": 4, "name": "status:rev"},
+        ]
         self.drop_rev = drop_rev
         self.ignore_remove = ignore_remove
         self.misreport = misreport
@@ -258,6 +284,7 @@ class StubSession:
         self.tool_names = [
             "testy_config",
             "testy_case_get",
+            "testy_label_list",
             mcp_smoke.READ_TOOL,
             mcp_smoke.REVIEW_TOOL,
             "testy_case_labels_add",
@@ -276,36 +303,47 @@ class StubSession:
     def names(self) -> list[str]:
         return mcp_smoke.label_names(self.case)
 
+    def role_labels(self) -> tuple[str, str]:
+        roles = mcp_smoke.resolve_lifecycle_labels(self.project_labels)
+        return roles["manual_unreviewed"], roles["reviewed"]
+
     async def call_tool(self, name, arguments):
         self.calls.append((name, dict(arguments)))
         if name == "testy_config":
             return _tool_result(
                 {
                     "configured": True,
-                    "project_id": 13,
+                    "project_id": self.project_id,
                     "settings_file": None,
                     "settings_template": "/home/user/.config/testy/plugin.env",
                 }
             )
+        if name == "testy_label_list":
+            if str(arguments.get("project_id")) != str(self.project_id):
+                return _tool_result({"results": [], "next_page": None})
+            return _tool_result({"results": copy.deepcopy(self.project_labels), "next_page": None})
         if name == mcp_smoke.READ_TOOL:
             return _tool_result({"results": [{"id": 1, "name": "Passed"}], "next_page": None})
         if name == "testy_case_get":
             return _tool_result(copy.deepcopy(self.case))
         if name == mcp_smoke.REVIEW_TOOL:
+            manual_label, reviewed_label = self.role_labels()
             if arguments.get("dry_run"):
-                return _tool_result({"status": "dry_run", "removed": ["status:new"], "added": ["status:rev"]})
-            if "status:rev" in self.names():
+                return _tool_result({"status": "dry_run", "removed": [manual_label], "added": [reviewed_label]})
+            if reviewed_label in self.names():
                 return _tool_result({"status": "no_change", "version": self.case["version"]})
-            self.case["labels"] = [item for item in self.case["labels"] if item["name"] != "status:new"]
+            self.case["labels"] = [item for item in self.case["labels"] if item["name"] != manual_label]
             if not self.drop_rev:
-                self.case["labels"].append({"id": 4, "name": "status:rev"})
+                definition = next(item for item in self.project_labels if item["name"] == reviewed_label)
+                self.case["labels"].append(dict(definition))
             self.case["version"] += 1
             labels = [] if self.misreport else self.names()
             return _tool_result({"status": "verified", "version": self.case["version"], "labels": labels})
         if name == "testy_case_labels_add":
-            for item in arguments["labels"]:
-                if item not in self.names():
-                    self.case["labels"].append({"id": 1, "name": item})
+            for label_name in arguments["labels"]:
+                if label_name not in self.names():
+                    definition = next(item for item in self.project_labels if item["name"] == label_name)
+                    self.case["labels"].append(dict(definition))
             self.case["version"] += 1
             return _tool_result({"version": self.case["version"]})
         if name == "testy_case_labels_remove":
@@ -354,6 +392,27 @@ class ReviewRoundTripTests(unittest.TestCase):
             [mcp_smoke.REVIEW_TOOL] * 3,
         )
         self.assertIn(mcp_smoke.REVIEW_TOOL, [name for name, _ in session.calls])
+
+    def test_the_round_trip_uses_names_resolved_from_the_current_project(self) -> None:
+        session = StubSession(
+            case={"id": 7, "project": 9, "version": 7, "labels": [{"id": 51, "name": "new"}, {"id": 52, "name": "smoke"}]},
+            project_labels=[
+                {"id": 51, "name": "new"},
+                {"id": 52, "name": "smoke"},
+                {"id": 49, "name": "auto"},
+                {"id": 53, "name": "rev"},
+            ],
+            configured_project_id=9,
+        )
+
+        result = self.probe(session)
+
+        self.assertEqual(result["write"]["resolved_roles"], {"manual_unreviewed": "new", "reviewed": "rev"})
+        self.assertEqual(result["write"]["labels_before"], ["new", "smoke"])
+        label_calls = [arguments for name, arguments in session.calls if name == "testy_label_list"]
+        self.assertEqual(label_calls, [{"project_id": 9, "page": 1, "page_size": 200}])
+        review_calls = [arguments for name, arguments in session.calls if name == mcp_smoke.REVIEW_TOOL]
+        self.assertEqual(review_calls[0]["dry_run"], True)
 
     def test_a_named_case_without_authorization_blocks_the_write(self) -> None:
         session = StubSession()
