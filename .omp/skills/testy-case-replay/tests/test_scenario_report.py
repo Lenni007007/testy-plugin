@@ -113,7 +113,7 @@ class PermissionMatrixTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-    def summary(self, *reports: dict) -> Path:
+    def summary(self, *reports: dict, upstream_drift: list[str] | None = None) -> Path:
         """Пишет summary.json актёрской фазы"""
 
         actors = {}
@@ -131,10 +131,10 @@ class PermissionMatrixTests(unittest.TestCase):
                     }
                 }
         path = self.tmp / f"summary-{len(reports)}-{reports[0]['actor']}.json"
-        path.write_text(
-            json.dumps({"status": "complete", "cases": list(reports), "actors": actors, "sandbox": {"drift": False}}),
-            encoding="utf-8",
-        )
+        payload = {"status": "complete", "cases": list(reports), "actors": actors, "sandbox": {"drift": False}}
+        if upstream_drift is not None:
+            payload["upstream_drift"] = list(upstream_drift)
+        path.write_text(json.dumps(payload), encoding="utf-8")
         return path
 
     def run_report(self, *summaries: Path, markdown: Path | None = None) -> dict:
@@ -277,3 +277,27 @@ class PermissionMatrixTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class LiveFingerprintDriftTests(PermissionMatrixTests):
+    """Проверяет, что расхождение отпечатка живого инстанса понижает вердикт отчёта"""
+
+    def test_live_fingerprint_drift_lowers_the_verdict(self) -> None:
+        """Строка drit отпечатка из summary становится причиной not_proven"""
+
+        report = permission_report(actor="admin", observed="ok", tool="testy_case_restore", writes=True, ok=True)
+        payload = self.run_report(
+            self.summary(report, upstream_drift=["live_route_removed:/api/v2/testrun/"])
+        )
+
+        self.assertEqual(payload["status"], "not_proven")
+        self.assertIn("upstream_drift", payload["reasons"])
+        self.assertIn("live_route_removed:/api/v2/testrun/", payload["coverage"]["scenarios"]["upstream_drift"])
+
+    def test_matching_fingerprint_adds_no_drift(self) -> None:
+        """Пустой drift оставляет отчёт без причины upstream_drift"""
+
+        report = permission_report(actor="admin", observed="ok", tool="testy_case_restore", writes=True, ok=True)
+        payload = self.run_report(self.summary(report, upstream_drift=[]))
+
+        self.assertNotIn("upstream_drift", payload["reasons"])
+        self.assertEqual(payload["coverage"]["scenarios"]["upstream_drift"], [])

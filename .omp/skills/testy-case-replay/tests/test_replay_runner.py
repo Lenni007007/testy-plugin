@@ -993,9 +993,15 @@ class PreflightTests(unittest.TestCase):
         self.journal_path = self.tmp / "session.jsonl"
         self.journal_path.write_text("", encoding="utf-8")
         self.capabilities = {"case": ["get", "list"], "result": ["get", "list"], "unsupported": []}
+        self.fingerprint = {"match": "match", "sha256": "sha256:test", "mismatches": []}
 
-    def messages(self, devices: tuple[str, ...], capabilities: dict | None) -> list[dict]:
-        """Собирает журнал сессии со списком устройств и ответом capabilities"""
+    def messages(
+        self,
+        devices: tuple[str, ...],
+        capabilities: dict | None,
+        fingerprint: dict | None | str = "default",
+    ) -> list[dict]:
+        """Собирает журнал сессии со списком устройств, ответом capabilities и отпечатком"""
 
         blocks = [
             assistant(call("read", {"path": "xd://"})),
@@ -1004,14 +1010,28 @@ class PreflightTests(unittest.TestCase):
         if capabilities is not None:
             blocks.append(assistant(device("testy_capabilities", {})))
             blocks.append(result("write", json.dumps({"ok": True, "data": capabilities})))
+        resolved = self.fingerprint if fingerprint == "default" else fingerprint
+        if resolved is not None:
+            blocks.append(assistant(device("testy_instance_info", {})))
+            blocks.append(result("write", json.dumps({"ok": True, "data": {"route_fingerprint": resolved}})))
         return blocks
 
-    def preflight(self, *, catalog: dict, declared: dict, devices: tuple[str, ...], capabilities: dict | None) -> dict:
+    def preflight(
+        self,
+        *,
+        catalog: dict,
+        declared: dict,
+        devices: tuple[str, ...],
+        capabilities: dict | None,
+        fingerprint: dict | None | str = "default",
+    ) -> dict:
         """Прогоняет preflight по подменённому журналу сессии"""
 
         with mock.patch.object(rr, "run_session", return_value=(0, "", "")), mock.patch.object(
             rr, "latest_journal", return_value=self.journal_path
-        ), mock.patch.object(rr, "journal_messages", return_value=self.messages(devices, capabilities)):
+        ), mock.patch.object(
+            rr, "journal_messages", return_value=self.messages(devices, capabilities, fingerprint)
+        ):
             return rr.preflight(
                 repo_root=self.tmp,
                 launch_mode="plugin-dir",
@@ -1073,6 +1093,49 @@ class PreflightTests(unittest.TestCase):
         with self.assertRaises(rr.ReplayError) as no_capabilities:
             self.preflight(catalog=catalog, declared=self.capabilities, devices=("testy_case_list",), capabilities=None)
         self.assertEqual(no_capabilities.exception.code, "stale_plugin")
+        with self.assertRaises(rr.ReplayError) as no_fingerprint:
+            self.preflight(
+                catalog=catalog,
+                declared=self.capabilities,
+                devices=("testy_case_list",),
+                capabilities=self.capabilities,
+                fingerprint=None,
+            )
+        self.assertEqual(no_fingerprint.exception.code, "stale_plugin")
+
+    def test_matching_fingerprint_verifies_without_drift(self) -> None:
+        """Совпавший отпечаток подтверждает checkout и не даёт drift"""
+
+        payload = self.preflight(
+            catalog={"testy_case_list": {}},
+            declared=self.capabilities,
+            devices=("testy_case_list",),
+            capabilities=self.capabilities,
+        )
+
+        self.assertEqual(payload["status"], "verified")
+        self.assertEqual(payload["route_fingerprint"]["match"], "match")
+        self.assertEqual(payload["upstream_drift"], [])
+
+    def test_removed_live_route_is_reported_as_drift(self) -> None:
+        """Маршрут, отсутствующий на живом инстансе, попадает в upstream_drift"""
+
+        payload = self.preflight(
+            catalog={"testy_case_list": {}},
+            declared=self.capabilities,
+            devices=("testy_case_list",),
+            capabilities=self.capabilities,
+            fingerprint={
+                "match": "drift:removed",
+                "sha256": "sha256:test",
+                "mismatches": [
+                    {"path": "/api/v2/testrun/", "expected_exists": True, "observed_exists": False},
+                ],
+            },
+        )
+
+        self.assertEqual(payload["upstream_drift"], ["live_route_removed:/api/v2/testrun/"])
+        self.assertEqual(payload["route_fingerprint"]["match"], "drift:removed")
 
 
 class PhaseGuardTests(unittest.TestCase):
@@ -2508,3 +2571,55 @@ class ClassifyScenariosTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class RouteFingerprintTests(unittest.TestCase):
+    """Проверяет разбор отпечатка живого инстанса и перевод расхождений в drift"""
+
+    def instance(self, fingerprint: dict) -> list:
+        """Собирает полезную нагрузку testy_instance_info"""
+
+        return [("testy_instance_info", False, {"ok": True, "data": {"route_fingerprint": fingerprint}})]
+
+    def test_fingerprint_is_read_from_the_instance_payload(self) -> None:
+        """Отпечаток достаётся из ответа testy_instance_info"""
+
+        payload = self.instance({"match": "match", "sha256": "sha256:abc", "mismatches": []})
+
+        self.assertEqual(rr.runtime_route_fingerprint(payload)["sha256"], "sha256:abc")
+        self.assertIsNone(rr.runtime_route_fingerprint([("testy_capabilities", False, {"ok": True, "data": {}})]))
+
+    def test_removed_route_becomes_a_drift_line(self) -> None:
+        """Отсутствующий живой маршрут становится строкой live_route_removed"""
+
+        fingerprint = {
+            "match": "drift:removed",
+            "mismatches": [{"path": "/api/v2/testrun/", "expected_exists": True, "observed_exists": False}],
+        }
+
+        self.assertEqual(rr.fingerprint_drift(fingerprint), ["live_route_removed:/api/v2/testrun/"])
+
+    def test_added_route_becomes_a_drift_line(self) -> None:
+        """Неожиданный живой маршрут становится строкой live_route_added"""
+
+        fingerprint = {
+            "match": "drift:added",
+            "mismatches": [{"path": "/api/v2/new/", "expected_exists": False, "observed_exists": True}],
+        }
+
+        self.assertEqual(rr.fingerprint_drift(fingerprint), ["live_route_added:/api/v2/new/"])
+
+    def test_matching_fingerprint_and_absent_payload_add_no_drift(self) -> None:
+        """Совпавший отпечаток и его отсутствие не дают строк drift"""
+
+        self.assertEqual(rr.fingerprint_drift({"match": "match", "mismatches": []}), [])
+        self.assertEqual(rr.fingerprint_drift(None), [])
+
+    def test_mismatch_without_pairs_still_reports_the_match(self) -> None:
+        """Непустой match без пар расхождений всё равно попадает в drift"""
+
+        self.assertEqual(rr.fingerprint_drift({"match": "drift:changed"}), ["route_fingerprint:drift:changed"])
+
+    def test_preflight_asks_for_the_instance_fingerprint(self) -> None:
+        """Предполётная сессия обязана прочитать отпечаток инстанса"""
+
+        self.assertIn("testy_instance_info", rr.PREFLIGHT_PROMPT)

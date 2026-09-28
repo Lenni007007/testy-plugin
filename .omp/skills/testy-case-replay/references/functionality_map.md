@@ -303,6 +303,11 @@ byte-identical, which the replay test suite enforces. A live probe of the pinned
 every path, so `match` is the expected value; `drift:added` or `drift:removed` means the instance
 moved away from the snapshot and the join report drops to `not_proven` instead of calling it a defect.
 
+The replay runner reads `testy_instance_info` in its preflight session and copies the
+fingerprint mismatches into every run summary as `upstream_drift`
+(`live_route_removed:`, `live_route_added:`, `live_route_changed:`), so the live drift of
+the instance reaches `scenario_report.py` through the summaries it already joins.
+
 ## Known divergences
 
 1. `testplans.tests_bulk_update` is declared in `_endpoints.py` and called by nothing: the

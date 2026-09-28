@@ -94,9 +94,9 @@ STRICT_WRITE_TAIL = """Ответ обязан заканчиваться ров
 Значения verdict, issues, notes и fixture заполни по факту уже выполненной работы; fixture с restore.verified описывает возврат песочницы к исходному состоянию, а restore.applicable=false означает, что ни одна запись не прошла и возвращать нечего."""
 
 PREFLIGHT_PROMPT = (
-    "Выполни ровно два чтения и ничего больше: 1) прочитай путь xd:// целиком — это список подключённых "
-    "устройств; 2) вызови инструмент testy_capabilities без аргументов. Ничего не создавай и не изменяй. "
-    "Затем ответь ровно одной строкой: ready."
+    "Выполни ровно три чтения и ничего больше: 1) прочитай путь xd:// целиком — это список подключённых "
+    "устройств; 2) вызови инструмент testy_capabilities без аргументов; 3) вызови инструмент testy_instance_info "
+    "без аргументов. Ничего не создавай и не изменяй. Затем ответь ровно одной строкой: ready."
 )
 
 ACTOR_PROMPT = (
@@ -1584,6 +1584,38 @@ def runtime_capabilities(payloads: list[tuple[str, bool, Any]]) -> dict[str, Any
     return None
 
 
+def runtime_route_fingerprint(payloads: list[tuple[str, bool, Any]]) -> dict[str, Any] | None:
+    """Достаёт отпечаток маршрутов из ответа testy_instance_info"""
+
+    for _, is_error, payload in reversed(payloads):
+        if is_error or not isinstance(payload, dict) or payload.get("ok") is not True:
+            continue
+        data = payload.get("data")
+        if isinstance(data, dict) and isinstance(data.get("route_fingerprint"), dict):
+            return data["route_fingerprint"]
+    return None
+
+
+def fingerprint_drift(fingerprint: dict[str, Any] | None) -> list[str]:
+    """Переводит расхождения отпечатка инстанса в строки upstream drift живого слоя"""
+
+    if not isinstance(fingerprint, dict):
+        return []
+    drift: list[str] = []
+    mismatches = fingerprint.get("mismatches")
+    for item in mismatches if isinstance(mismatches, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            continue
+        expected = item.get("expected_exists")
+        observed = item.get("observed_exists")
+        kind = "removed" if expected and not observed else ("added" if observed and not expected else "changed")
+        drift.append(f"live_route_{kind}:{item['path']}")
+    match = fingerprint.get("match")
+    if isinstance(match, str) and match != "match" and not drift:
+        drift.append(f"route_fingerprint:{match}")
+    return drift
+
+
 def capability_diff(declared: Any, runtime: Any, *, prefix: str = "") -> list[str]:
     """Сравнивает объявленные возможности checkout с ответом сессии"""
 
@@ -1647,6 +1679,9 @@ def preflight(
     capabilities = runtime_capabilities(payloads)
     if capabilities is None:
         raise ReplayError("stale_plugin", "The fresh session returned no testy_capabilities payload")
+    fingerprint = runtime_route_fingerprint(payloads)
+    if fingerprint is None:
+        raise ReplayError("stale_plugin", "The fresh session returned no testy_instance_info payload")
     missing = sorted(set(catalog) - set(names))
     extra = sorted(set(names) - set(catalog))
     diff = capability_diff(declared, capabilities)
@@ -1659,6 +1694,12 @@ def preflight(
         "missing_tools": missing,
         "extra_tools": extra,
         "capability_diff": diff,
+        "route_fingerprint": {
+            "match": fingerprint.get("match"),
+            "sha256": fingerprint.get("sha256"),
+            "mismatches": fingerprint.get("mismatches"),
+        },
+        "upstream_drift": fingerprint_drift(fingerprint),
     }
     if missing or extra:
         raise ReplayError(
@@ -2170,6 +2211,7 @@ def main(argv: list[str] | None = None) -> int:
         "out": str(out),
         "launch_mode": arguments.launch_mode,
         "preflight": preflight_result,
+        "upstream_drift": list(preflight_result.get("upstream_drift") or []),
         "cases": reports,
         "coverage": {
             "tools_total": len(catalog_names),
