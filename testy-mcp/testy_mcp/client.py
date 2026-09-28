@@ -1052,6 +1052,99 @@ class TestyMcpClient:
 
         return self.call_tool("testy_me_config_update", {"patch": patch})
 
+    def role_create(self, name: str, permissions: list[int]) -> dict[str, Any]:
+        """Создаёт роль с правами и подтверждает запись чтением"""
+
+        return self.call_tool("testy_role_create", {"name": name, "permissions": permissions})
+
+    def role_update(self, role_id: int, patch: dict[str, Any], *, expected_name: str) -> dict[str, Any]:
+        """Изменяет роль, сверяя прочитанное имя"""
+
+        return self.call_tool(
+            "testy_role_update", {"role_id": role_id, "patch": patch, "expected_name": expected_name}
+        )
+
+    def role_delete(self, role_id: int, *, confirmation: str) -> dict[str, Any]:
+        """Удаляет роль после подтверждения"""
+
+        return self.call_tool("testy_role_delete", {"role_id": role_id, "confirmation": confirmation})
+
+    def role_assign(
+        self,
+        project_id: int,
+        user_id: int,
+        roles: list[int],
+        *,
+        expected_member_snapshot: list[int],
+        confirmation: str,
+        mode: str = "add",
+    ) -> dict[str, Any]:
+        """Выдаёт роли участнику проекта после сверки состава"""
+
+        arguments: dict[str, Any] = {
+            "project_id": project_id,
+            "user_id": user_id,
+            "roles": roles,
+            "expected_member_snapshot": expected_member_snapshot,
+            "confirmation": confirmation,
+        }
+        if mode != "add":
+            arguments["mode"] = mode
+        return self.call_tool("testy_role_assign", arguments)
+
+    def role_unassign(
+        self, project_id: int, user_id: int, *, dry_run: bool, confirmation: str | None = None
+    ) -> dict[str, Any]:
+        """Снимает роли участника после превью и подтверждения"""
+
+        arguments: dict[str, Any] = {"project_id": project_id, "user_id": user_id, "dry_run": dry_run}
+        if confirmation is not None:
+            arguments["confirmation"] = confirmation
+        return self.call_tool("testy_role_unassign", arguments)
+
+    def group_create(self, name: str, permissions: list[int]) -> dict[str, Any]:
+        """Создаёт группу пользователей и подтверждает запись чтением"""
+
+        return self.call_tool("testy_group_create", {"name": name, "permissions": permissions})
+
+    def group_update(self, group_id: int, patch: dict[str, Any], *, expected_name: str) -> dict[str, Any]:
+        """Изменяет группу, сверяя прочитанное имя"""
+
+        return self.call_tool(
+            "testy_group_update", {"group_id": group_id, "patch": patch, "expected_name": expected_name}
+        )
+
+    def group_delete(self, group_id: int, *, confirmation: str) -> dict[str, Any]:
+        """Удаляет группу после подтверждения"""
+
+        return self.call_tool("testy_group_delete", {"group_id": group_id, "confirmation": confirmation})
+
+    def project_access_request(self, project_id: int, *, reason: str | None = None) -> dict[str, Any]:
+        """Отправляет запрос доступа к проекту"""
+
+        arguments: dict[str, Any] = {"project_id": project_id}
+        if reason is not None:
+            arguments["reason"] = reason
+        return self.call_tool("testy_project_access_request", arguments)
+
+    def project_create(self, name: str, **fields: Any) -> dict[str, Any]:
+        """Создаёт проект и подтверждает запись чтением"""
+
+        arguments: dict[str, Any] = {"name": name, **fields}
+        return self.call_tool("testy_project_create", arguments)
+
+    def project_update(self, project_id: int, patch: dict[str, Any], *, expected_name: str) -> dict[str, Any]:
+        """Изменяет проект, сверяя прочитанное имя"""
+
+        return self.call_tool(
+            "testy_project_update", {"project_id": project_id, "patch": patch, "expected_name": expected_name}
+        )
+
+    def project_delete(self, project_id: int, *, confirmation: str) -> dict[str, Any]:
+        """Удаляет проект после снимка состава и подтверждения"""
+
+        return self.call_tool("testy_project_delete", {"project_id": project_id, "confirmation": confirmation})
+
     def comment_list(self, model: str, object_id: int, *, page: int = 1, page_size: int = 100) -> dict[str, Any]:
         """Возвращает комментарии выбранного объекта"""
 

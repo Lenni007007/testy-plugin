@@ -821,11 +821,11 @@ class TestyService:
             "comment": ["list", "get", "create", "update", "delete"],
             "parameter": ["list", "create", "update", "delete", "get"],
             "attachment": ["upload", "get", "list", "delete"],
-            "project": ["list", "get", "members", "progress"],
+            "project": ["list", "get", "members", "progress", "create", "update", "delete", "access"],
             "user": ["list", "get"],
             "coverage": ["automation"],
-            "role": ["list", "get", "permissions"],
-            "group": ["list", "get"],
+            "role": ["list", "get", "permissions", "create", "update", "delete", "assign", "unassign"],
+            "group": ["list", "get", "create", "update", "delete"],
             "instance": ["info"],
             "test_run": ["list", "get", "create", "rename", "add_tests", "remove_tests", "delete"],
             "unsupported": ["user_manage"],
@@ -3493,6 +3493,357 @@ class TestyService:
         if not isinstance(patch, dict) or not patch:
             raise TestyError("validation_error", "A config update needs a patch", operation="me_config_update")
         return self.client.request("PATCH", EPs.users_me_config, json=patch, operation="me_config_update")
+
+
+    def _role_memberships(self, project_id: int | str) -> list[dict[str, Any]]:
+        """Читает членство проекта: пользователь и его роли"""
+
+        members = self.project_members(project_id=project_id, page=1, page_size=200).get("results", [])
+        return [item for item in members if isinstance(item, dict)]
+
+    def role_create(self, name: str, permissions: list[int]) -> dict[str, Any]:
+        """Создаёт роль с правами и подтверждает запись чтением"""
+
+        if not name.strip():
+            raise TestyError("validation_error", "A role needs a non-empty name", operation="role_create")
+        created = self.client.request(
+            "POST", EPs.roles, json={"name": name, "permissions": permissions}, operation="role_create"
+        )
+        role_id = created.get("id") if isinstance(created, dict) else None
+        if role_id is None:
+            raise TestyError("upstream_error", "Testy returned an invalid role", operation="role_create")
+        after = self.role_get(int(role_id))
+        verified = isinstance(after, dict) and str(after.get("name")) == name and sorted(
+            after.get("permissions") or []
+        ) == sorted(permissions)
+        return {
+            "id": int(role_id),
+            "after": after,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": created,
+        }
+
+    def role_update(self, role_id: int, patch: dict[str, Any], *, expected_name: str) -> dict[str, Any]:
+        """Изменяет роль, сверяя прочитанное имя"""
+
+        unknown = sorted(set(patch) - {"name", "permissions"})
+        if unknown:
+            raise TestyError(
+                "validation_error", f"Unsupported role fields: {', '.join(unknown)}", operation="role_update"
+            )
+        if not patch:
+            raise TestyError("validation_error", "A role update needs a patch", operation="role_update")
+        before = self.role_get(role_id)
+        current = before.get("name") if isinstance(before, dict) else None
+        if str(current) != expected_name:
+            raise TestyError(
+                "conflict",
+                f"Role {role_id} is named {current!r}, not {expected_name!r}",
+                operation="role_update",
+            )
+        response = self.client.request(
+            "PATCH", EPs.role_detail.format(role_id=role_id), json=patch, operation="role_update"
+        )
+        after = self.role_get(role_id)
+        verified = isinstance(after, dict) and all(
+            str(after.get(field)) == str(value) for field, value in patch.items() if field != "permissions"
+        )
+        return {
+            "id": role_id,
+            "before": before,
+            "after": after,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": response,
+        }
+
+    def role_delete(self, role_id: int, *, confirmation: str) -> dict[str, Any]:
+        """Удаляет роль после подтверждения и проверяет, что она больше не читается"""
+
+        if str(confirmation) != str(role_id):
+            raise TestyError("validation_error", "confirmation must equal the role id", operation="role_delete")
+        before = self.role_get(role_id)
+        response = self.client.request(
+            "DELETE", EPs.role_detail.format(role_id=role_id), operation="role_delete"
+        )
+        try:
+            self.role_get(role_id)
+        except TestyError as error:
+            if error.code == "not_found":
+                return {"id": role_id, "before": before, "verification_status": "verified", "response": response}
+            raise
+        return {"id": role_id, "before": before, "verification_status": "mismatch", "response": response}
+
+    def role_assign(
+        self,
+        project_id: int,
+        user_id: int,
+        roles: list[int],
+        *,
+        mode: str,
+        expected_member_snapshot: list[int],
+        confirmation: str,
+    ) -> dict[str, Any]:
+        """Выдаёт роли участнику проекта, сверяя прочитанный состав участников"""
+
+        if mode not in ("add", "replace"):
+            raise TestyError("validation_error", "mode must be add or replace", operation="role_assign")
+        if str(confirmation) != str(project_id):
+            raise TestyError("validation_error", "confirmation must equal the project id", operation="role_assign")
+        members = self._role_memberships(project_id)
+        current = sorted(int(item["id"]) for item in members if item.get("id") is not None)
+        if current != sorted(int(item) for item in expected_member_snapshot):
+            raise TestyError(
+                "conflict",
+                "Project membership changed after it was read",
+                operation="role_assign",
+                resource=f"project:{project_id}",
+            )
+        before_roles = sorted(
+            int(item)
+            for item in (next((entry for entry in members if int(entry.get("id", 0)) == user_id), None) or {}).get(
+                "roles", []
+            )
+            or []
+        )
+        method = "POST" if mode == "add" else "PUT"
+        response = self.client.request(
+            method,
+            EPs.roles_assign,
+            json={"project": project_id, "user": user_id, "roles": roles},
+            operation="role_assign",
+        )
+        after = self._role_memberships(project_id)
+        member = next((item for item in after if int(item.get("id", 0)) == user_id), None)
+        assigned = sorted(int(item) for item in (member or {}).get("roles", []) or [])
+        return {
+            "project_id": project_id,
+            "user_id": user_id,
+            "mode": mode,
+            "roles_before": before_roles,
+            "roles_after": assigned,
+            "verification_status": "verified" if set(roles) <= set(assigned) else "mismatch",
+            "response": response,
+        }
+
+    def role_unassign(
+        self,
+        project_id: int,
+        user_id: int,
+        *,
+        dry_run: bool,
+        confirmation: str | None = None,
+    ) -> dict[str, Any]:
+        """Считает превью снимаемых ролей, а снимает их только с подтверждением"""
+
+        members = self._role_memberships(project_id)
+        member = next((item for item in members if int(item.get("id", 0)) == user_id), None)
+        if member is None:
+            raise TestyError(
+                "not_found",
+                f"User {user_id} is not a member of project {project_id}",
+                operation="role_unassign",
+            )
+        current = sorted(int(item) for item in (member.get("roles") or []))
+        if dry_run:
+            return {
+                "project_id": project_id,
+                "user_id": user_id,
+                "dry_run": True,
+                "roles_to_remove": current,
+                "verification_status": "dry_run",
+                "note": "upstream has no unassign preview route; the current roles are read before the call",
+            }
+        if str(confirmation or "") != str(project_id):
+            raise TestyError(
+                "validation_error", "confirmation must equal the project id", operation="role_unassign"
+            )
+        response = self.client.request(
+            "POST",
+            EPs.roles_unassign,
+            json={"project": project_id, "user": user_id},
+            operation="role_unassign",
+        )
+        after = self._role_memberships(project_id)
+        remaining = next((item for item in after if int(item.get("id", 0)) == user_id), None)
+        return {
+            "project_id": project_id,
+            "user_id": user_id,
+            "roles_removed": current,
+            "still_member": remaining is not None,
+            "verification_status": "verified" if remaining is None or not (remaining.get("roles") or []) else "mismatch",
+            "response": response,
+        }
+
+    def group_create(self, name: str, permissions: list[int]) -> dict[str, Any]:
+        """Создаёт группу пользователей и подтверждает запись чтением"""
+
+        if not name.strip():
+            raise TestyError("validation_error", "A group needs a non-empty name", operation="group_create")
+        created = self.client.request(
+            "POST", EPs.groups, json={"name": name, "permissions": permissions}, operation="group_create"
+        )
+        group_id = created.get("id") if isinstance(created, dict) else None
+        if group_id is None:
+            raise TestyError("upstream_error", "Testy returned an invalid group", operation="group_create")
+        after = self.group_get(int(group_id))
+        verified = isinstance(after, dict) and str(after.get("name")) == name
+        return {
+            "id": int(group_id),
+            "after": after,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": created,
+        }
+
+    def group_update(self, group_id: int, patch: dict[str, Any], *, expected_name: str) -> dict[str, Any]:
+        """Изменяет группу, сверяя прочитанное имя"""
+
+        unknown = sorted(set(patch) - {"name", "permissions"})
+        if unknown:
+            raise TestyError(
+                "validation_error", f"Unsupported group fields: {', '.join(unknown)}", operation="group_update"
+            )
+        if not patch:
+            raise TestyError("validation_error", "A group update needs a patch", operation="group_update")
+        before = self.group_get(group_id)
+        current = before.get("name") if isinstance(before, dict) else None
+        if str(current) != expected_name:
+            raise TestyError(
+                "conflict",
+                f"Group {group_id} is named {current!r}, not {expected_name!r}",
+                operation="group_update",
+            )
+        response = self.client.request(
+            "PATCH", EPs.group_detail.format(group_id=group_id), json=patch, operation="group_update"
+        )
+        after = self.group_get(group_id)
+        verified = isinstance(after, dict) and all(
+            str(after.get(field)) == str(value) for field, value in patch.items() if field != "permissions"
+        )
+        return {
+            "id": group_id,
+            "before": before,
+            "after": after,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": response,
+        }
+
+    def group_delete(self, group_id: int, *, confirmation: str) -> dict[str, Any]:
+        """Удаляет группу после подтверждения и проверяет, что она больше не читается"""
+
+        if str(confirmation) != str(group_id):
+            raise TestyError("validation_error", "confirmation must equal the group id", operation="group_delete")
+        before = self.group_get(group_id)
+        response = self.client.request(
+            "DELETE", EPs.group_detail.format(group_id=group_id), operation="group_delete"
+        )
+        try:
+            self.group_get(group_id)
+        except TestyError as error:
+            if error.code == "not_found":
+                return {"id": group_id, "before": before, "verification_status": "verified", "response": response}
+            raise
+        return {"id": group_id, "before": before, "verification_status": "mismatch", "response": response}
+
+    def project_access_request(self, project_id: int, *, reason: str | None = None) -> dict[str, Any]:
+        """Отправляет запрос доступа к проекту; подтверждение не требуется"""
+
+        body: dict[str, Any] = {}
+        if reason:
+            body["reason"] = reason
+        response = self.client.request(
+            "POST", EPs.project_access.format(project_id=project_id), json=body, operation="project_access_request"
+        )
+        return {"project_id": project_id, "requested": True, "response": response}
+
+    def project_create(self, name: str, **fields: Any) -> dict[str, Any]:
+        """Создаёт проект и подтверждает запись чтением"""
+
+        if not name.strip():
+            raise TestyError("validation_error", "A project needs a non-empty name", operation="project_create")
+        created = self.client.request(
+            "POST", EPs.projects, json={"name": name, **fields}, operation="project_create"
+        )
+        project_id = created.get("id") if isinstance(created, dict) else None
+        if project_id is None:
+            raise TestyError("upstream_error", "Testy returned an invalid project", operation="project_create")
+        after = self.project_get(int(project_id))
+        verified = isinstance(after, dict) and str(after.get("name")) == name
+        return {
+            "id": int(project_id),
+            "after": after,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": created,
+        }
+
+    def project_update(
+        self, project_id: int, patch: dict[str, Any], *, expected_name: str
+    ) -> dict[str, Any]:
+        """Изменяет проект, сверяя прочитанное имя и переводя запрет смены в стабильный код"""
+
+        unknown = sorted(set(patch) - {"name", "description", "is_private", "settings", "is_favorite"})
+        if unknown:
+            raise TestyError(
+                "validation_error", f"Unsupported project fields: {', '.join(unknown)}", operation="project_update"
+            )
+        if not patch:
+            raise TestyError("validation_error", "A project update needs a patch", operation="project_update")
+        before = self.project_get(project_id)
+        current = before.get("name") if isinstance(before, dict) else None
+        if str(current) != expected_name:
+            raise TestyError(
+                "conflict",
+                f"Project {project_id} is named {current!r}, not {expected_name!r}",
+                operation="project_update",
+            )
+        try:
+            response = self.client.request(
+                "PATCH", EPs.project_detail.format(project_id=project_id), json=patch, operation="project_update"
+            )
+        except TestyError as error:
+            if error.code == "validation_error" and "private" in str(error).lower():
+                raise TestyError(
+                    "project_change_forbidden",
+                    "This project cannot be changed while it is private",
+                    operation="project_update",
+                    status_code=error.status_code,
+                ) from error
+            raise
+        after = self.project_get(project_id)
+        verified = isinstance(after, dict) and all(
+            str(after.get(field)) == str(value) for field, value in patch.items() if field not in {"settings"}
+        )
+        return {
+            "id": project_id,
+            "before": before,
+            "after": after,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": response,
+        }
+
+    def project_delete(self, project_id: int, *, confirmation: str) -> dict[str, Any]:
+        """Снимает состав проекта, удаляет его и проверяет исчезновение"""
+
+        if str(confirmation) != str(project_id):
+            raise TestyError("validation_error", "confirmation must equal the project id", operation="project_delete")
+        before = self.project_get(project_id)
+        members = self.project_members(project_id=project_id, page=1, page_size=200).get("results", [])
+        snapshot = {
+            "name": before.get("name") if isinstance(before, dict) else None,
+            "members": sorted(int(item["id"]) for item in members if isinstance(item, dict) and item.get("id") is not None),
+            "cases_count": before.get("cases_count") if isinstance(before, dict) else None,
+            "plans_count": before.get("plans_count") if isinstance(before, dict) else None,
+            "suites_count": before.get("suites_count") if isinstance(before, dict) else None,
+        }
+        response = self.client.request(
+            "DELETE", EPs.project_detail.format(project_id=project_id), operation="project_delete"
+        )
+        try:
+            self.project_get(project_id)
+        except TestyError as error:
+            if error.code == "not_found":
+                return {"id": project_id, "snapshot": snapshot, "verification_status": "verified", "response": response}
+            raise
+        return {"id": project_id, "snapshot": snapshot, "verification_status": "mismatch", "response": response}
 
     def comment_get(self, comment_id: int) -> dict[str, Any]:
         """Возвращает комментарий"""

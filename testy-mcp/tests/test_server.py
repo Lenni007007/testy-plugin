@@ -255,9 +255,9 @@ def test_capabilities_list_every_exposed_operation():
     assert "get" in capabilities["attachment"]
     assert capabilities["user"] == ["list", "get"]
     assert "search" in capabilities["case"]
-    assert capabilities["project"] == ["list", "get", "members", "progress"]
-    assert capabilities["role"] == ["list", "get", "permissions"]
-    assert capabilities["group"] == ["list", "get"]
+    assert capabilities["project"] == ["list", "get", "members", "progress", "create", "update", "delete", "access"]
+    assert capabilities["role"] == ["list", "get", "permissions", "create", "update", "delete", "assign", "unassign"]
+    assert capabilities["group"] == ["list", "get", "create", "update", "delete"]
     assert {
         "breadcrumbs",
         "ancestors",
@@ -6294,3 +6294,260 @@ def test_notification_and_profile_tools_declare_their_contracts():
     ).capabilities()
     assert capabilities["notification"] == ["list", "settings", "mark_as", "enable", "disable"]
     assert capabilities["me"] == ["get", "update", "config_get", "config_update"]
+
+
+class AccessClient:
+    """Отвечает как upstream на роли, группы и администрирование проекта"""
+
+    config = type("Config", (), {"project_id": 13, "page_size": 100})()
+
+    def __init__(self, *, members=None, roles=None, groups=None, projects=None, private=False):
+        self.calls = []
+        self.members = members if members is not None else [{"id": 11, "username": "a", "roles": [1]}]
+        self.roles = {int(item["id"]): dict(item) for item in (roles or [{"id": 1, "name": "User", "permissions": [1]}])}
+        self.groups = {int(item["id"]): dict(item) for item in (groups or [])}
+        self.projects = {int(item["id"]): dict(item) for item in (projects or [{"id": 13, "name": "MLG - TOP"}])}
+        self.private = private
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        self.calls.append((method, path, json, operation, params))
+        parts = path.strip("/").split("/")
+        if operation == "role_get":
+            role = self.roles.get(int(parts[3]))
+            if role is None:
+                raise transport_module.TestyError("not_found", "Testy resource was not found", operation=operation, status_code=404)
+            return dict(role)
+        if operation == "role_create":
+            role_id = max(self.roles, default=0) + 1
+            self.roles[role_id] = {"id": role_id, **json}
+            return dict(self.roles[role_id])
+        if operation == "role_update":
+            role_id = int(parts[3])
+            self.roles[role_id].update(json or {})
+            return dict(self.roles[role_id])
+        if operation == "role_delete":
+            self.roles.pop(int(parts[3]), None)
+            return None
+        if operation in ("role_assign", "role_unassign"):
+            user_id = (json or {}).get("user")
+            for member in self.members:
+                if member["id"] == user_id:
+                    member["roles"] = sorted(set(member.get("roles", [])) | set((json or {}).get("roles", [])))
+                    if operation == "role_unassign":
+                        member["roles"] = []
+            return {"assign": "ok"} if operation == "role_assign" else {"Role removed successfully": True}
+        if operation == "group_get":
+            group = self.groups.get(int(parts[3]))
+            if group is None:
+                raise transport_module.TestyError("not_found", "Testy resource was not found", operation=operation, status_code=404)
+            return dict(group)
+        if operation == "group_create":
+            group_id = max(self.groups, default=0) + 1
+            self.groups[group_id] = {"id": group_id, **json}
+            return dict(self.groups[group_id])
+        if operation == "group_update":
+            group_id = int(parts[3])
+            self.groups[group_id].update(json or {})
+            return dict(self.groups[group_id])
+        if operation == "group_delete":
+            self.groups.pop(int(parts[3]), None)
+            return None
+        if operation == "project_access_request":
+            return {"detail": "Access request created"}
+        if operation == "project_get":
+            project = self.projects.get(int(parts[3]))
+            if project is None:
+                raise transport_module.TestyError("not_found", "Testy resource was not found", operation=operation, status_code=404)
+            return dict(project)
+        if operation == "project_create":
+            project_id = max(self.projects, default=0) + 1
+            self.projects[project_id] = {"id": project_id, **json}
+            return dict(self.projects[project_id])
+        if operation == "project_update":
+            if self.private:
+                raise transport_module.TestyError(
+                    "validation_error",
+                    "This project is private and cannot be changed",
+                    operation=operation,
+                    status_code=400,
+                )
+            project_id = int(parts[3])
+            self.projects[project_id].update(json or {})
+            return dict(self.projects[project_id])
+        if operation == "project_delete":
+            self.projects.pop(int(parts[3]), None)
+            return None
+        return {"results": []}
+
+    def paginate(self, path, *, params=None, page=1, page_size=None, operation, include_total=False, **_kwargs):
+        self.calls.append(("GET", path, None, operation, params))
+        if operation == "project_members":
+            return {"results": [dict(member) for member in self.members], "next_page": None, "total": len(self.members)}
+        return {"results": [], "next_page": None, "total": 0}
+
+    def close(self):
+        pass
+
+
+def test_role_surface_creates_updates_assigns_and_removes():
+    """Роли: создание, изменение, выдача и снятие с проверкой состава проекта"""
+
+    client = AccessClient()
+    service = service_module.TestyService(client)
+
+    created = service.role_create("Replay role", [1])
+    assert created["verification_status"] == "verified"
+
+    with pytest.raises(transport_module.TestyError) as stale:
+        service.role_update(1, {"name": "other"}, expected_name="stale")
+    assert stale.value.code == "conflict"
+    updated = service.role_update(1, {"name": "Renamed"}, expected_name="User")
+    assert updated["verification_status"] == "verified"
+
+    with pytest.raises(transport_module.TestyError) as stale_snapshot:
+        service.role_assign(13, 11, [1], mode="add", expected_member_snapshot=[99], confirmation="13")
+    assert stale_snapshot.value.code == "conflict"
+
+    assigned = service.role_assign(13, 11, [2], mode="replace", expected_member_snapshot=[11], confirmation="13")
+    assert assigned["roles_before"] == [1]
+    assert assigned["roles_after"] == [1, 2]
+    assert assigned["verification_status"] == "verified"
+    assert any(call[0] == "PUT" and call[3] == "role_assign" for call in client.calls)
+
+    preview = service.role_unassign(13, 11, dry_run=True)
+    assert preview["roles_to_remove"] == [1, 2]
+    assert preview["verification_status"] == "dry_run"
+
+    with pytest.raises(transport_module.TestyError) as wrong_confirmation:
+        service.role_unassign(13, 11, dry_run=False, confirmation="9")
+    assert wrong_confirmation.value.code == "validation_error"
+
+    removed = service.role_unassign(13, 11, dry_run=False, confirmation="13")
+    assert removed["verification_status"] == "verified"
+    assert removed["still_member"] is True
+
+    with pytest.raises(transport_module.TestyError) as wrong_role_confirmation:
+        service.role_delete(1, confirmation="2")
+    assert wrong_role_confirmation.value.code == "validation_error"
+    assert service.role_delete(1, confirmation="1")["verification_status"] == "verified"
+
+
+def test_group_and_project_surface_verifies_every_write():
+    """Группы и проекты: создание, изменение, удаление, запрос доступа и запрет приватного проекта"""
+
+    client = AccessClient()
+    service = service_module.TestyService(client)
+
+    group = service.group_create("Replay group", [1])
+    assert group["verification_status"] == "verified"
+    assert service.group_update(1, {"name": "Renamed group"}, expected_name="Replay group")["verification_status"] == "verified"
+    assert service.group_delete(1, confirmation="1")["verification_status"] == "verified"
+
+    assert service.project_access_request(13, reason="need access")["requested"] is True
+    project = service.project_create("Replay project", description="sandbox")
+    assert project["verification_status"] == "verified"
+    project_id = project["id"]
+    assert (
+        service.project_update(project_id, {"description": "updated"}, expected_name="Replay project")["verification_status"]
+        == "verified"
+    )
+
+    snapshot = service.project_delete(project_id, confirmation=str(project_id))
+    assert snapshot["verification_status"] == "verified"
+    assert snapshot["snapshot"]["members"] == [11]
+
+    with pytest.raises(transport_module.TestyError) as wrong_confirmation:
+        service.project_delete(13, confirmation="9")
+    assert wrong_confirmation.value.code == "validation_error"
+
+    private = AccessClient(private=True)
+    service = service_module.TestyService(private)
+    with pytest.raises(transport_module.TestyError) as forbidden:
+        service.project_update(13, {"description": "x"}, expected_name="MLG - TOP")
+    assert forbidden.value.code == "project_change_forbidden"
+
+
+def test_public_client_maps_the_rbac_and_project_surface(monkeypatch):
+    """Публичные обёртки RBAC и проектов передают аргументы один в один"""
+
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"id": 1}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.role_create("r", [1])
+    client.role_update(1, {"name": "r2"}, expected_name="r")
+    client.role_delete(1, confirmation="1")
+    client.role_assign(13, 11, [1], expected_member_snapshot=[11], confirmation="13")
+    client.role_assign(13, 11, [1], expected_member_snapshot=[11], confirmation="13", mode="replace")
+    client.role_unassign(13, 11, dry_run=True)
+    client.role_unassign(13, 11, dry_run=False, confirmation="13")
+    client.group_create("g", [1])
+    client.group_update(1, {"name": "g2"}, expected_name="g")
+    client.group_delete(1, confirmation="1")
+    client.project_access_request(13, reason="why")
+    client.project_create("p", description="d")
+    client.project_update(13, {"description": "d2"}, expected_name="p")
+    client.project_delete(13, confirmation="13")
+
+    assert captured[:4] == [
+        ("testy_role_create", {"name": "r", "permissions": [1]}),
+        ("testy_role_update", {"role_id": 1, "patch": {"name": "r2"}, "expected_name": "r"}),
+        ("testy_role_delete", {"role_id": 1, "confirmation": "1"}),
+        (
+            "testy_role_assign",
+            {"project_id": 13, "user_id": 11, "roles": [1], "expected_member_snapshot": [11], "confirmation": "13"},
+        ),
+    ]
+    assert captured[4][1]["mode"] == "replace"
+    assert captured[5] == ("testy_role_unassign", {"project_id": 13, "user_id": 11, "dry_run": True})
+    assert captured[6] == ("testy_role_unassign", {"project_id": 13, "user_id": 11, "dry_run": False, "confirmation": "13"})
+    assert captured[7:] == [
+        ("testy_group_create", {"name": "g", "permissions": [1]}),
+        ("testy_group_update", {"group_id": 1, "patch": {"name": "g2"}, "expected_name": "g"}),
+        ("testy_group_delete", {"group_id": 1, "confirmation": "1"}),
+        ("testy_project_access_request", {"project_id": 13, "reason": "why"}),
+        ("testy_project_create", {"name": "p", "description": "d"}),
+        ("testy_project_update", {"project_id": 13, "patch": {"description": "d2"}, "expected_name": "p"}),
+        ("testy_project_delete", {"project_id": 13, "confirmation": "13"}),
+    ]
+
+
+def test_rbac_and_project_tools_declare_their_contracts():
+    """RBAC и проекты объявлены закрытыми схемами с destructive там, где есть удаление"""
+
+    tools = {tool.name: tool for tool in server_module.tool_definitions()}
+    for name in (
+        "testy_role_create",
+        "testy_role_update",
+        "testy_role_assign",
+        "testy_project_access_request",
+        "testy_project_create",
+        "testy_project_update",
+        "testy_group_create",
+        "testy_group_update",
+    ):
+        assert tools[name].annotations.read_only_hint is False
+        assert tools[name].annotations.destructive_hint is not True
+        assert tools[name].input_schema["additionalProperties"] is False
+    for name in ("testy_role_delete", "testy_role_unassign", "testy_group_delete", "testy_project_delete"):
+        assert tools[name].annotations.destructive_hint is True
+    assert tools["testy_role_assign"].input_schema["required"] == [
+        "project_id",
+        "user_id",
+        "roles",
+        "expected_member_snapshot",
+        "confirmation",
+    ]
+    assert tools["testy_role_unassign"].input_schema["required"] == ["project_id", "user_id", "dry_run"]
+    assert tools["testy_project_delete"].input_schema["required"] == ["project_id", "confirmation"]
+    capabilities = service_module.TestyService(
+        type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+    ).capabilities()
+    assert "assign" in capabilities["role"] and "unassign" in capabilities["role"]
+    assert "delete" in capabilities["group"]
+    assert {"create", "update", "delete", "access"} <= set(capabilities["project"])

@@ -238,6 +238,34 @@ shipped package must expose the same surface; they cannot be verified live until
 | me | avatar | `POST`/`DELETE /api/v2/users/me/avatar/` | — | binary upload and credential-adjacent surface, refused by the server instructions | absent |
 | user | change password | `POST /api/v2/users/change-password/` | — | credentials are never written by the plugin | absent |
 
+## RBAC and project administration
+
+| Entity | Operation | Path + verb | Plugin tool | Safety contract | Status |
+| --- | --- | --- | --- | --- | --- |
+| role | list | `GET /api/v2/roles/` | `testy_role_list` | — | covered |
+| role | read one | `GET /api/v2/roles/{role_id}/` | `testy_role_get` | — | covered |
+| role | permission dictionary | `GET /api/v2/roles/permissions/` | `testy_role_permissions` | the dictionary that `permissions` ids are checked against | covered |
+| role | create | `POST /api/v2/roles/` | `testy_role_create` | the created role is read back and compared | covered |
+| role | update | `PATCH /api/v2/roles/{role_id}/` | `testy_role_update` | `expected_name` must match the role as it is now, otherwise `conflict` | covered |
+| role | delete | `DELETE /api/v2/roles/{role_id}/` | `testy_role_delete` | `confirmation` equals `role_id`; the role must be gone afterwards | covered |
+| role | assign | `POST`/`PUT /api/v2/roles/assign/` | `testy_role_assign` | `expected_member_snapshot` is the complete user id list of the project, `confirmation` equals `project_id`, `mode` chooses add (`POST`) or replace (`PUT`) | covered |
+| role | unassign | `POST /api/v2/roles/unassign/` | `testy_role_unassign` | `dry_run` reports the roles that would be removed, since upstream has no preview route; the real run needs `confirmation` equal to `project_id` and proves the user carries no roles afterwards | covered |
+| group | list | `GET /api/v2/groups/` | `testy_group_list` | — | covered |
+| group | read one | `GET /api/v2/groups/{group_id}/` | `testy_group_get` | — | covered |
+| group | create | `POST /api/v2/groups/` | `testy_group_create` | the created group is read back and compared | covered |
+| group | update | `PATCH /api/v2/groups/{group_id}/` | `testy_group_update` | `expected_name` must match, otherwise `conflict` | covered |
+| group | delete | `DELETE /api/v2/groups/{group_id}/` | `testy_group_delete` | `confirmation` equals `group_id`; the group must be gone afterwards | covered |
+| project | create | `POST /api/v2/projects/` | `testy_project_create` | the created project is read back and compared | covered |
+| project | update | `PATCH /api/v2/projects/{project_id}/` | `testy_project_update` | `expected_name` must match, otherwise `conflict`; `ForbidProjectChangeOnPrivateProject` surfaces as `project_change_forbidden` | covered |
+| project | delete | `DELETE /api/v2/projects/{project_id}/` | `testy_project_delete` | membership and counters are snapshotted first, `confirmation` equals `project_id`, the project must be gone afterwards | covered |
+| project | access request | `POST /api/v2/projects/{project_id}/access/` | `testy_project_access_request` | no confirmation: it asks for access, it does not grant it, and upstream refuses a duplicate request or an already readable project | covered |
+| project | members | `GET /api/v2/projects/{project_id}/members/` | `testy_project_members` | the snapshot that `testy_role_assign` is checked against | covered |
+| project | progress | `GET /api/v2/projects/{project_id}/progress/` | `testy_project_progress` | — | covered |
+| user | manage (create, update, delete) | `POST`/`PATCH`/`DELETE /api/v2/users/{id}/` | — | provisioning surface: accounts are created by the instance, not by the plugin | absent |
+
+Роль участника в проекте меняется только через `testy_role_assign` и `testy_role_unassign`;
+прямого маршрута на членство upstream не публикует, а `members/` служит снимком для сверки.
+
 ## Composite and review
 
 | Entity | Operation | Path + verb | Plugin tool | Safety contract | Status |
@@ -250,17 +278,15 @@ Authenticated probe of paths no tool calls.
 
 | Path | Code | Reading |
 | --- | --- | --- |
-| `GET /api/v2/users/{id}/` | 200 | a readable user detail exists |
-| `GET /api/v2/groups/` | 200 | a readable group collection exists |
-| `GET /api/v2/roles/` | 200 | a readable role collection exists |
-| `GET /api/v2/projects/{id}/` | 200 | a readable project detail exists |
-| `GET /api/v2/suites/{id}/cases/` | 200 | a readable suite→cases route exists |
-| `GET /api/v2/testplans/{id}/tests/` | 200 | a readable plan→tests route exists |
-| `GET /api/v2/tests/` | 404 json | a test collection exists |
-| `GET /api/v2/parameters/` | 400 json | a parameter collection exists; a filter is required |
-| `GET /api/v2/cases/{id}/versions/` | 404 html | no per-version route; history covers it |
+| `GET /api/v2/suites/{id}/cases/` | 200 | a readable suite→cases route exists; `testy_case_list` covers the same data through its suite filter |
 | `GET /api/v2/attachments/{id}/download/` | 404 html | no download route |
 | `GET /api/v2/plans/` | 404 html | plans live under `testplans` |
+
+Every other probed path now has a tool and moved into its entity table above: user detail
+(`testy_user_get`), role and group collections (`testy_role_list`, `testy_group_list`),
+project detail (`testy_project_get`), plan→tests (`testy_plan_tests_list`), the test
+collection (`testy_plan_tests_list`), the parameter collection (`testy_parameter_list`),
+case history (`testy_case_history`).
 
 `testy_capabilities` declares `"unsupported": ["user_manage"]`, and that is accurate for
 management only: user directory listing is covered by `testy_user_list`.

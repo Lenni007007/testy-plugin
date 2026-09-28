@@ -521,6 +521,137 @@ def tool_definitions() -> list[types.Tool]:
             _schema({"patch": {"type": "object"}}, ["patch"]),
         ),
         _tool(
+            "testy_role_create",
+            "Create a Testy role with the given permission ids; the role is read back and verified.",
+            _schema(
+                {
+                    "name": {"type": "string", "minLength": 1},
+                    "permissions": {"type": "array", "items": ID},
+                },
+                ["name", "permissions"],
+            ),
+        ),
+        _tool(
+            "testy_role_update",
+            "Update a role after checking that it still carries `expected_name`; the role is read back.",
+            _schema(
+                {
+                    "role_id": ID,
+                    "patch": {"type": "object"},
+                    "expected_name": {"type": "string", "minLength": 1},
+                },
+                ["role_id", "patch", "expected_name"],
+            ),
+        ),
+        _tool(
+            "testy_role_delete",
+            "Delete a role; confirmation must equal role_id and the role must be gone afterwards.",
+            _schema({"role_id": ID, "confirmation": {"type": "string"}}, ["role_id", "confirmation"]),
+            destructive=True,
+        ),
+        _tool(
+            "testy_role_assign",
+            "Assign roles of a project to one user. `mode` is `add` for the POST semantics and `replace` for the PUT "
+            "semantics; `expected_member_snapshot` is the complete user id list of the project and `confirmation` "
+            "must equal the project id. The resulting roles are read back.",
+            _schema(
+                {
+                    "project_id": ID,
+                    "user_id": ID,
+                    "roles": {"type": "array", "items": ID, "minItems": 1},
+                    "mode": {"type": "string", "enum": ["add", "replace"], "default": "add"},
+                    "expected_member_snapshot": {"type": "array", "items": ID},
+                    "confirmation": {"type": "string"},
+                },
+                ["project_id", "user_id", "roles", "expected_member_snapshot", "confirmation"],
+            ),
+        ),
+        _tool(
+            "testy_role_unassign",
+            "Remove the roles of one user in a project. `dry_run` is required: true reports the roles that would be "
+            "removed (upstream has no preview route); false requires `confirmation` equal to the project id and "
+            "verifies that the user carries no roles afterwards.",
+            _schema(
+                {
+                    "project_id": ID,
+                    "user_id": ID,
+                    "dry_run": {"type": "boolean"},
+                    "confirmation": {"type": "string"},
+                },
+                ["project_id", "user_id", "dry_run"],
+            ),
+            destructive=True,
+        ),
+        _tool(
+            "testy_group_create",
+            "Create a user group with the given permission ids; the group is read back and verified.",
+            _schema(
+                {
+                    "name": {"type": "string", "minLength": 1},
+                    "permissions": {"type": "array", "items": ID},
+                },
+                ["name", "permissions"],
+            ),
+        ),
+        _tool(
+            "testy_group_update",
+            "Update a group after checking that it still carries `expected_name`; the group is read back.",
+            _schema(
+                {
+                    "group_id": ID,
+                    "patch": {"type": "object"},
+                    "expected_name": {"type": "string", "minLength": 1},
+                },
+                ["group_id", "patch", "expected_name"],
+            ),
+        ),
+        _tool(
+            "testy_group_delete",
+            "Delete a user group; confirmation must equal group_id and the group must be gone afterwards.",
+            _schema({"group_id": ID, "confirmation": {"type": "string"}}, ["group_id", "confirmation"]),
+            destructive=True,
+        ),
+        _tool(
+            "testy_project_access_request",
+            "Ask for access to a project that is not readable. Needs no confirmation: it requests access, it does "
+            "not grant it, and upstream refuses a duplicate request or an already readable project.",
+            _schema({"project_id": ID, "reason": {"type": "string"}}, ["project_id"]),
+        ),
+        _tool(
+            "testy_project_create",
+            "Create a project and read it back; `name` is required and the remaining fields are forwarded to "
+            "upstream.",
+            _schema(
+                {
+                    "name": {"type": "string", "minLength": 1},
+                    "description": {"type": "string"},
+                    "is_private": {"type": "boolean"},
+                    "settings": {"type": "object"},
+                },
+                ["name"],
+            ),
+        ),
+        _tool(
+            "testy_project_update",
+            "Update a project after checking that it still carries `expected_name`; a private project that upstream "
+            "refuses to change reports `project_change_forbidden`.",
+            _schema(
+                {
+                    "project_id": ID,
+                    "patch": {"type": "object"},
+                    "expected_name": {"type": "string", "minLength": 1},
+                },
+                ["project_id", "patch", "expected_name"],
+            ),
+        ),
+        _tool(
+            "testy_project_delete",
+            "Delete a project after taking a membership and counters snapshot; confirmation must equal project_id "
+            "and the project must be gone afterwards.",
+            _schema({"project_id": ID, "confirmation": {"type": "string"}}, ["project_id", "confirmation"]),
+            destructive=True,
+        ),
+        _tool(
             "testy_instance_info",
             "Attest the live instance against the pinned upstream route fingerprint: the plugin version, the "
             "base URL, the default project, a version-like field of the system statistics if one exists, and "
@@ -1676,6 +1807,45 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
         try:
             dispatch = {
                 "testy_capabilities": lambda: service.capabilities(),
+                "testy_role_create": lambda: service.role_create(arguments["name"], arguments["permissions"]),
+                "testy_role_update": lambda: service.role_update(
+                    arguments["role_id"], arguments["patch"], expected_name=arguments["expected_name"]
+                ),
+                "testy_role_delete": lambda: service.role_delete(**arguments),
+                "testy_role_assign": lambda: service.role_assign(
+                    arguments["project_id"],
+                    arguments["user_id"],
+                    arguments["roles"],
+                    mode=arguments.get("mode", "add"),
+                    expected_member_snapshot=arguments["expected_member_snapshot"],
+                    confirmation=arguments["confirmation"],
+                ),
+                "testy_role_unassign": lambda: service.role_unassign(
+                    arguments["project_id"],
+                    arguments["user_id"],
+                    dry_run=arguments["dry_run"],
+                    confirmation=arguments.get("confirmation"),
+                ),
+                "testy_group_create": lambda: service.group_create(arguments["name"], arguments["permissions"]),
+                "testy_group_update": lambda: service.group_update(
+                    arguments["group_id"], arguments["patch"], expected_name=arguments["expected_name"]
+                ),
+                "testy_group_delete": lambda: service.group_delete(**arguments),
+                "testy_project_access_request": lambda: service.project_access_request(
+                    arguments["project_id"], reason=arguments.get("reason")
+                ),
+                "testy_project_create": lambda: service.project_create(
+                    arguments["name"],
+                    **{
+                        key: arguments[key]
+                        for key in ("description", "is_private", "settings")
+                        if key in arguments
+                    },
+                ),
+                "testy_project_update": lambda: service.project_update(
+                    arguments["project_id"], arguments["patch"], expected_name=arguments["expected_name"]
+                ),
+                "testy_project_delete": lambda: service.project_delete(**arguments),
                 "testy_notification_list": lambda: service.notification_list(**arguments),
                 "testy_notification_settings": lambda: service.notification_settings(),
                 "testy_notification_mark_as": lambda: service.notification_mark_as(

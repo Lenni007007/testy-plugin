@@ -70,6 +70,10 @@ class TestyApiEndpoints:
     group_detail = "/api/v2/groups/{group_id}/"
     case_search = "/api/v2/cases/search/"
 
+    roles_assign = "/api/v2/roles/assign/"
+    roles_unassign = "/api/v2/roles/unassign/"
+    project_access = "/api/v2/projects/{project_id}/access/"
+
     notifications = "/api/v2/notifications/"
     notifications_mark_as = "/api/v2/notifications/mark-as/"
     notifications_settings = "/api/v2/notifications/settings/"
