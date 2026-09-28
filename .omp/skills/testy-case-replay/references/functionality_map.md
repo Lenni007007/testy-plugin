@@ -155,6 +155,12 @@ an upstream limit.
 | suite | subtree | `GET /api/v2/suites/{id}/descendants-tree/` | `testy_suite_subtree` | — | covered |
 | suite | plans of a suite | `GET /api/v2/suites/{id}/plans/` | `testy_suite_plans` | returns the `plan_ids` list | covered |
 | suite | project union | `GET /api/v2/suites/union/` | `testy_suite_union` | `count_only` reads `count` from the union response, because `/suites/union-count/` answers 404 on the live instance | covered |
+| attribute | list | `GET /api/v2/custom-attributes/` | `testy_attribute_list` | `project_id` filter | covered |
+| attribute | content types | `GET /api/v2/custom-attributes/content-types/` | `testy_attribute_content_types` | — | covered |
+| attribute | create | `POST /api/v2/custom-attributes/` | `testy_attribute_create` | the name is checked against the project dictionary first, so a duplicate is `conflict`; the attribute is read back | covered |
+| attribute | update | `PATCH /api/v2/custom-attributes/{id}/` | `testy_attribute_update` | `expected_name`, because the resource exposes no version field; the result is read back | covered |
+| attribute | delete | `DELETE /api/v2/custom-attributes/{id}/` | `testy_attribute_delete` | `confirmation` equal to the attribute id and a read that proves it is gone | covered |
+| result | clear by attribute | `DELETE /api/v2/results/attributes/` | `testy_result_attributes_clear` | required `dry_run` counted locally (upstream has no preview route), then `confirmation` equal to the plan id and a re-read that proves nothing is left | covered |
 | label | list | `GET /api/v2/labels/` | `testy_label_list` | — | covered |
 | label | read one | `GET /api/v2/labels/{id}/` | `testy_label_get` | — | covered |
 | label | create | `POST /api/v2/labels/` | `testy_label_create` | — | covered |

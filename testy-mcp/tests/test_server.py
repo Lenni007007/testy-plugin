@@ -5934,3 +5934,195 @@ def test_bulk_write_tools_declare_their_safety_contracts():
     ]
     assert tools["testy_suite_copy"].input_schema["required"] == ["suite_id", "confirmation"]
     assert tools["testy_plan_test_bulk_update"].input_schema["required"] == ["payload", "dry_run"]
+
+
+class AttributeClient:
+    """Отвечает как upstream на словарь атрибутов и на удаление результатов по атрибуту"""
+
+    config = type("Config", (), {"project_id": 13, "page_size": 100})()
+
+    def __init__(self, *, attributes=None, deleted=False, plan_results=None):
+        self.calls = []
+        self.attributes = list(attributes or [{"id": 5, "name": "auto", "type": "select"}])
+        self.deleted = deleted
+        self.plan_results = plan_results or {}
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        self.calls.append((method, path, json, operation, params))
+        if operation == "plan_get":
+            return {"id": 233, "project": 13}
+        if operation == "plan_test_get":
+            return {"id": int(path.strip("/").split("/")[3]), "project": 13, "case": 1}
+        if operation == "attribute_list":
+            return self.attributes
+        if operation == "attribute_create":
+            self.attributes.append({"id": 7, **json})
+            return {"id": 7, **json}
+        if operation == "attribute_get":
+            attribute_id = int(path.strip("/").split("/")[3])
+            if self.deleted or not any(item["id"] == attribute_id for item in self.attributes):
+                raise transport_module.TestyError(
+                    "not_found", "Testy resource was not found", operation=operation, status_code=404
+                )
+            item = next(item for item in self.attributes if item["id"] == attribute_id)
+            if method == "PATCH" and json:
+                item.update(json)
+            return dict(item)
+        if operation == "attribute_update":
+            attribute_id = int(path.strip("/").split("/")[3])
+            for item in self.attributes:
+                if item["id"] == attribute_id:
+                    item.update(json)
+            return {"id": attribute_id, **json}
+        if operation == "attribute_delete":
+            self.attributes = [item for item in self.attributes if item["id"] != int(path.strip("/").split("/")[3])]
+            return None
+        if operation == "result_attributes_clear":
+            self.plan_results = {key: [] for key in self.plan_results}
+            return None
+        if operation == "attribute_content_types":
+            return [{"id": 1, "app_label": "tests_description", "model": "testcase", "name": "Testcase"}]
+        return {"results": []}
+
+    def paginate(self, path, *, params=None, page=1, page_size=None, operation, include_total=False, **_kwargs):
+        self.calls.append(("GET", path, None, operation, params))
+        if operation == "result_list":
+            test_id = int((params or {}).get("test", 0))
+            results = list(self.plan_results.get(test_id, []))
+            return {"results": results, "next_page": None, "total": len(results)}
+        records = [{"id": 4001, "case": 1, "case_name": "one", "plan": 233}]
+        return {"results": records, "next_page": None, "total": len(records)}
+
+    def close(self):
+        pass
+
+
+def test_attribute_surface_reads_writes_and_verifies():
+    """Атрибуты: словарь, типы содержимого, создание с проверкой имени, изменение и удаление"""
+
+    client = AttributeClient(attributes=[{"id": 5, "name": "auto", "type": "select"}])
+    service = service_module.TestyService(client)
+
+    assert service.attribute_list(project_id=13)[0]["name"] == "auto"
+    assert service.attribute_content_types() == [
+        {"id": 1, "app_label": "tests_description", "model": "testcase", "name": "Testcase"}
+    ]
+
+    with pytest.raises(transport_module.TestyError) as duplicate:
+        service.attribute_create({"name": "auto", "type": "select", "applied_to": {"testcase": True}})
+    assert duplicate.value.code == "conflict"
+
+    created = service.attribute_create({"name": "fresh", "type": "select", "applied_to": {"testcase": True}})
+    assert created["verification_status"] == "verified"
+
+    with pytest.raises(transport_module.TestyError) as stale:
+        service.attribute_update(5, {"name": "other"}, expected_name="stale")
+    assert stale.value.code == "conflict"
+
+    updated = service.attribute_update(5, {"name": "renamed"}, expected_name="auto")
+    assert updated["verification_status"] == "verified"
+    assert updated["after"]["name"] == "renamed"
+
+    with pytest.raises(transport_module.TestyError) as wrong_confirmation:
+        service.attribute_delete(5, confirmation="6")
+    assert wrong_confirmation.value.code == "validation_error"
+
+    removed = service.attribute_delete(5, confirmation="5")
+    assert removed["verification_status"] == "verified"
+
+
+def test_result_attributes_clear_previews_locally_and_verifies_removal():
+    """Удаление результатов по атрибуту считает превью локально и проверяет остаток"""
+
+    client = AttributeClient(plan_results={4001: [{"id": 1, "attributes": {"auto": "yes"}}]})
+    service = service_module.TestyService(client)
+
+    preview = service.result_attributes_clear(
+        233, attribute_name="auto", attribute_value="yes", dry_run=True
+    )
+    assert preview["dry_run"] is True
+    assert preview["affected_test_ids"] == [4001]
+    assert "no preview route" in preview["note"]
+
+    with pytest.raises(transport_module.TestyError) as wrong_confirmation:
+        service.result_attributes_clear(
+            233, attribute_name="auto", attribute_value="yes", dry_run=False, confirmation="9"
+        )
+    assert wrong_confirmation.value.code == "validation_error"
+
+    applied = service.result_attributes_clear(
+        233, attribute_name="auto", attribute_value="yes", dry_run=False, confirmation="233"
+    )
+    assert applied["verification_status"] == "verified"
+    assert applied["remaining_test_ids"] == []
+    assert (
+        "DELETE",
+        "/api/v2/results/attributes/",
+        None,
+        "result_attributes_clear",
+        {"plan": 233, "attribute_name": "auto", "attribute_value": "yes"},
+    ) in client.calls
+
+
+def test_public_client_maps_the_attribute_surface(monkeypatch):
+    """Публичные обёртки атрибутов передают аргументы один в один"""
+
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"id": 1}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.attribute_list(project_id=13)
+    client.attribute_list()
+    client.attribute_content_types()
+    client.attribute_create({"name": "a", "type": "select", "applied_to": {}})
+    client.attribute_update(5, {"name": "b"}, expected_name="a")
+    client.attribute_delete(5, confirmation="5")
+    client.result_attributes_clear(233, attribute_name="auto", attribute_value="yes", dry_run=True)
+    client.result_attributes_clear(
+        233, attribute_name="auto", attribute_value="yes", dry_run=False, confirmation="233", max_tests=10
+    )
+
+    assert captured == [
+        ("testy_attribute_list", {"project_id": 13}),
+        ("testy_attribute_list", {}),
+        ("testy_attribute_content_types", {}),
+        ("testy_attribute_create", {"payload": {"name": "a", "type": "select", "applied_to": {}}}),
+        ("testy_attribute_update", {"attribute_id": 5, "patch": {"name": "b"}, "expected_name": "a"}),
+        ("testy_attribute_delete", {"attribute_id": 5, "confirmation": "5"}),
+        (
+            "testy_result_attributes_clear",
+            {"plan_id": 233, "attribute_name": "auto", "attribute_value": "yes", "dry_run": True},
+        ),
+        (
+            "testy_result_attributes_clear",
+            {
+                "plan_id": 233,
+                "attribute_name": "auto",
+                "attribute_value": "yes",
+                "dry_run": False,
+                "confirmation": "233",
+                "max_tests": 10,
+            },
+        ),
+    ]
+
+
+def test_attribute_tools_declare_their_contracts():
+    """Атрибуты объявлены закрытыми схемами, удаление помечено destructive"""
+
+    tools = {tool.name: tool for tool in server_module.tool_definitions()}
+    for name in ("testy_attribute_list", "testy_attribute_content_types"):
+        assert tools[name].annotations.read_only_hint is True
+    for name in ("testy_attribute_create", "testy_attribute_update"):
+        assert tools[name].annotations.read_only_hint is False
+    for name in ("testy_attribute_delete", "testy_result_attributes_clear"):
+        assert tools[name].annotations.destructive_hint is True
+    assert tools["testy_attribute_update"].input_schema["required"] == ["attribute_id", "patch", "expected_name"]
+    assert "attributes_clear" in service_module.TestyService(
+        type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+    ).capabilities()["result"]

@@ -373,6 +373,80 @@ def tool_definitions() -> list[types.Tool]:
             ),
         ),
         _tool(
+            "testy_attribute_list",
+            "List the custom attributes of a project with their type, choices, and the content types they apply to.",
+            _schema({"project_id": ID}),
+            read_only=True,
+        ),
+        _tool(
+            "testy_attribute_content_types",
+            "List the content types a custom attribute can be attached to.",
+            _schema({}),
+            read_only=True,
+        ),
+        _tool(
+            "testy_attribute_create",
+            "Create a custom attribute. The name is checked against the project dictionary first, so a duplicate "
+            "fails with `conflict` before any write; the attribute is then read back and verified. `applied_to` "
+            "carries booleans for testplan, testcase, testresult, and testsuite.",
+            _schema(
+                {
+                    "payload": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1},
+                            "project": ID,
+                            "type": {"type": "string"},
+                            "choices": {"type": "array", "items": {"type": "string"}},
+                            "applied_to": {"type": "object"},
+                        },
+                        "required": ["name", "type", "applied_to"],
+                    }
+                },
+                ["payload"],
+            ),
+        ),
+        _tool(
+            "testy_attribute_update",
+            "Update a custom attribute after checking that it still carries `expected_name`; the resource exposes "
+            "no version field, so the read name is the concurrency token. The updated attribute is read back.",
+            _schema(
+                {
+                    "attribute_id": ID,
+                    "patch": {"type": "object"},
+                    "expected_name": {"type": "string", "minLength": 1},
+                },
+                ["attribute_id", "patch", "expected_name"],
+            ),
+        ),
+        _tool(
+            "testy_attribute_delete",
+            "Delete a custom attribute; confirmation must equal attribute_id and the attribute must be gone afterwards.",
+            _schema(
+                {"attribute_id": ID, "confirmation": {"type": "string"}},
+                ["attribute_id", "confirmation"],
+            ),
+            destructive=True,
+        ),
+        _tool(
+            "testy_result_attributes_clear",
+            "Delete the results of a plan whose attribute `attribute_name` equals `attribute_value`. `dry_run` is "
+            "required: true counts the affected records locally, because upstream exposes no preview route; false "
+            "requires `confirmation` equal to the plan id and re-checks that no affected result is left.",
+            _schema(
+                {
+                    "plan_id": ID,
+                    "attribute_name": {"type": "string", "minLength": 1},
+                    "attribute_value": {"type": "string"},
+                    "dry_run": {"type": "boolean"},
+                    "confirmation": {"type": "string"},
+                    "max_tests": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+                },
+                ["plan_id", "attribute_name", "attribute_value", "dry_run"],
+            ),
+            destructive=True,
+        ),
+        _tool(
             "testy_instance_info",
             "Attest the live instance against the pinned upstream route fingerprint: the plugin version, the "
             "base URL, the default project, a version-like field of the system statistics if one exists, and "
@@ -1528,6 +1602,21 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
         try:
             dispatch = {
                 "testy_capabilities": lambda: service.capabilities(),
+                "testy_attribute_list": lambda: service.attribute_list(project_id=arguments.get("project_id")),
+                "testy_attribute_content_types": lambda: service.attribute_content_types(),
+                "testy_attribute_create": lambda: service.attribute_create(arguments["payload"]),
+                "testy_attribute_update": lambda: service.attribute_update(
+                    arguments["attribute_id"], arguments["patch"], expected_name=arguments["expected_name"]
+                ),
+                "testy_attribute_delete": lambda: service.attribute_delete(**arguments),
+                "testy_result_attributes_clear": lambda: service.result_attributes_clear(
+                    arguments["plan_id"],
+                    attribute_name=arguments["attribute_name"],
+                    attribute_value=arguments["attribute_value"],
+                    dry_run=arguments["dry_run"],
+                    confirmation=arguments.get("confirmation"),
+                    max_tests=arguments.get("max_tests", 50),
+                ),
                 "testy_case_add_to_plans": lambda: service.case_add_to_plans(
                     arguments["plan_id"],
                     arguments["payload"],

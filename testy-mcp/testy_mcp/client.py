@@ -947,6 +947,63 @@ class TestyMcpClient:
             arguments["include_suite_tree"] = True
         return self.call_tool("testy_plan_test_bulk_update", arguments)
 
+    def attribute_list(self, *, project_id: int | None = None) -> list[Any]:
+        """Возвращает словарь пользовательских атрибутов проекта"""
+
+        arguments: dict[str, Any] = {}
+        if project_id is not None:
+            arguments["project_id"] = project_id
+        return self.call_tool("testy_attribute_list", arguments)
+
+    def attribute_content_types(self) -> list[Any]:
+        """Возвращает типы содержимого для привязки атрибута"""
+
+        return self.call_tool("testy_attribute_content_types", {})
+
+    def attribute_create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Создаёт пользовательский атрибут и подтверждает запись чтением"""
+
+        return self.call_tool("testy_attribute_create", {"payload": payload})
+
+    def attribute_update(
+        self, attribute_id: int, patch: dict[str, Any], *, expected_name: str
+    ) -> dict[str, Any]:
+        """Изменяет атрибут, сверяя прочитанное имя"""
+
+        return self.call_tool(
+            "testy_attribute_update",
+            {"attribute_id": attribute_id, "patch": patch, "expected_name": expected_name},
+        )
+
+    def attribute_delete(self, attribute_id: int, *, confirmation: str) -> dict[str, Any]:
+        """Удаляет атрибут после подтверждения"""
+
+        return self.call_tool("testy_attribute_delete", {"attribute_id": attribute_id, "confirmation": confirmation})
+
+    def result_attributes_clear(
+        self,
+        plan_id: int,
+        *,
+        attribute_name: str,
+        attribute_value: str,
+        dry_run: bool,
+        confirmation: str | None = None,
+        max_tests: int = 50,
+    ) -> dict[str, Any]:
+        """Считает превью удаления результатов по атрибуту или применяет его"""
+
+        arguments: dict[str, Any] = {
+            "plan_id": plan_id,
+            "attribute_name": attribute_name,
+            "attribute_value": attribute_value,
+            "dry_run": dry_run,
+        }
+        if confirmation is not None:
+            arguments["confirmation"] = confirmation
+        if max_tests != 50:
+            arguments["max_tests"] = max_tests
+        return self.call_tool("testy_result_attributes_clear", arguments)
+
     def comment_list(self, model: str, object_id: int, *, page: int = 1, page_size: int = 100) -> dict[str, Any]:
         """Возвращает комментарии выбранного объекта"""
 

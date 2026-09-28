@@ -799,7 +799,8 @@ class TestyService:
                 "cases_replace",
             ],
             "plan_test": ["get", "resolve_case", "update", "results_union", "status_set", "bulk_update"],
-            "result": ["list", "get", "create", "update", "delete"],
+            "attribute": ["list", "content_types", "create", "update", "delete"],
+            "result": ["list", "get", "create", "update", "delete", "attributes_clear"],
             "status": ["list", "get", "create", "update", "delete"],
             "suite": [
                 "get",
@@ -3184,6 +3185,218 @@ class TestyService:
             "updated_test_ids": sorted(int(item) for item in touched),
             "verification_status": "verified" if touched or not updated else "mismatch",
             "note": "the route has no rollback: a failed run leaves the already updated records changed",
+        }
+
+
+    def attribute_list(self, *, project_id: int | str | None = None) -> list[Any]:
+        """Возвращает словарь пользовательских атрибутов проекта"""
+
+        return self.client.request(
+            "GET",
+            EPs.custom_attributes,
+            params={"project": self._project(project_id)},
+            operation="attribute_list",
+        )
+
+    def attribute_content_types(self) -> list[Any]:
+        """Возвращает типы содержимого, к которым можно привязать атрибут"""
+
+        return self.client.request("GET", EPs.custom_attribute_content_types, operation="attribute_content_types")
+
+    def attribute_create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Создаёт атрибут после проверки имени в проекте и подтверждает запись чтением"""
+
+        name = payload.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise TestyError("validation_error", "An attribute needs a non-empty name", operation="attribute_create")
+        project_id = self._project(payload.get("project"))
+        for item in self.attribute_list(project_id=project_id):
+            if isinstance(item, dict) and str(item.get("name")) == name:
+                raise TestyError(
+                    "conflict",
+                    f"An attribute named {name!r} already exists in project {project_id}",
+                    operation="attribute_create",
+                    data={"attribute_id": item.get("id")},
+                )
+        created = self.client.request(
+            "POST", EPs.custom_attributes, json={**payload, "project": project_id}, operation="attribute_create"
+        )
+        attribute_id = created.get("id") if isinstance(created, dict) else None
+        if attribute_id is None:
+            raise TestyError("upstream_error", "Testy returned an invalid attribute", operation="attribute_create")
+        after = self.client.request(
+            "GET", EPs.custom_attribute_detail.format(attribute_id=attribute_id), operation="attribute_get"
+        )
+        verified = isinstance(after, dict) and str(after.get("name")) == name
+        return {
+            "id": int(attribute_id),
+            "after": after,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": created,
+        }
+
+    def attribute_update(
+        self,
+        attribute_id: int,
+        patch: dict[str, Any],
+        *,
+        expected_name: str,
+    ) -> dict[str, Any]:
+        """Изменяет атрибут, сверяя прочитанное имя: у ресурса нет поля версии"""
+
+        if not patch:
+            raise TestyError("validation_error", "An attribute update needs a patch", operation="attribute_update")
+        unknown = sorted(set(patch) - {"name", "type", "choices", "applied_to"})
+        if unknown:
+            raise TestyError(
+                "validation_error",
+                f"Unsupported attribute fields: {', '.join(unknown)}",
+                operation="attribute_update",
+            )
+        before = self.client.request(
+            "GET", EPs.custom_attribute_detail.format(attribute_id=attribute_id), operation="attribute_get"
+        )
+        current = before.get("name") if isinstance(before, dict) else None
+        if str(current) != expected_name:
+            raise TestyError(
+                "conflict",
+                f"Attribute {attribute_id} is named {current!r}, not {expected_name!r}",
+                operation="attribute_update",
+            )
+        response = self.client.request(
+            "PATCH",
+            EPs.custom_attribute_detail.format(attribute_id=attribute_id),
+            json=patch,
+            operation="attribute_update",
+        )
+        after = self.client.request(
+            "GET", EPs.custom_attribute_detail.format(attribute_id=attribute_id), operation="attribute_get"
+        )
+        verified = all(
+            isinstance(after, dict) and str(after.get(field)) == str(value)
+            for field, value in patch.items()
+            if field != "applied_to"
+        )
+        return {
+            "id": attribute_id,
+            "before": before,
+            "after": after,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": response,
+        }
+
+    def attribute_delete(self, attribute_id: int, *, confirmation: str) -> dict[str, Any]:
+        """Удаляет атрибут после подтверждения и подтверждает исчезновение чтением"""
+
+        if str(confirmation) != str(attribute_id):
+            raise TestyError(
+                "validation_error", "confirmation must equal the attribute id", operation="attribute_delete"
+            )
+        before = self.client.request(
+            "GET", EPs.custom_attribute_detail.format(attribute_id=attribute_id), operation="attribute_get"
+        )
+        response = self.client.request(
+            "DELETE", EPs.custom_attribute_detail.format(attribute_id=attribute_id), operation="attribute_delete"
+        )
+        try:
+            self.client.request(
+                "GET", EPs.custom_attribute_detail.format(attribute_id=attribute_id), operation="attribute_get"
+            )
+        except TestyError as error:
+            if error.code == "not_found":
+                return {
+                    "id": attribute_id,
+                    "before": before,
+                    "verification_status": "verified",
+                    "response": response,
+                }
+            raise
+        return {"id": attribute_id, "before": before, "verification_status": "mismatch", "response": response}
+
+    def _attribute_affected_plan_tests(
+        self,
+        plan_id: int,
+        *,
+        attribute_name: str,
+        attribute_value: str,
+        max_tests: int,
+    ) -> dict[str, Any]:
+        """Считает локально записи плана, у которых результат несёт названный атрибут"""
+
+        project_id = int(self.plan_get(plan_id)["project"])
+        records = self._plan_direct_records(plan_id, project_id)[:max_tests]
+        affected: list[int] = []
+        scanned = 0
+        for record in records:
+            for result in self.result_list(int(record["id"]))["results"]:
+                scanned += 1
+                attributes = result.get("attributes") if isinstance(result, dict) else None
+                if not isinstance(attributes, dict):
+                    continue
+                if str(attributes.get(attribute_name)) == attribute_value:
+                    affected.append(int(record["id"]))
+                    break
+        return {"scanned_records": len(records), "scanned_results": scanned, "affected_test_ids": sorted(affected)}
+
+    def result_attributes_clear(
+        self,
+        plan_id: int,
+        *,
+        attribute_name: str,
+        attribute_value: str,
+        dry_run: bool,
+        confirmation: str | None = None,
+        max_tests: int = 50,
+    ) -> dict[str, Any]:
+        """Считает превью удаления результатов по атрибуту, а удаляет их только с подтверждением"""
+
+        if not attribute_name.strip():
+            raise TestyError(
+                "validation_error", "attribute_name must not be empty", operation="result_attributes_clear"
+            )
+        preview = self._attribute_affected_plan_tests(
+            plan_id, attribute_name=attribute_name, attribute_value=attribute_value, max_tests=max_tests
+        )
+        if dry_run:
+            return {
+                "plan_id": plan_id,
+                "dry_run": True,
+                "attribute_name": attribute_name,
+                "attribute_value": attribute_value,
+                **preview,
+                "verification_status": "dry_run",
+                "note": "upstream exposes no preview route; the count is read locally from the plan records",
+            }
+        if str(confirmation or "") != str(plan_id):
+            raise TestyError(
+                "validation_error",
+                "confirmation must equal the plan id",
+                operation="result_attributes_clear",
+            )
+        response = self.client.request(
+            "DELETE",
+            EPs.results_attributes,
+            params={
+                "plan": plan_id,
+                "attribute_name": attribute_name,
+                "attribute_value": attribute_value,
+            },
+            operation="result_attributes_clear",
+        )
+        after = self._attribute_affected_plan_tests(
+            plan_id, attribute_name=attribute_name, attribute_value=attribute_value, max_tests=max_tests
+        )
+        remaining = after["affected_test_ids"]
+        expected_remaining = [] if preview["affected_test_ids"] else []
+        return {
+            "plan_id": plan_id,
+            "dry_run": False,
+            "attribute_name": attribute_name,
+            "attribute_value": attribute_value,
+            "affected_test_ids": preview["affected_test_ids"],
+            "remaining_test_ids": remaining,
+            "verification_status": "verified" if remaining == expected_remaining else "mismatch",
+            "response": response,
         }
 
     def comment_get(self, comment_id: int) -> dict[str, Any]:

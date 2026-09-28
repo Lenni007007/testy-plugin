@@ -70,6 +70,11 @@ class TestyApiEndpoints:
     group_detail = "/api/v2/groups/{group_id}/"
     case_search = "/api/v2/cases/search/"
 
+    custom_attributes = "/api/v2/custom-attributes/"
+    custom_attribute_detail = "/api/v2/custom-attributes/{attribute_id}/"
+    custom_attribute_content_types = "/api/v2/custom-attributes/content-types/"
+    results_attributes = "/api/v2/results/attributes/"
+
     cases_add_to_testplans = "/api/v2/cases/add-to-testplans/"
     cases_add_to_testplans_tree = "/api/v2/cases/add-to-testplans-tree/"
     cases_bulk_copy = "/api/v2/cases/bulk-copy/"
