@@ -70,6 +70,14 @@ class TestyApiEndpoints:
     group_detail = "/api/v2/groups/{group_id}/"
     case_search = "/api/v2/cases/search/"
 
+    notifications = "/api/v2/notifications/"
+    notifications_mark_as = "/api/v2/notifications/mark-as/"
+    notifications_settings = "/api/v2/notifications/settings/"
+    notifications_enable = "/api/v2/notifications/enable/"
+    notifications_disable = "/api/v2/notifications/disable/"
+    users_me = "/api/v2/users/me/"
+    users_me_config = "/api/v2/users/me/config/"
+
     custom_attributes = "/api/v2/custom-attributes/"
     custom_attribute_detail = "/api/v2/custom-attributes/{attribute_id}/"
     custom_attribute_content_types = "/api/v2/custom-attributes/content-types/"

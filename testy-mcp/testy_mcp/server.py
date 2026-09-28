@@ -447,6 +447,80 @@ def tool_definitions() -> list[types.Tool]:
             destructive=True,
         ),
         _tool(
+            "testy_notification_list",
+            "List one page of the notifications of the signed-in account, newest first, with `unread`, `actor`, "
+            "`timestamp`, `timeago`, and `message`.",
+            _schema({"page": PAGE, "page_size": PAGE_SIZE}),
+            read_only=True,
+        ),
+        _tool(
+            "testy_notification_settings",
+            "List the notification settings of the account: every action code with its verbose name and whether "
+            "it is enabled.",
+            _schema({}),
+            read_only=True,
+        ),
+        _tool(
+            "testy_notification_mark_as",
+            "Mark notifications read or unread. Idempotent: `unread` sets the target state and `notification_ids` "
+            "narrows it to those notifications; omitting the ids applies the state to all of them.",
+            _schema(
+                {
+                    "unread": {"type": "boolean"},
+                    "notification_ids": {"type": "array", "items": ID},
+                },
+                ["unread"],
+            ),
+            idempotent=True,
+        ),
+        _tool(
+            "testy_notification_enable",
+            "Enable the named notification action codes and read the settings back to prove the new state.",
+            _schema({"settings": {"type": "array", "items": {"type": "string"}, "minItems": 1}}, ["settings"]),
+        ),
+        _tool(
+            "testy_notification_disable",
+            "Disable the named notification action codes and read the settings back to prove the new state.",
+            _schema({"settings": {"type": "array", "items": {"type": "string"}, "minItems": 1}}, ["settings"]),
+        ),
+        _tool(
+            "testy_me_get",
+            "Get the profile of the signed-in Testy account.",
+            _schema({}),
+            read_only=True,
+        ),
+        _tool(
+            "testy_me_update",
+            "Update the profile of the signed-in account. Only `first_name` and `last_name` are accepted: email, "
+            "activation flags, superuser flags, passwords, and avatars are refused with `validation_error` before "
+            "any request, and the profile is read back afterwards.",
+            _schema(
+                {
+                    "patch": {
+                        "type": "object",
+                        "properties": {
+                            "first_name": {"type": "string"},
+                            "last_name": {"type": "string"},
+                        },
+                        "additionalProperties": False,
+                    }
+                },
+                ["patch"],
+            ),
+        ),
+        _tool(
+            "testy_me_config_get",
+            "Get the UI configuration of the signed-in account.",
+            _schema({}),
+            read_only=True,
+        ),
+        _tool(
+            "testy_me_config_update",
+            "Patch the UI configuration of the signed-in account with the given object; the stored configuration "
+            "is returned as upstream answers it.",
+            _schema({"patch": {"type": "object"}}, ["patch"]),
+        ),
+        _tool(
             "testy_instance_info",
             "Attest the live instance against the pinned upstream route fingerprint: the plugin version, the "
             "base URL, the default project, a version-like field of the system statistics if one exists, and "
@@ -1602,6 +1676,17 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
         try:
             dispatch = {
                 "testy_capabilities": lambda: service.capabilities(),
+                "testy_notification_list": lambda: service.notification_list(**arguments),
+                "testy_notification_settings": lambda: service.notification_settings(),
+                "testy_notification_mark_as": lambda: service.notification_mark_as(
+                    unread=arguments["unread"], notification_ids=arguments.get("notification_ids")
+                ),
+                "testy_notification_enable": lambda: service.notification_enable(arguments["settings"]),
+                "testy_notification_disable": lambda: service.notification_disable(arguments["settings"]),
+                "testy_me_get": lambda: service.me_get(),
+                "testy_me_update": lambda: service.me_update(arguments["patch"]),
+                "testy_me_config_get": lambda: service.me_config_get(),
+                "testy_me_config_update": lambda: service.me_config_update(arguments["patch"]),
                 "testy_attribute_list": lambda: service.attribute_list(project_id=arguments.get("project_id")),
                 "testy_attribute_content_types": lambda: service.attribute_content_types(),
                 "testy_attribute_create": lambda: service.attribute_create(arguments["payload"]),

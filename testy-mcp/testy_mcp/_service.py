@@ -800,6 +800,8 @@ class TestyService:
             ],
             "plan_test": ["get", "resolve_case", "update", "results_union", "status_set", "bulk_update"],
             "attribute": ["list", "content_types", "create", "update", "delete"],
+            "notification": ["list", "settings", "mark_as", "enable", "disable"],
+            "me": ["get", "update", "config_get", "config_update"],
             "result": ["list", "get", "create", "update", "delete", "attributes_clear"],
             "status": ["list", "get", "create", "update", "delete"],
             "suite": [
@@ -3398,6 +3400,99 @@ class TestyService:
             "verification_status": "verified" if remaining == expected_remaining else "mismatch",
             "response": response,
         }
+
+
+    def notification_list(self, *, page: int = 1, page_size: int | None = None) -> dict[str, Any]:
+        """Возвращает страницу уведомлений текущего пользователя"""
+
+        return self.client.paginate(
+            EPs.notifications, page=page, page_size=page_size, operation="notification_list"
+        )
+
+    def notification_settings(self) -> list[Any]:
+        """Возвращает словарь настроек уведомлений с признаком включённости"""
+
+        return self.client.request("GET", EPs.notifications_settings, operation="notification_settings")
+
+    def notification_mark_as(self, *, unread: bool, notification_ids: list[int] | None = None) -> Any:
+        """Помечает уведомления прочитанными или непрочитанными идемпотентно"""
+
+        payload: dict[str, Any] = {"unread": unread}
+        if notification_ids:
+            payload["notifications"] = notification_ids
+        return self.client.request("POST", EPs.notifications_mark_as, json=payload, operation="notification_mark_as")
+
+    def notification_enable(self, settings: list[str]) -> Any:
+        """Включает выбранные коды уведомлений"""
+
+        return self._notification_settings_change(settings, enabled=True)
+
+    def notification_disable(self, settings: list[str]) -> Any:
+        """Выключает выбранные коды уведомлений"""
+
+        return self._notification_settings_change(settings, enabled=False)
+
+    def _notification_settings_change(self, settings: list[str], *, enabled: bool) -> Any:
+        """Меняет набор включённых кодов уведомлений одним запросом"""
+
+        if not settings:
+            raise TestyError(
+                "validation_error",
+                "At least one notification setting code is required",
+                operation="notification_enable" if enabled else "notification_disable",
+            )
+        operation = "notification_enable" if enabled else "notification_disable"
+        endpoint = EPs.notifications_enable if enabled else EPs.notifications_disable
+        response = self.client.request("POST", endpoint, json={"settings": settings}, operation=operation)
+        after = {item.get("action_code"): item.get("enabled") for item in self.notification_settings()}
+        return {
+            "settings": settings,
+            "enabled": enabled,
+            "state": {code: after.get(code) for code in settings},
+            "verification_status": "verified" if all(after.get(code) is enabled for code in settings) else "mismatch",
+            "response": response,
+        }
+
+    def me_get(self) -> dict[str, Any]:
+        """Возвращает профиль текущего пользователя"""
+
+        return self.client.request("GET", EPs.users_me, operation="me_get")
+
+    def me_update(self, patch: dict[str, Any]) -> dict[str, Any]:
+        """Изменяет имя и фамилию профиля, отвергая поля доступа и учётных данных до отправки"""
+
+        allowed = {"first_name", "last_name"}
+        unknown = sorted(set(patch) - allowed)
+        if unknown:
+            raise TestyError(
+                "validation_error",
+                f"Profile update accepts only {', '.join(sorted(allowed))}; refused: {', '.join(unknown)}",
+                operation="me_update",
+            )
+        if not patch:
+            raise TestyError("validation_error", "A profile update needs a patch", operation="me_update")
+        before = self.me_get()
+        response = self.client.request("PATCH", EPs.users_me, json=patch, operation="me_update")
+        after = self.me_get()
+        verified = all(str(after.get(field)) == str(value) for field, value in patch.items())
+        return {
+            "before": before,
+            "after": after,
+            "verification_status": "verified" if verified else "mismatch",
+            "response": response,
+        }
+
+    def me_config_get(self) -> Any:
+        """Возвращает пользовательскую конфигурацию интерфейса"""
+
+        return self.client.request("GET", EPs.users_me_config, operation="me_config_get")
+
+    def me_config_update(self, patch: dict[str, Any]) -> Any:
+        """Изменяет пользовательскую конфигурацию интерфейса переданным патчем"""
+
+        if not isinstance(patch, dict) or not patch:
+            raise TestyError("validation_error", "A config update needs a patch", operation="me_config_update")
+        return self.client.request("PATCH", EPs.users_me_config, json=patch, operation="me_config_update")
 
     def comment_get(self, comment_id: int) -> dict[str, Any]:
         """Возвращает комментарий"""

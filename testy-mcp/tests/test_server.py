@@ -6126,3 +6126,171 @@ def test_attribute_tools_declare_their_contracts():
     assert "attributes_clear" in service_module.TestyService(
         type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
     ).capabilities()["result"]
+
+
+class ProfileClient:
+    """Отвечает как upstream на уведомления и профиль аккаунта"""
+
+    config = type("Config", (), {"project_id": 13, "page_size": 100})()
+
+    def __init__(self):
+        self.calls = []
+        self.settings = [
+            {"action_code": "test_plan", "verbose_name": "Test plan", "enabled": True},
+            {"action_code": "test_run", "verbose_name": "Test run", "enabled": False},
+        ]
+        self.profile = {"id": 35, "first_name": "Григорий", "last_name": "Шаяхметов", "email": "x@example.invalid"}
+        self.config = {"ui": {"drawer_size_test_case_details": 500}}
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        self.calls.append((method, path, json, operation, params))
+        if operation == "notification_settings":
+            return [dict(item) for item in self.settings]
+        if operation in ("notification_enable", "notification_disable"):
+            enabled = operation == "notification_enable"
+            for code in (json or {}).get("settings", []):
+                for item in self.settings:
+                    if item["action_code"] == code:
+                        item["enabled"] = enabled
+            return f"{operation} ok"
+        if operation == "me_get":
+            return dict(self.profile)
+        if operation == "me_update":
+            self.profile.update(json or {})
+            return dict(self.profile)
+        if operation == "me_config_get":
+            return dict(self.config)
+        if operation == "me_config_update":
+            self.config.update(json or {})
+            return dict(self.config)
+        array = path.strip("/").split("/")
+        if operation == "user_get" and len(array) >= 4 and array[3] == "me":
+            return dict(self.profile)
+        return {"results": []}
+
+    def paginate(self, path, *, params=None, page=1, page_size=None, operation, include_total=False, **_kwargs):
+        self.calls.append(("GET", path, None, operation, params))
+        if operation == "notification_list":
+            return {"results": [{"id": 1, "unread": True}], "next_page": None, "total": 1}
+        return {"results": [], "next_page": None, "total": 0}
+
+    def close(self):
+        pass
+
+
+def test_notification_surface_reads_marks_and_verifies_settings():
+    """Уведомления: список, словарь настроек, пометка прочтения и проверка включённости"""
+
+    client = ProfileClient()
+    service = service_module.TestyService(client)
+
+    assert service.notification_list()["total"] == 1
+    assert [item["action_code"] for item in service.notification_settings()] == ["test_plan", "test_run"]
+
+    service.notification_mark_as(unread=False, notification_ids=[1])
+    assert (
+        "POST",
+        "/api/v2/notifications/mark-as/",
+        {"unread": False, "notifications": [1]},
+        "notification_mark_as",
+        None,
+    ) in client.calls
+
+    enabled = service.notification_enable(["test_run"])
+    assert enabled["verification_status"] == "verified"
+    assert enabled["state"] == {"test_run": True}
+
+    disabled = service.notification_disable(["test_plan"])
+    assert disabled["state"] == {"test_plan": False}
+
+    with pytest.raises(transport_module.TestyError) as empty:
+        service.notification_disable([])
+    assert empty.value.code == "validation_error"
+
+
+def test_me_surface_reads_updates_and_refuses_credential_fields():
+    """Профиль: чтение, обновление имени и отказ на поля доступа и учётных данных"""
+
+    client = ProfileClient()
+    service = service_module.TestyService(client)
+
+    assert service.me_get()["first_name"] == "Григорий"
+    assert service.me_config_get() == {"ui": {"drawer_size_test_case_details": 500}}
+
+    updated = service.me_update({"first_name": "Гриша"})
+    assert updated["verification_status"] == "verified"
+    assert updated["after"]["first_name"] == "Гриша"
+
+    for patch in ({"email": "x@example.invalid"}, {"is_superuser": True}, {"password": "secret"}, {}):
+        with pytest.raises(transport_module.TestyError) as refused:
+            service.me_update(patch)
+        assert refused.value.code == "validation_error"
+    assert not any(call[3] == "me_update" and call[2] for call in client.calls if "first_name" not in (call[2] or {}))
+
+    assert service.me_config_update({"ui": {"drawer_size_test_case_details": 600}})["ui"]["drawer_size_test_case_details"] == 600
+    with pytest.raises(transport_module.TestyError) as empty_config:
+        service.me_config_update({})
+    assert empty_config.value.code == "validation_error"
+
+
+def test_public_client_maps_the_notification_and_profile_surface(monkeypatch):
+    """Публичные обёртки уведомлений и профиля передают аргументы один в один"""
+
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"id": 1}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.notification_list(page=2, page_size=5)
+    client.notification_settings()
+    client.notification_mark_as(unread=True)
+    client.notification_mark_as(unread=False, notification_ids=[1, 2])
+    client.notification_enable(["test_run"])
+    client.notification_disable(["test_plan"])
+    client.me_get()
+    client.me_update({"first_name": "A"})
+    client.me_config_get()
+    client.me_config_update({"ui": {}})
+
+    assert captured == [
+        ("testy_notification_list", {"page": 2, "page_size": 5}),
+        ("testy_notification_settings", {}),
+        ("testy_notification_mark_as", {"unread": True}),
+        ("testy_notification_mark_as", {"unread": False, "notification_ids": [1, 2]}),
+        ("testy_notification_enable", {"settings": ["test_run"]}),
+        ("testy_notification_disable", {"settings": ["test_plan"]}),
+        ("testy_me_get", {}),
+        ("testy_me_update", {"patch": {"first_name": "A"}}),
+        ("testy_me_config_get", {}),
+        ("testy_me_config_update", {"patch": {"ui": {}}}),
+    ]
+
+
+def test_notification_and_profile_tools_declare_their_contracts():
+    """Уведомления и профиль объявлены закрытыми схемами с безопасными аннотациями"""
+
+    tools = {tool.name: tool for tool in server_module.tool_definitions()}
+    for name in ("testy_notification_list", "testy_notification_settings", "testy_me_get", "testy_me_config_get"):
+        assert tools[name].annotations.read_only_hint is True
+        assert tools[name].input_schema["additionalProperties"] is False
+    for name in (
+        "testy_notification_mark_as",
+        "testy_notification_enable",
+        "testy_notification_disable",
+        "testy_me_update",
+        "testy_me_config_update",
+    ):
+        assert tools[name].annotations.read_only_hint is False
+        assert tools[name].annotations.destructive_hint is not True
+    assert tools["testy_notification_mark_as"].annotations.idempotent_hint is True
+    assert tools["testy_notification_enable"].input_schema["required"] == ["settings"]
+    assert "first_name" in tools["testy_me_update"].input_schema["properties"]["patch"]["properties"]
+    capabilities = service_module.TestyService(
+        type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+    ).capabilities()
+    assert capabilities["notification"] == ["list", "settings", "mark_as", "enable", "disable"]
+    assert capabilities["me"] == ["get", "update", "config_get", "config_update"]

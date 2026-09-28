@@ -1004,6 +1004,54 @@ class TestyMcpClient:
             arguments["max_tests"] = max_tests
         return self.call_tool("testy_result_attributes_clear", arguments)
 
+    def notification_list(self, *, page: int = 1, page_size: int = 100) -> dict[str, Any]:
+        """Возвращает страницу уведомлений аккаунта"""
+
+        return self.call_tool("testy_notification_list", {"page": page, "page_size": page_size})
+
+    def notification_settings(self) -> list[Any]:
+        """Возвращает словарь настроек уведомлений"""
+
+        return self.call_tool("testy_notification_settings", {})
+
+    def notification_mark_as(self, *, unread: bool, notification_ids: list[int] | None = None) -> Any:
+        """Помечает уведомления прочитанными или непрочитанными"""
+
+        arguments: dict[str, Any] = {"unread": unread}
+        if notification_ids is not None:
+            arguments["notification_ids"] = notification_ids
+        return self.call_tool("testy_notification_mark_as", arguments)
+
+    def notification_enable(self, settings: list[str]) -> Any:
+        """Включает выбранные коды уведомлений"""
+
+        return self.call_tool("testy_notification_enable", {"settings": settings})
+
+    def notification_disable(self, settings: list[str]) -> Any:
+        """Выключает выбранные коды уведомлений"""
+
+        return self.call_tool("testy_notification_disable", {"settings": settings})
+
+    def me_get(self) -> dict[str, Any]:
+        """Возвращает профиль аккаунта"""
+
+        return self.call_tool("testy_me_get", {})
+
+    def me_update(self, patch: dict[str, Any]) -> dict[str, Any]:
+        """Изменяет имя и фамилию профиля"""
+
+        return self.call_tool("testy_me_update", {"patch": patch})
+
+    def me_config_get(self) -> Any:
+        """Возвращает конфигурацию интерфейса аккаунта"""
+
+        return self.call_tool("testy_me_config_get", {})
+
+    def me_config_update(self, patch: dict[str, Any]) -> Any:
+        """Изменяет конфигурацию интерфейса аккаунта"""
+
+        return self.call_tool("testy_me_config_update", {"patch": patch})
+
     def comment_list(self, model: str, object_id: int, *, page: int = 1, page_size: int = 100) -> dict[str, Any]:
         """Возвращает комментарии выбранного объекта"""
 
