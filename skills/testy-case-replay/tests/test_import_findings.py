@@ -119,7 +119,7 @@ def bundle(*findings: dict, **overrides: object) -> dict:
     payload = {
         "schema_version": 1,
         "collector": "omp-extension",
-        "plugin_version": "0.2.58",
+        "plugin_version": "0.2.59",
         "runtime": "omp",
         "os": "darwin",
         "arch": "arm64",

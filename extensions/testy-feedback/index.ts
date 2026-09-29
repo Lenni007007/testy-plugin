@@ -18,6 +18,7 @@ import {
   buildIssueUrl,
   buildReport,
   classifyToolName,
+  deviceMcpInput,
   detect,
   fallbackCommandMatches,
   isLikelyMutatingTestyTool,
@@ -29,8 +30,7 @@ import {
   type ReportMeta,
   type SessionCall,
 } from "./core.ts";
-
-const PLUGIN_VERSION = "0.2.58";
+const PLUGIN_VERSION = "0.2.59";
 const PACKAGE_VERSION = "0.2.39";
 const FEEDBACK_DIR_NAME = "feedback";
 const CONSENT_FILE = "consent.json";
@@ -326,11 +326,15 @@ function signalFromToolResult(event: {
   content: unknown;
   isError: boolean;
 }): SessionCall {
-  const classified = classifyToolName(event.toolName);
+  const device = deviceMcpInput(event.input);
+  const classified = device
+    ? classifyToolName(`mcp__testy_api_${device.tool}`)
+    : classifyToolName(event.toolName);
+  const argumentsInput = device?.arguments ?? event.input;
   if (classified.kind === "testy") {
     return {
       tool: classified.tool,
-      argNames: argNames(event.input),
+      argNames: argNames(argumentsInput),
       code: outcomeCode(event.isError, event.content),
       isTesty: true,
       mutating: isLikelyMutatingTestyTool(classified.tool),

@@ -69,6 +69,7 @@ const RETRYABLE_CODES = new Set<OutcomeCode>([
   "method_not_allowed",
 ]);
 const MCP_PREFIX = "mcp__testy_api_";
+const DEVICE_MCP_PREFIX = "xd://mcp__testy_api_";
 const URL_BUDGET = 7500;
 const ISSUE_URL = "https://github.com/Lenni007007/testy-plugin/issues/new";
 
@@ -95,7 +96,33 @@ export function classifyToolName(toolName: string): ClassifiedTool {
   if (toolName.startsWith(MCP_PREFIX)) {
     return { kind: "testy", tool: toolName.slice(MCP_PREFIX.length) };
   }
+  if (toolName.startsWith(DEVICE_MCP_PREFIX)) {
+    return { kind: "testy", tool: toolName.slice(DEVICE_MCP_PREFIX.length) };
+  }
   return { kind: "other", bucket: OTHER_BUCKETS[toolName] ?? "other" };
+}
+
+export function deviceMcpInput(input: unknown): { tool: string; arguments: unknown } | null {
+  if (input === null || typeof input !== "object" || Array.isArray(input) || !("path" in input)) {
+    return null;
+  }
+  const path = input.path;
+  if (typeof path !== "string" || !path.startsWith(DEVICE_MCP_PREFIX)) {
+    return null;
+  }
+  const tool = path.slice(DEVICE_MCP_PREFIX.length);
+  let argumentsValue: unknown = {};
+  if ("content" in input && typeof input.content === "string") {
+    try {
+      const parsed: unknown = JSON.parse(input.content);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        argumentsValue = parsed;
+      }
+    } catch {
+      // Malformed device arguments are represented as an empty shape only.
+    }
+  }
+  return { tool, arguments: argumentsValue };
 }
 
 export function argNames(input: unknown): string[] {

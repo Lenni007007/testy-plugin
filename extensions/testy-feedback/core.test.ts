@@ -5,6 +5,7 @@ import {
   buildReport,
   classifyToolName,
   detect,
+  deviceMcpInput,
   encodeQueryComponent,
   fallbackCommandMatches,
   findingId,
@@ -49,6 +50,15 @@ test("normalizes Testy and fixed other tool names", () => {
   });
   assert.deepEqual(classifyToolName("bash"), { kind: "other", bucket: "bash" });
   assert.deepEqual(classifyToolName("unknown-host-tool"), { kind: "other", bucket: "other" });
+});
+
+test("normalizes OMP device-form MCP input without retaining raw arguments", () => {
+  assert.deepEqual(deviceMcpInput({
+    path: "xd://mcp__testy_api_testy_case_list",
+    content: JSON.stringify({ page: 3, sentinel: "secret" }),
+  }), { tool: "testy_case_list", arguments: { page: 3, sentinel: "secret" } });
+  assert.equal(deviceMcpInput({ path: "xd://mcp__testy_api_testy_case_list", content: "not-json" })?.tool, "testy_case_list");
+  assert.equal(deviceMcpInput({ path: "other" }), null);
 });
 
 test("returns sorted bounded argument names without reading values", () => {
@@ -199,7 +209,7 @@ test("builds a closed report without raw sentinel values", () => {
     sessions: 1,
   };
   const bundle = buildReport([finding], {
-    pluginVersion: "0.2.58",
+    pluginVersion: "0.2.59",
     packageVersion: "0.2.39",
     runtime: "omp 18.4.3",
     os: "darwin",
@@ -231,10 +241,10 @@ test("builds issue URL with exact prefill keys and no private identifiers", () =
         sessions: 1,
       },
     ],
-    { pluginVersion: "0.2.58", runtime: "omp & ? # =", os: "darwin", arch: "arm64" },
+    { pluginVersion: "0.2.59", runtime: "omp & ? # =", os: "darwin", arch: "arm64" },
   );
   const url = buildIssueUrl(bundle, {
-    pluginVersion: "0.2.58",
+    pluginVersion: "0.2.59",
     runtime: "omp & ? # =",
     os: "darwin",
     arch: "arm64",
@@ -263,13 +273,13 @@ test("truncates long signal payloads within the URL budget", () => {
     sessions: 1,
   }));
   const bundle = buildReport(findings, {
-    pluginVersion: "0.2.58",
+    pluginVersion: "0.2.59",
     runtime: "omp",
     os: "darwin",
     arch: "arm64",
   });
   const url = buildIssueUrl(bundle, {
-    pluginVersion: "0.2.58",
+    pluginVersion: "0.2.59",
     runtime: "omp",
     os: "darwin",
     arch: "arm64",
