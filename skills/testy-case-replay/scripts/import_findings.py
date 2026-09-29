@@ -24,6 +24,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -118,14 +119,13 @@ DECISION_REJECT_NOT_REPRODUCED = "reject:not_reproduced"
 DECISION_REJECT_OUTSIDE_SCOPE = "reject:outside_scope"
 DECISION_REJECT_DUPLICATE = "reject:duplicate_of:"
 REJECT_DECISIONS = (DECISION_REJECT_NOT_REPRODUCED, DECISION_REJECT_OUTSIDE_SCOPE)
-
 SANDBOX_NEED = "binding.sandbox_project_id"
 READBACK_SUFFIXES = ("get", "list")
 CASES_SOURCE_PATH = "skills/testy-case-replay/cases.jsonl"
 SCENARIO_KIND = "operation"
 SCENARIO_ACTOR = "member"
+FINDING_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,127}$")
 PROMPT_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
-
 # Вопросы write-половины: fixture.reversible и fixture.restore — человеческое суждение,
 # поэтому черновик не выдаёт себя за закрытый кейс.
 BLOCKING_QUESTIONS = (
@@ -168,6 +168,8 @@ def validate_finding(finding: Any, index: int) -> None:
     for name in ("finding_id", "tool", "class", "pattern"):
         if not is_nonempty_string(finding[name]):
             raise rr.ReplayError("bundle_invalid", f"{label}: {name} must be a non-empty string")
+    if not FINDING_ID_PATTERN.fullmatch(finding["finding_id"]):
+        raise rr.ReplayError("bundle_invalid", f"{label}: finding_id is not a safe canonical identifier")
     if finding["class"] not in FINDING_CLASSES:
         raise rr.ReplayError(
             "bundle_invalid",
@@ -216,6 +218,10 @@ def load_bundle(path: Path) -> dict[str, Any]:
         raise rr.ReplayError("bundle_invalid", f"{path}: cannot read the feedback bundle: {error}") from error
     if not isinstance(payload, dict):
         raise rr.ReplayError("bundle_invalid", f"{path}: the bundle must be a JSON object")
+    if set(payload) == {"bundle", "issue_url"}:
+        if not isinstance(payload["bundle"], dict) or not is_nonempty_string(payload["issue_url"]):
+            raise rr.ReplayError("bundle_invalid", f"{path}: invalid last-report wrapper")
+        payload = payload["bundle"]
     unknown = sorted(set(payload) - set(BUNDLE_FIELDS))
     if unknown:
         raise rr.ReplayError("bundle_invalid", f"{path}: unknown bundle keys: {', '.join(unknown)}")
@@ -234,8 +240,13 @@ def load_bundle(path: Path) -> dict[str, Any]:
     findings = payload["findings"]
     if not isinstance(findings, list) or not findings:
         raise rr.ReplayError("bundle_invalid", f"{path}: findings must be a non-empty list")
+    seen_ids: set[str] = set()
     for index, finding in enumerate(findings):
         validate_finding(finding, index)
+        finding_id = finding["finding_id"]
+        if finding_id in seen_ids:
+            raise rr.ReplayError("bundle_invalid", f"duplicate finding_id: {finding_id}")
+        seen_ids.add(finding_id)
     return payload
 
 
@@ -359,10 +370,11 @@ def is_read_only(entry: Any) -> bool:
 
 
 def readback_tool(domain: str, catalog: dict[str, dict[str, Any]]) -> str | None:
-    """Ищет инструмент чтения того же домена: сначала testy_<domain>_get, затем _list"""
+    """Ищет инструмент чтения доменного кластера: сначала _get, затем _list"""
 
+    cluster = cs.DOMAIN_TO_CLUSTER.get(domain, domain)
     for suffix in READBACK_SUFFIXES:
-        candidate = f"testy_{domain}_{suffix}"
+        candidate = f"testy_{cluster}_{suffix}"
         if candidate in catalog:
             return candidate
     return None
@@ -537,19 +549,19 @@ def accepted_entry(
 # ---------------------------------------------------------------------------
 
 
-def parse_decision(decision: str, identifier: str) -> str:
-    """Разбирает закрытый словарь решений, отклоняя всё остальное"""
+def parse_decision(decision: str, identifier: str, scenario_ids: set[str] | None = None) -> str:
+    """Разбирает закрытый словарь решений и проверяет duplicate target"""
 
     if decision == DECISION_ACCEPT:
         return "accept"
     if decision in REJECT_DECISIONS:
         return "reject"
     if decision.startswith(DECISION_REJECT_DUPLICATE):
-        if not decision[len(DECISION_REJECT_DUPLICATE) :].strip():
-            raise rr.ReplayError(
-                "decisions_invalid",
-                f"{identifier}: {DECISION_REJECT_DUPLICATE} needs a scenario id",
-            )
+        target = decision[len(DECISION_REJECT_DUPLICATE) :].strip()
+        if not target:
+            raise rr.ReplayError("decisions_invalid", f"{identifier}: {DECISION_REJECT_DUPLICATE} needs a scenario id")
+        if scenario_ids is not None and target not in scenario_ids:
+            raise rr.ReplayError("decisions_invalid", f"{identifier}: duplicate target {target!r} is unknown")
         return "reject"
     raise rr.ReplayError("decisions_invalid", f"{identifier}: unknown decision {decision!r}")
 
@@ -559,6 +571,7 @@ def apply_decisions(
     worksheet_rows: list[dict[str, str]],
     findings: list[dict[str, Any]],
     catalog: dict[str, dict[str, Any]],
+    scenario_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Переводит подписанные решения в строки корпуса, не меняя ни одного файла"""
 
@@ -592,7 +605,7 @@ def apply_decisions(
             raise rr.ReplayError("decisions_invalid", f"{identifier}: a non-empty decision needs a human signature")
         if sign.startswith(cs.SCRIPT_AUTHOR_PREFIX):
             raise rr.ReplayError("decisions_invalid", f"{identifier}: a script author is not a human signature")
-        if parse_decision(decision, identifier) == "reject":
+        if parse_decision(decision, identifier, scenario_ids) == "reject":
             rejects.append({"finding_id": identifier, "decision": decision})
             continue
         accepted.append(accepted_entry(row=row, finding=finding, catalog=catalog))
@@ -649,6 +662,46 @@ def merge_corpus(
         raise rr.ReplayError("corpus_invalid", "; ".join(problems[:5]))
     return {"cases": merged_cases, "scenarios": merged_scenarios}
 
+def write_jsonl_transaction(payloads: list[tuple[Path, list[dict[str, Any]]]]) -> None:
+    """Атомарно заменяет все JSONL и восстанавливает каждый исходный файл при сбое."""
+
+    originals = [(path, path.exists(), path.read_bytes() if path.exists() else b"") for path, _rows in payloads]
+    temporary_paths: list[Path] = []
+    try:
+        for path, rows in payloads:
+            handle, name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+            temporary_paths.append(Path(name))
+            with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                for row in rows:
+                    stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+        for temporary, (path, _rows) in zip(temporary_paths, payloads):
+            os.replace(temporary, path)
+        temporary_paths.clear()
+    except BaseException:
+        for path, existed, content in originals:
+            try:
+                if existed:
+                    path.write_bytes(content)
+                else:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+    finally:
+        for temporary in temporary_paths:
+            temporary.unlink(missing_ok=True)
+
+
+def write_corpus_pair(
+    *,
+    cases_path: Path,
+    cases: list[dict[str, Any]],
+    scenarios_path: Path,
+    scenarios: list[dict[str, Any]],
+) -> None:
+    """Заменяет оба корпуса одной транзакцией."""
+
+    write_jsonl_transaction([(cases_path, cases), (scenarios_path, scenarios)])
 
 # ---------------------------------------------------------------------------
 # Черновики write-половины
@@ -678,10 +731,16 @@ def merge_write_imports(path: Path, drafts: list[dict[str, Any]]) -> list[dict[s
                 row = json.loads(line)
             except json.JSONDecodeError as error:
                 raise rr.ReplayError("write_imports_invalid", f"{path}:{number}: {error}") from error
-            if isinstance(row, dict) and isinstance(row.get("id"), str):
-                existing[row["id"]] = row
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
+                raise rr.ReplayError("write_imports_invalid", f"{path}:{number}: every row needs a string id")
+            if row["id"] in existing:
+                raise rr.ReplayError("write_imports_invalid", f"{path}:{number}: duplicate id {row['id']!r}")
+            existing[row["id"]] = row
     for draft in drafts:
-        existing.setdefault(str(draft["id"]), draft)
+        identifier = str(draft["id"])
+        if identifier in existing:
+            raise rr.ReplayError("duplicate_case_id", f"write import already exists: {identifier}")
+        existing[identifier] = draft
     return [existing[key] for key in sorted(existing)]
 
 
@@ -704,14 +763,22 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _repo_file(path: Path, repo_root: Path, label: str) -> Path:
+    resolved = path.expanduser().resolve()
+    if rr.inside_repository(resolved, repo_root) is None:
+        raise rr.ReplayError("corpus_scope", f"{label} resolves outside the repository")
+    return resolved
+
+
 def main(argv: list[str] | None = None) -> int:
     """Печатает один JSON-объект и меняет репозиторий только по решениям человека"""
 
     arguments = build_parser().parse_args(argv)
-    scenarios_path = Path(arguments.scenarios).expanduser()
-    cases_path = Path(arguments.cases).expanduser()
+    scenarios_input = Path(arguments.scenarios).expanduser()
     try:
-        repo_root = cs.repo_root_of(scenarios_path)
+        repo_root = cs.repo_root_of(scenarios_input)
+        scenarios_path = _repo_file(scenarios_input, repo_root, "--scenarios")
+        cases_path = _repo_file(Path(arguments.cases), repo_root, "--cases")
         bundle_path = rr.resolve_outside(Path(arguments.bundle), repo_root, "--bundle")
         worksheet_path = (
             rr.resolve_outside(Path(arguments.emit_worksheet), repo_root, "--emit-worksheet")
@@ -723,11 +790,16 @@ def main(argv: list[str] | None = None) -> int:
             if arguments.decisions
             else None
         )
+        if worksheet_path in {bundle_path, decisions_path}:
+            raise rr.ReplayError("usage_invalid", "worksheet output must differ from input files")
+        if decisions_path == bundle_path:
+            raise rr.ReplayError("usage_invalid", "--decisions must differ from --bundle")
         if decisions_path is None and worksheet_path is None:
             raise rr.ReplayError("usage_invalid", "--emit-worksheet is required without --decisions")
-        if decisions_path is not None and not str(arguments.approved_by or "").strip():
+        approved_by = str(arguments.approved_by or "").strip()
+        if decisions_path is not None and not approved_by:
             raise rr.ReplayError("approval_invalid", "--decisions requires --approved-by")
-        if arguments.approved_by and str(arguments.approved_by).startswith(cs.SCRIPT_AUTHOR_PREFIX):
+        if approved_by.startswith(cs.SCRIPT_AUTHOR_PREFIX):
             raise rr.ReplayError("approval_invalid", "--approved-by must name a human owner")
 
         bundle = load_bundle(bundle_path)
@@ -760,10 +832,25 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
+        existing_scenarios = cs.read_rows(scenarios_path)
         worksheet_rows = parse_worksheet(decisions_path)
-        outcome = apply_decisions(worksheet_rows=worksheet_rows, findings=findings, catalog=catalog)
+        outcome = apply_decisions(
+            worksheet_rows=worksheet_rows,
+            findings=findings,
+            catalog=catalog,
+            scenario_ids={str(row["id"]) for row in existing_scenarios},
+        )
         drafts = [entry["draft"] for entry in outcome["accepted"] if entry.get("draft")]
         wrote_corpus = any(entry.get("case") for entry in outcome["accepted"])
+
+        draft_path: Path | None = None
+        merged_drafts: list[dict[str, Any]] | None = None
+        if drafts:
+            draft_path = write_imports_path(repo_root)
+            draft_path.parent.mkdir(parents=True, exist_ok=True)
+            merged_drafts = merge_write_imports(draft_path, drafts)
+
+        merged: dict[str, Any] | None = None
         if wrote_corpus:
             merged = merge_corpus(
                 accepted=outcome["accepted"],
@@ -772,17 +859,22 @@ def main(argv: list[str] | None = None) -> int:
                 catalog=catalog,
                 repo_root=repo_root,
             )
-            cs.write_rows(cases_path, merged["cases"])
-            cs.write_rows(scenarios_path, merged["scenarios"])
-        imports_path: str | None = None
-        imports_total: int | None = None
-        if drafts:
-            draft_path = write_imports_path(repo_root)
-            draft_path.parent.mkdir(parents=True, exist_ok=True)
-            merged_drafts = merge_write_imports(draft_path, drafts)
-            cs.write_rows(draft_path, merged_drafts)
-            imports_path = str(draft_path)
-            imports_total = len(merged_drafts)
+
+        payloads: list[tuple[Path, list[dict[str, Any]]]] = []
+        if merged is not None:
+            payloads.extend(
+                [
+                    (cases_path, merged["cases"]),
+                    (scenarios_path, merged["scenarios"]),
+                ]
+            )
+        if draft_path is not None and merged_drafts is not None:
+            payloads.append((draft_path, merged_drafts))
+        if payloads:
+            write_jsonl_transaction(payloads)
+
+        imports_path = str(draft_path) if draft_path is not None else None
+        imports_total = len(merged_drafts) if merged_drafts is not None else None
         wrote = wrote_corpus or bool(drafts)
         print(
             json.dumps(
@@ -791,7 +883,7 @@ def main(argv: list[str] | None = None) -> int:
                     "phase": "decisions",
                     "bundle": str(bundle_path),
                     "decisions": str(decisions_path),
-                    "approved_by": arguments.approved_by,
+                    "approved_by": approved_by,
                     "cases": str(cases_path),
                     "scenarios": str(scenarios_path),
                     "findings": len(findings),

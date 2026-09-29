@@ -119,7 +119,7 @@ def bundle(*findings: dict, **overrides: object) -> dict:
     payload = {
         "schema_version": 1,
         "collector": "omp-extension",
-        "plugin_version": "0.2.54",
+        "plugin_version": "0.2.55",
         "runtime": "omp",
         "os": "darwin",
         "arch": "arm64",
@@ -654,6 +654,51 @@ class ImportFindingsTests(unittest.TestCase):
         self.assertEqual(report["one_way_links"], [])
         self.assertEqual(len(cases), len(SEED_CASES) + 2)
         self.assertEqual(len(scenarios), len(SEED_SCENARIOS) + 2)
+
+
+    def test_last_report_wrapper_is_accepted(self) -> None:
+        """Обёртка last-report.json распаковывает bundle перед worksheet phase"""
+
+        self.write_bundle({"bundle": bundle(), "issue_url": "https://github.com/example/issues/new"})
+        code, payload = self.run_cli("--emit-worksheet", self.worksheet_path)
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["findings"], 1)
+
+    def test_finding_id_must_be_path_safe(self) -> None:
+        """Небезопасный finding_id не достигает имени replay case"""
+
+        self.write_bundle(bundle(finding(finding_id="../escape")))
+        before = self.snapshot()
+        code, payload = self.run_cli("--emit-worksheet", self.worksheet_path)
+        self.assertEqual((code, payload["code"]), (1, "bundle_invalid"))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_write_draft_repeat_is_duplicate_case_id(self) -> None:
+        """Повторное применение write-only finding не дублирует внешний draft"""
+
+        target = finding(finding_id="testy-attachment-upload-repeat-call", tool="testy_attachment_upload")
+        self.assertEqual(self.apply_accepted(target, domain="attachment")[0], 0)
+        code, payload = self.apply_accepted(target, domain="attachment")
+        self.assertEqual((code, payload["code"]), (1, "duplicate_case_id"))
+
+    def test_corpus_paths_must_be_inside_same_repository(self) -> None:
+        """Importer не принимает внешний cases.jsonl для signed apply"""
+
+        external_cases = self.outside / "cases.jsonl"
+        external_cases.write_text(self.cases_path.read_text(encoding="utf-8"), encoding="utf-8")
+        code, payload = self.run_argv(
+            [
+                "--scenarios",
+                str(self.scenarios_path),
+                "--cases",
+                str(external_cases),
+                "--bundle",
+                str(self.bundle_path),
+                "--emit-worksheet",
+                str(self.worksheet_path),
+            ]
+        )
+        self.assertEqual((code, payload["code"]), (1, "corpus_scope"))
 
 
 if __name__ == "__main__":

@@ -30,8 +30,8 @@ import {
   type SessionCall,
 } from "./core.ts";
 
-const PLUGIN_VERSION = "0.2.54";
-const PACKAGE_VERSION = "0.2.35";
+const PLUGIN_VERSION = "0.2.55";
+const PACKAGE_VERSION = "0.2.37";
 const FEEDBACK_DIR_NAME = "feedback";
 const CONSENT_FILE = "consent.json";
 const AGGREGATES_FILE = "aggregates.json";
@@ -89,11 +89,12 @@ type UiContext = {
   };
 };
 
+function configHomeDir(): string {
+  return process.env.XDG_CONFIG_HOME ? resolve(process.env.XDG_CONFIG_HOME) : join(homedir(), ".config");
+}
+
 function feedbackDir(): string {
-  const configHome = process.env.XDG_CONFIG_HOME
-    ? resolve(process.env.XDG_CONFIG_HOME)
-    : join(homedir(), ".config");
-  return join(configHome, "testy", FEEDBACK_DIR_NAME);
+  return join(configHomeDir(), "testy", FEEDBACK_DIR_NAME);
 }
 
 function isDisabledByEnvironment(): boolean {
@@ -123,8 +124,24 @@ async function lstatOrNull(path: string): Promise<Stats | null> {
   }
 }
 
+async function assertNoSymlinkComponents(path: string): Promise<void> {
+  const boundary = resolve(configHomeDir());
+  let current = resolve(path);
+  while (true) {
+    const existing = await lstatOrNull(current);
+    if (existing?.isSymbolicLink()) {
+      throw new Error(`symlink path component: ${current}`);
+    }
+    if (current === boundary || !current.startsWith(`${boundary}/`)) {
+      break;
+    }
+    current = dirname(current);
+  }
+}
+
 async function assertSafeDirectory(): Promise<void> {
   const path = feedbackDir();
+  await assertNoSymlinkComponents(path);
   const existing = await lstatOrNull(path);
   if (existing?.isSymbolicLink()) {
     throw new Error("feedback directory is a symlink");
@@ -153,6 +170,7 @@ async function assertSafeFile(path: string): Promise<Stats | null> {
 }
 
 async function readPrivateJson(path: string): Promise<unknown | null> {
+  await assertNoSymlinkComponents(feedbackDir());
   try {
     const existing = await assertSafeFile(path);
     if (!existing) {
@@ -190,6 +208,7 @@ async function writePrivateJson(path: string, value: unknown): Promise<void> {
 
 async function clearFeedbackDirectory(): Promise<void> {
   const path = feedbackDir();
+  await assertNoSymlinkComponents(path);
   const existing = await lstatOrNull(path);
   if (!existing) {
     return;
@@ -495,6 +514,10 @@ async function commandStatus(state: FeedbackState, ctx: UiContext): Promise<void
 }
 
 async function commandReport(pi: ExtensionAPI, state: FeedbackState, ctx: UiContext): Promise<void> {
+  if (isDisabledByEnvironment()) {
+    notify(ctx, "Testy feedback отключён переменной окружения", "warning");
+    return;
+  }
   try {
     await persistConsent(state, "granted");
   } catch {
@@ -508,6 +531,10 @@ async function commandReport(pi: ExtensionAPI, state: FeedbackState, ctx: UiCont
 }
 
 async function commandSetConsent(state: FeedbackState, ctx: UiContext, consent: Consent): Promise<void> {
+  if (isDisabledByEnvironment()) {
+    notify(ctx, "Testy feedback отключён переменной окружения", "warning");
+    return;
+  }
   try {
     await persistConsent(state, consent);
     notify(ctx, `Testy feedback: ${consent}`);

@@ -200,7 +200,7 @@ export interface FeedbackBundle {
 
 /** Names which are known to mutate Testy state, used only to set a boolean signal. */
 export function isLikelyMutatingTestyTool(tool: string): boolean {
-  return /_(?:create|update|delete|archive|restore|copy|add|remove|upload|sync|finish|set|enable|disable|mark_as|request_access|join|leave)$/.test(
+  return /_(?:create|update|delete|archive|restore|copy|add|remove|upload|sync|finish|set|enable|disable|mark_as|request_access|request|join|leave|replace|assign|unassign|rename|clear)(?:_|$)/.test(
     tool,
   );
 }
@@ -260,15 +260,17 @@ function hasSuccessfulMutation(calls: SessionCall[]): boolean {
   );
 }
 
-function groupedTestyCalls(calls: SessionCall[]): Map<string, SessionCall[]> {
-  const groups = new Map<string, SessionCall[]>();
-  for (const call of calls) {
+type IndexedCall = { call: SessionCall; index: number };
+
+function groupedTestyCalls(calls: SessionCall[]): Map<string, IndexedCall[]> {
+  const groups = new Map<string, IndexedCall[]>();
+  for (const [index, call] of calls.entries()) {
     if (!call.isTesty) {
       continue;
     }
     const key = callKey(call);
     const group = groups.get(key) ?? [];
-    group.push(call);
+    group.push({ call, index });
     groups.set(key, group);
   }
   return groups;
@@ -296,28 +298,28 @@ export function detect(session: SessionSignals): Finding[] {
     let longestSegment: SessionCall[] = [];
     let segment: SessionCall[] = [];
     let previousIndex = -1;
-    for (const call of group) {
-      const index = calls.indexOf(call);
-      const between = previousIndex < 0 ? [] : calls.slice(previousIndex + 1, index);
+    for (const item of group) {
+      const between = previousIndex < 0 ? [] : calls.slice(previousIndex + 1, item.index);
       if (segment.length > 0 && hasSuccessfulMutation(between)) {
         segment = [];
       }
-      segment.push(call);
+      segment.push(item.call);
       if (segment.length > longestSegment.length) {
         longestSegment = [...segment];
       }
-      previousIndex = index;
+      previousIndex = item.index;
     }
     if (longestSegment.length >= 2) {
       findings.push(makeFinding("repeat_call", longestSegment[0].tool, longestSegment));
     }
 
+    const groupCalls = group.map((item) => item.call);
     if (
-      group.length >= 2 &&
-      RETRYABLE_CODES.has(group[0].code) &&
-      group[group.length - 1].code === "ok"
+      groupCalls.length >= 2 &&
+      RETRYABLE_CODES.has(groupCalls[0].code) &&
+      groupCalls[groupCalls.length - 1].code === "ok"
     ) {
-      findings.push(makeFinding("retry_after_error", group[0].tool, group));
+      findings.push(makeFinding("retry_after_error", groupCalls[0].tool, groupCalls));
     }
   }
 
@@ -374,7 +376,7 @@ export function findingId(finding: Finding): string {
 function djb2(value: string): string {
   let hash = 5381;
   for (let index = 0; index < value.length; index += 1) {
-    hash = ((hash * 33) ^ value.charCodeAt(index)) >>> 0;
+    hash = (hash * 33 + value.charCodeAt(index)) >>> 0;
   }
   return hash.toString(16);
 }

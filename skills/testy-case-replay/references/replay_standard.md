@@ -427,6 +427,8 @@ exclusion — `reason` must start with `duplicate_of:`, `covered_by_replay:`, or
 
 Feedback bundle из issue — это сигнал для maintainer-side replay, а не готовый кейс.
 Импорт выполняет `scripts/import_findings.py` в две фазы:
+`last-report.json` можно передать напрямую: importer распаковывает поля `bundle` и
+`issue_url`, после чего валидирует только закрытую схему bundle.
 
 1. `--emit-worksheet <path>` читает bundle и офлайн-каталог checkout, отвергает
    неизвестные ключи и инструменты, а затем печатает pipe-worksheet вне репозитория.

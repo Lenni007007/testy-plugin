@@ -1476,7 +1476,7 @@ class TestyService:
 
     @classmethod
     def _merge_case_steps(cls, current_steps: list[dict[str, Any]], requested_steps: Any) -> list[dict[str, Any]]:
-        """Сливает список шагов: существующие идентификаторы обязательны, записи без id добавляют шаги"""
+        """Сливает полный список шагов и добавляет записи без id в конец"""
 
         if not isinstance(requested_steps, list) or not all(isinstance(step, dict) for step in requested_steps):
             raise TestyError(

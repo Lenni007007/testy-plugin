@@ -200,7 +200,7 @@ issue form. Submit нажимает пользователь: приватный
 ошибок, идентификаторы и имена кейсов, планов, меток и сьюитов Testy, `base_url`,
 `project_id`, `case_id`, `next_page`, credentials, raw `content`/`details`, пути
 домашнего каталога и журналы сессий. Поля `expected`, `replay` и `regression_case`
-остаётся заполнить maintainer'у в форме.
+предстоит заполнить maintainer'у в форме.
 
 ## Ограничения
 
@@ -300,16 +300,16 @@ uv run --project testy-mcp python -m unittest discover -s skills/testy-case-repl
 Выпуск версии:
 
 1. Версии плагина и Python-пакета независимы. Для этого релиза plugin
-   distribution version — `0.2.54` в `.claude-plugin/plugin.json`, `package.json` и в
-   entry `plugins[0].version` каталога; package version — `0.2.36` в
+   distribution version — `0.2.55` в `.claude-plugin/plugin.json`, `package.json` и в
+   entry `plugins[0].version` каталога; package version — `0.2.37` в
    `testy-mcp/pyproject.toml`.
 2. Любое пользовательское изменение плагина — скиллы, документация, манифесты,
    раскладка — повышает версию плагина. Любая правка в `testy-mcp/` повышает
    версию пакета и версию плагина.
 3. Версия плагина задаёт identity установки и кэш OMP:
    `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
-   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.36`, а
-   identity установки и каталога — `0.2.54`.
+   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.37`, а
+   identity установки и каталога — `0.2.55`.
 4. Добавить запись о релизе в `CHANGELOG.md` (тем же коммитом, что и повышение
    версий).
 5. Создать annotated tag `v<plugin version>` на коммите релиза. Опубликованный

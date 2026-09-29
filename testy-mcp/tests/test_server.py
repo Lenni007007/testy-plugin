@@ -6689,7 +6689,7 @@ def test_replay_contract_facts_are_documented():
         "testy_plan_tests_list": ("forwarded unchanged upstream", "last_status_name", "does not return `last_status`"),
         "testy_review_bundle": ("max_cases=100", "plan-membership bundle"),
         "testy_case_create": ("every step must include `name`", "case-level `scenario`/`expected`"),
-        "testy_case_update": ("step_patches", "sort_order", "may delete the attachment resource"),
+        "testy_case_update": ("step_patches", "sort_order", "may delete the attachment resource", "full list"),
         "testy_case_update_batch": ("stops at the first failure", "completed_case_ids"),
         "testy_comment_list": ("may omit `total`",),
         "testy_status_get": ("cannot provide the `expected_version`",),
