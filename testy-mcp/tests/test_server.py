@@ -5153,6 +5153,26 @@ def test_public_client_maps_comment_get_instance_info_and_case_version(monkeypat
         ("testy_case_get", {"case_id": 7, "version": "2"}),
     ]
 
+def test_public_client_maps_plan_statuses_and_suite_list(monkeypatch):
+    """Публичные обёртки changed MCP tools передают аргументы один в один"""
+
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"results": []}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.plan_statuses(233)
+    client.suite_list(project_id=13, page=2, page_size=50)
+
+    assert captured == [
+        ("testy_plan_statuses", {"plan_id": 233}),
+        ("testy_suite_list", {"project_id": 13, "page": 2, "page_size": 50}),
+    ]
+
 
 def test_comment_get_and_instance_info_survive_the_mcp_dispatch():
     """Оба новых чтения доходят до сервиса через dispatch и объявлены закрытыми"""
@@ -6123,6 +6143,8 @@ def test_attribute_tools_declare_their_contracts():
         assert tools[name].annotations.read_only_hint is False
     for name in ("testy_attribute_delete", "testy_result_attributes_clear"):
         assert tools[name].annotations.destructive_hint is True
+    assert tools["testy_attribute_create"].input_schema["properties"]["payload"]["properties"]["type"]["type"] == "integer"
+    assert "applied_to" in tools["testy_attribute_create"].description
     assert tools["testy_attribute_update"].input_schema["required"] == ["attribute_id", "patch", "expected_name"]
     assert "attributes_clear" in service_module.TestyService(
         type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
@@ -6607,6 +6629,25 @@ def test_project_wide_records_project_the_requested_fields():
     assert result["results"][0] == {"id": 1, "case": {"id": 42, "name": None}, "name": "record", "plan": 233}
 
 
+def test_project_wide_records_project_status_and_assignee_fields():
+    """Проектный срез разрешает прямые поля статуса и исполнителя без полного payload"""
+
+    client = ProjectTestsClient()
+    service = service_module.TestyService(client)
+
+    result = service.plan_tests_list(
+        project_id=13,
+        fields=["id", "plan", "last_status", "last_status_name", "assignee"],
+    )
+
+    assert result["results"][0] == {
+        "id": 1,
+        "plan": 233,
+        "last_status": 2,
+        "last_status_name": None,
+        "assignee": None,
+    }
+
 def test_project_wide_records_require_a_scope_and_refuse_direct():
     """Без плана и проекта отказ, а direct без плана не имеет смысла"""
 
@@ -6649,6 +6690,8 @@ def test_plan_tests_list_contract_declares_the_project_scope():
     assert tool.input_schema.get("required") == []
     assert "project_id" in tool.input_schema["properties"]
     assert "whole" in tool.description and "project" in tool.description
+    fields = next(item for item in server_module.tool_definitions() if item.name == "testy_plan_tests_list").input_schema["properties"]["fields"]["items"]["enum"]
+    assert {"last_status", "last_status_name", "assignee"} <= set(fields)
 
 
 def test_guessed_payload_contracts_are_documented():
@@ -6686,7 +6729,7 @@ def test_replay_contract_facts_are_documented():
         "testy_case_stats": ("directly attached cases",),
         "testy_plan_list": ("ordered by plan name", "no ordering argument"),
         "testy_plan_get": ("not its complete case membership",),
-        "testy_plan_tests_list": ("forwarded unchanged upstream", "last_status_name", "does not return `last_status`"),
+        "testy_plan_tests_list": ("response envelope", "last_status_name", "direct projections", "status` field itself"),
         "testy_review_bundle": ("max_cases=100", "plan-membership bundle"),
         "testy_case_create": ("every step must include `name`", "case-level `scenario`/`expected`"),
         "testy_case_update": ("step_patches", "sort_order", "may delete the attachment resource", "full list"),
@@ -6694,7 +6737,7 @@ def test_replay_contract_facts_are_documented():
         "testy_comment_list": ("may omit `total`",),
         "testy_status_get": ("cannot provide the `expected_version`",),
         "testy_plan_statuses": ("one plan", "no project-scoped variant"),
-        "testy_suite_list": ("no name-search or subtree filter",),
+        "testy_suite_list": ("no name-search or subtree filter", "cases_count", "total_cases_count"),
         "testy_suite_update": ("raw upstream `response`",),
         "testy_case_tests": ("no `project_id` argument",),
         "testy_test_results_union": ("comments are represented", "not a separate comments array"),

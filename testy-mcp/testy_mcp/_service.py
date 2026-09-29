@@ -2324,7 +2324,7 @@ class TestyService:
 
         if fields is None:
             return None
-        allowed_fields = {"id", "case", "name", "plan", "status"}
+        allowed_fields = {"id", "case", "name", "plan", "status", "last_status", "last_status_name", "assignee", "assignee_username"}
         unknown = sorted(set(fields) - allowed_fields - {"compact"})
         if unknown:
             raise TestyError(

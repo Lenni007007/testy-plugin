@@ -160,6 +160,16 @@ they wanted.
 resolves the plan's subtree locally, without it, it reads the project-wide collection
 `GET /api/v2/tests/?project=…` with upstream filtering and upstream paging. Only the second mode
 answers "find a record in the project" in one page.
+A project-wide status or records report must use the narrow projection exposed by
+`testy_plan_tests_list`: `fields=["id","plan","name","last_status","last_status_name","assignee"]`
+or the smaller status subset, with `page_size` up to 200. The upstream `status` key may be null;
+`last_status` and `last_status_name` are the authoritative record status fields. The response
+envelope is `ok/data/meta`, with paging totals duplicated in `data` and `meta`.
+
+Before any MCP invocation the session reads the tool schema through the `xd://` path. A schema
+read is not an invocation; sending an empty `write` to discover required arguments is a diagnostic
+call and counts against the replay budget.
+
 
 A case whose teardown can fail without hope of restoration is placed last in `cases.jsonl`:
 a `restore_failed` stops every later write case by design, so the parameter lifecycle — which

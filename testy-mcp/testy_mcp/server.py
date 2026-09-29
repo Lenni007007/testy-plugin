@@ -388,8 +388,9 @@ def tool_definitions() -> list[types.Tool]:
             "testy_attribute_create",
             "Create a custom attribute. The name is checked against the project dictionary first, so a duplicate "
             "fails with `conflict` before any write; the attribute is then read back and verified. The upstream "
-            "payload uses an integer `type` id and object-valued `applied_to.<content_type>` entries (for example "
-            "`{is_required, is_active, suite_ids}`), not a string type or boolean value.",
+            "payload uses an integer `type` id (for example `0`, not a string) and object-valued "
+            "`applied_to.<content_type>` entries such as `{is_required: bool, is_active: bool, suite_ids: [id]}`; "
+            "a boolean `applied_to.<content_type>` value is invalid.",
             _schema(
                 {
                     "payload": {
@@ -397,9 +398,16 @@ def tool_definitions() -> list[types.Tool]:
                         "properties": {
                             "name": {"type": "string", "minLength": 1},
                             "project": ID,
-                            "type": {"type": "string"},
+                            "type": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Upstream numeric attribute type id, for example 0; not a string.",
+                            },
                             "choices": {"type": "array", "items": {"type": "string"}},
-                            "applied_to": {"type": "object"},
+                            "applied_to": {
+                                "type": "object",
+                                "description": "Map content types to {is_required, is_active, suite_ids} objects.",
+                            },
                         },
                         "required": ["name", "type", "applied_to"],
                     }
@@ -929,7 +937,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_tests_list",
-            "List plan-test records of the whole plan subtree, or of one plan when `direct` is true. Without `plan_id` the records of the whole `project_id` are listed through the project collection; `direct` is refused in that mode. With `plan_id`, `status` is resolved from the project status dictionary and filtered locally. Without `plan_id`, `status` is forwarded unchanged upstream, so verify it against returned `last_status`/`last_status_name`; for project-wide status counts, aggregate those fields because `testy_plan_statuses` is plan-scoped only. `assignee` filters by user id, `search` matches the record name and case name, and `ordering` sorts by id, name, status, or assignee with an optional leading minus. `fields=[\"compact\"]` expands to id, case (id and name), name, and plan; other fields are copied verbatim from upstream, so selecting `status` does not return `last_status`/`last_status_name`, and `assignee` is not an allowed projection key. A plan-scoped list is paginated locally; the project-wide list is paginated by upstream. In both modes `meta.total` is the number of matching records and `plan_id` or `project_id` is required.",
+            "List plan-test records of the whole plan subtree, or of one plan when `direct` is true. Without `plan_id` the records of the whole `project_id` are listed through the project collection; `direct` is refused in that mode. The response envelope is `{ok, data, meta}`: `data.results`, `data.next_page`, and `data.total` are siblings of `meta`, while `meta` repeats project scope/source and paging totals. With `plan_id`, `status` is resolved from the project status dictionary and filtered locally. Without `plan_id`, `status` is forwarded unchanged upstream, so verify it against returned `last_status`/`last_status_name`; the upstream `status` field itself may be null. For compact project-wide status/count work use `fields=[\"id\",\"plan\",\"name\",\"last_status\",\"last_status_name\",\"assignee\"]` and page_size up to 200; these fields are direct projections and avoid downloading unused case payload. `testy_plan_statuses` is plan-scoped only. `assignee` filters by user id, `search` matches the record name and case name, and `ordering` sorts by id, name, status, or assignee with an optional leading minus. `fields=[\"compact\"]` expands to id, case (id and name), name, and plan; allowed projections also include `last_status`, `last_status_name`, `assignee`, and `assignee_username`. A plan-scoped list is paginated locally; the project-wide list is paginated by upstream. In both modes `meta.total` is the number of matching records and `plan_id` or `project_id` is required.",
             _schema(
                 {
                     "plan_id": {**ID, "description": "Plan whose subtree is read; omit to list the whole project"},
@@ -944,8 +952,8 @@ def tool_definitions() -> list[types.Tool]:
                     "direct": {"type": "boolean"},
                     "fields": {
                         "type": "array",
-                        "items": {"type": "string", "enum": ["compact", "id", "case", "name", "plan", "status"]},
-                        "description": "Project records onto these keys; compact returns id, case (id and name), name, and plan",
+                        "items": {"type": "string", "enum": ["compact", "id", "case", "name", "plan", "status", "last_status", "last_status_name", "assignee", "assignee_username"]},
+                        "description": "Project onto direct record keys; compact returns id, case (id and name), name, and plan. Use last_status/last_status_name rather than upstream status, which may be null.",
                     },
                 },
                 [],
@@ -1407,7 +1415,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_statuses",
-            "Get statuses currently set across the plan-test records of one plan; `plan_id` is required. There is no project-scoped variant: aggregate project statuses with `testy_plan_tests_list` without `plan_id` and count each record's `last_status`/`last_status_name`.",
+            "Get statuses currently set across the plan-test records of one plan; `plan_id` is required. There is no project-scoped variant. For a project-wide status report, call `testy_plan_tests_list` with `project_id`, no `plan_id`, `fields=[\"id\",\"plan\",\"last_status\",\"last_status_name\"]`, and page_size up to 200; count `last_status_name` from the returned direct projection. Do not use the projected `status` key: upstream may return it as null.",
             _schema({"plan_id": ID}, ["plan_id"]),
             read_only=True,
         ),
@@ -1421,7 +1429,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_suite_list",
-            "List one upstream page of suites for a project. This tool has no name-search or subtree filter; resolve a suite name by paging the project list, and use suite-specific counters when descendants matter.",
+            "List one upstream page of suites for a project. This tool has no name-search or subtree filter; resolve a suite name by paging the project list. Each suite exposes direct `cases_count` and subtree `total_cases_count`; use `total_cases_count` when the question asks for all descendants, and `cases_count` when it asks for cases directly attached to the named suite.",
             list_schema,
             read_only=True,
         ),

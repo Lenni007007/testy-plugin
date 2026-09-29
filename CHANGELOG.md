@@ -13,6 +13,14 @@
 - релиз — это коммит с повышением версии и записью в этом файле; на него ставится annotated
   tag `v<версия плагина>`;
 - опубликованный тег не переиспользуется и не переставляется: новая правка — новая версия.
+## 0.2.61 — 2026-09-29
+
+Плагин 0.2.61, пакет `testy-mcp` 0.2.40.
+
+- `testy_plan_tests_list` получил прямые projections `last_status`, `last_status_name`, `assignee` и `assignee_username`; описаны envelope `ok/data/meta` и project-wide paging.
+- `testy_attribute_create` теперь публикует integer `type` и object-valued `applied_to` contract в schema и description.
+- Replay standard запрещает диагностические пустые schema-вызовы; affected prompts используют узкие project-wide projections и explicit sandbox contracts.
+
 
 ## 0.2.60 — 2026-09-29
 
