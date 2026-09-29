@@ -122,6 +122,7 @@ ORDINARY_USER_SCOPE_CASES = {
             "attachment-list-project",
             "attachment-read-one",
             "status-dictionary",
+            "test-run-read",
             "case-server-search",
         }
     ),
@@ -146,6 +147,7 @@ ORDINARY_USER_SCOPE_CASES = {
             "write-result-steps",
             "write-test-unassign",
             "write-case-archive-in-plan",
+            "test-run-lifecycle",
             "write-attachment-content-types",
         }
     ),
@@ -791,7 +793,10 @@ def normalize_scope_case(report: dict[str, Any], summary_path: Path | None) -> d
     restore_fixture = fixture.get("restore") if isinstance(fixture.get("restore"), dict) else {}
     status = str(report.get("status") or "not_run")
     restore = str(report.get("restore") or "")
-    functional_blockers = sorted(set(violations) & SCOPE_FUNCTIONAL_BLOCKERS)
+    functional_blockers = set(violations) & SCOPE_FUNCTIONAL_BLOCKERS
+    error_results = report.get("error_results") if isinstance(report.get("error_results"), int) else 0
+    if normalized["group"] == "write" and restore == "not_applicable" and error_results:
+        functional_blockers.add("action_not_completed")
     return {
         "status": status,
         "group": normalized["group"],

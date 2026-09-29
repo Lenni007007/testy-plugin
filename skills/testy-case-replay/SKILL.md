@@ -29,7 +29,7 @@ Accept a free-form request and resolve it to one of three scopes:
 | binding | path to the binding file outside the repository; default `~/.config/testy/replay/binding.json` |
 | out | artifact directory outside the repository; default `~/.config/testy/replay/<UTC timestamp>/` |
 | write | whether `group=write` cases may run; off unless the request explicitly allows writes |
-| scope manifest | внешний JSON allowlist ordinary-user кейсов; валидируется против фиксированных 23 read и 20 write ids; не меняет global corpus verdict |
+| scope manifest | внешний JSON allowlist ordinary-user кейсов; валидируется против фиксированных 24 read и 21 write ids; включает low-level test-run operations; не включает project/RBAC/admin/dictionary mutation |
 
 A request that names a case id runs `--case <id>`; a request that names a stage runs
 `--stage <n>`; a request that asks for reads only keeps `--allow-write` off. Everything
@@ -107,7 +107,8 @@ the binding before launching a session.
    free text.
 7. Для ordinary-user среза передай `--scope-manifest <path вне checkout>` в `scripts/scenario_report.py`. Отчёт
    выбирает только последнюю complete summary на case, печатает отдельно functional coverage и formal evidence,
-   требует `restore=verified` у каждого write-кейса и не засчитывает excluded admin/permission flows.
+   включает low-level `test_run` reads/lifecycle, требует `restore=verified` у фактически изменяющих write-кейсов
+   и не засчитывает excluded permission/admin/dictionary flows.
 
 8. Turn the reviews into a verdict table: `закрыто правкой` with the exact fix,
    `не воспроизводится`, `вне scope плагина`, or `стоимость правки выше выгоды`, plus the

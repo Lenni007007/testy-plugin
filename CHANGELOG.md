@@ -13,6 +13,13 @@
 - релиз — это коммит с повышением версии и записью в этом файле; на него ставится annotated
   tag `v<версия плагина>`;
 - опубликованный тег не переиспользуется и не переставляется: новая правка — новая версия.
+## 0.2.64 — 2026-09-29
+
+Плагин 0.2.64, пакет `testy-mcp` 0.2.41.
+
+- Low-level `test_run` read/lifecycle operations добавлены в ordinary-user scope: `test-run-read` и `test-run-lifecycle`.
+- Read operation подтверждена; lifecycle operation выполнена до permission boundary, но текущая dev-роль не имеет `add_testrun`/run-change permissions.
+
 ## 0.2.63 — 2026-09-29
 
 Плагин 0.2.63, пакет `testy-mcp` 0.2.41.

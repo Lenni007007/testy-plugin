@@ -282,10 +282,10 @@ uv run --project testy-mcp python skills/testy-create-skill/scripts/mcp_smoke.py
 в `skills/testy-case-replay/references/functionality_map.md`.
 Для отдельного ordinary-user среза maintainer передаёт внешний manifest в
 `skills/testy-case-replay/scripts/scenario_report.py` через
-`--scope-manifest <path вне checkout>`. Join-отчёт проверяет фиксированные 23 read и
-20 write case ids, выбирает последнюю complete summary, отдельно печатает
-functional coverage и formal evidence; excluded permission/admin flows и global
-corpus verdict не понижают functional status среза.
+`--scope-manifest <path вне checkout>`. Join-отчёт проверяет фиксированные 24 read и
+21 write case ids, включая low-level `test_run` reads/lifecycle, выбирает последнюю
+complete summary и отдельно печатает functional coverage и formal evidence; excluded
+permission/admin/dictionary flows и global corpus verdict не понижают functional status среза.
 
 Корпус не должен отставать от каталога: гейт
 `skills/testy-case-replay/scripts/corpus_gate.py` сверяет его с
@@ -306,7 +306,7 @@ uv run --project testy-mcp python -m unittest discover -s skills/testy-case-repl
 Выпуск версии:
 
 1. Версии плагина и Python-пакета независимы. Для этого релиза plugin
-   distribution version — `0.2.63` в `.claude-plugin/plugin.json`, `package.json` и в
+   distribution version — `0.2.64` в `.claude-plugin/plugin.json`, `package.json` и в
    entry `plugins[0].version` каталога; package version — `0.2.41` в
    `testy-mcp/pyproject.toml`.
 2. Любое пользовательское изменение плагина — скиллы, документация, манифесты,
@@ -315,7 +315,7 @@ uv run --project testy-mcp python -m unittest discover -s skills/testy-case-repl
 3. Версия плагина задаёт identity установки и кэш OMP:
    `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
    Python-пакета, поэтому для этого релиза он должен сообщать `0.2.41`, а
-   identity установки и каталога — `0.2.63`.
+   identity установки и каталога — `0.2.64`.
 4. Добавить запись о релизе в `CHANGELOG.md` (тем же коммитом, что и повышение
    версий).
 5. Создать annotated tag `v<plugin version>` на коммите релиза. Опубликованный
