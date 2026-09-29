@@ -107,7 +107,10 @@ def _case_patch_properties() -> dict[str, Any]:
         "description": {"type": ["string", "null"]},
         "is_steps": {"type": "boolean"},
         "is_archive": {"type": "boolean"},
-        "attributes": {"type": "object"},
+        "attributes": {
+            "type": "object",
+            "description": "Full replacement map {custom_attribute_name: value}; for type=0 values are strings or numbers. Attribute names must exist in the project dictionary.",
+        },
         "attachments": {"type": "array"},
         "labels": {"type": "array"},
         "steps": {"type": "array"},
@@ -388,8 +391,10 @@ def tool_definitions() -> list[types.Tool]:
             "testy_attribute_create",
             "Create a custom attribute. The name is checked against the project dictionary first, so a duplicate "
             "fails with `conflict` before any write; the attribute is then read back and verified. The upstream "
-            "payload uses an integer `type` id (for example `0`, not a string) and object-valued "
-            "`applied_to.<content_type>` entries such as `{is_required: bool, is_active: bool, suite_ids: [id]}`; "
+            "payload uses an integer `type` id (for example `0`, not a string); for the current type=0 contract, "
+            "case.attributes values are scalar strings or numbers keyed by custom attribute name, and empty "
+            "`choices` means free input. Other numeric type meanings are upstream-defined and not inferred here. "
+            "`applied_to.<content_type>` entries are object-valued objects such as `{is_required: bool, is_active: bool, suite_ids: [id]}`; "
             "a boolean `applied_to.<content_type>` value is invalid.",
             _schema(
                 {
@@ -430,7 +435,8 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_attribute_delete",
-            "Delete a custom attribute; confirmation must equal attribute_id and the attribute must be gone afterwards.",
+            "Delete a custom attribute; the caller needs upstream `delete_customattribute` permission, confirmation must equal "
+            "attribute_id, and the attribute must be gone afterwards.",
             _schema(
                 {"attribute_id": ID, "confirmation": {"type": "string"}},
                 ["attribute_id", "confirmation"],
@@ -1035,7 +1041,11 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_update",
-            "Apply an allowed patch with read-modify-write preservation; expected_version is required. `patch.step_patches` is a list of `{step_id, patch:{name?, scenario?, expected?, sort_order?, attachments?:[positive ids]}, attachments?:\"preserve\"|\"clear\"|{mode:\"replace\",ids:[positive ids]}}`; `patch.step_patches[].patch.attachments` is the list, while `patch.step_patches[].attachments` is the mode. Use `remove: true` with `confirmation equal to case_id` to delete a step, and do not combine `remove` with `patch` or attachments. steps entries without id append new steps only when they have non-empty `name` and `scenario` plus an integer `sort_order`; the `steps` field is nevertheless a full list, so include every existing step with its id, existing ids must stay, and no existing id may be omitted. `clear` may delete the attachment resource upstream, and deleting the case may cascade-delete step attachments. The attributes object is replaced as a whole, not merged; unknown patch keys are rejected.",
+            "Apply an allowed patch with read-modify-write preservation; expected_version is required. `patch.attributes` "
+            "is replaced as a whole and uses custom attribute names as keys (`{attribute_name: value}`); names should "
+            "exist in the project attribute dictionary. Any case update advances current_version and leaves a history "
+            "entry; restoring attribute values does not restore the case version. Use `testy_case_version_restore` "
+            "when the version history itself must be restored. `patch.step_patches` is a list of `{step_id, patch:{name?, scenario?, expected?, sort_order?, attachments?:[positive ids]}, attachments?:\"preserve\"|\"clear\"|{mode:\"replace\",ids:[positive ids]}}`; `patch.step_patches[].patch.attachments` is the list, while `patch.step_patches[].attachments` is the mode. Use `remove: true` with `confirmation equal to case_id` to delete a step, and do not combine `remove` with `patch` or attachments. steps entries without id append new steps only when they have non-empty `name` and `scenario` plus an integer `sort_order`; the `steps` field is nevertheless a full list, so include every existing step with its id, existing ids must stay, and no existing id may be omitted. `clear` may delete the attachment resource upstream, and deleting the case may cascade-delete step attachments. Unknown patch keys are rejected.",
             _schema(
                 {
                     "case_id": ID,

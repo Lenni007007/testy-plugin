@@ -26,11 +26,11 @@
 - Publishing means adding the remote and pushing `main` with tags; installs then use the marketplace URL instead of a local path, and no layout change is involved.
 
 ## Release
-- Versions are independent: plugin distribution version lives in `.claude-plugin/plugin.json`, `package.json`, and the marketplace entry; package version lives in `testy-mcp/pyproject.toml`. Current release: plugin `0.2.61`, package `0.2.40`.
+- Versions are independent: plugin distribution version lives in `.claude-plugin/plugin.json`, `package.json`, and the marketplace entry; package version lives in `testy-mcp/pyproject.toml`. Current release: plugin `0.2.62`, package `0.2.41`.
 - Any user-facing change bumps the plugin version: skills, documentation, manifests, layout. Any change under `testy-mcp/` bumps the package version **and** the plugin version.
 - A release is one commit: it raises the versions, adds the `CHANGELOG.md` entry, includes the shipped `.github/ISSUE_TEMPLATE/` artifact when applicable, and passes the machine-readable release check documented in `README.md`.
 - Tag the release commit with an annotated `v<plugin version>`. A published tag is never moved, re-created, or reused — a further change gets a new version and a new tag (`v0.2.16` … `v0.2.58` are published).
-- The plugin version controls the OMP install/cache identity (`<plugins cache>/mlg-qa___testy___<plugin version>/`); the MCP handshake reports the Python package version, so install/catalog identity and handshake legitimately differ (`0.2.61` and `0.2.40` for the current release).
+- The plugin version controls the OMP install/cache identity (`<plugins cache>/mlg-qa___testy___<plugin version>/`); the MCP handshake reports the Python package version, so install/catalog identity and handshake legitimately differ (`0.2.62` and `0.2.41` for the current release).
 - After publishing, verify the release by installing it from the marketplace URL in a fresh OMP session.
 
 ## Skill identity

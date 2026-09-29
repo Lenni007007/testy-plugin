@@ -18,8 +18,11 @@ Normative contract for a Testy case payload, its status labels, its canonical li
 | `expected` | the expected result used when the case has no explicit steps |
 | `teardown` | cleanup text |
 | `steps[]` | explicit steps, each `{id, name, scenario, expected, sort_order, attachments}` |
-| `attributes` | parameters and test data (for example `auto_name`) |
-| `labels` | `[{id, name, color}]` — the status and topic labels |
+| `attributes` | parameters and test data; custom attribute values use the custom attribute name as the key |
+Any `testy_case_update` of `attributes` replaces the whole dictionary. A custom attribute value is addressed as
+`{attribute_name: value}` after the attribute exists in the project dictionary. Any case update advances
+`current_version` and appends history; restoring the attribute dictionary does not restore that version history.
+Use `testy_case_version_restore` only when the case version itself must return to an earlier state.
 | `current_version` | the case version token |
 | `url` | the API URL `/api/v2/cases/<id>/`; API-only, never a user-facing link |
 | `project` | the project ID |

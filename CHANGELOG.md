@@ -13,6 +13,13 @@
 - релиз — это коммит с повышением версии и записью в этом файле; на него ставится annotated
   tag `v<версия плагина>`;
 - опубликованный тег не переиспользуется и не переставляется: новая правка — новая версия.
+## 0.2.62 — 2026-09-29
+
+Плагин 0.2.62, пакет `testy-mcp` 0.2.41.
+
+- Contract projection и replay guidance закрыли formal evidence для project-wide plan records/statuses, suite-name lookup, comment lookup и case attributes.
+- Dev-only ordinary-user scope подтверждён: functional coverage `43/43`, formal evidence `43/43`, write restore clean.
+
 ## 0.2.61 — 2026-09-29
 
 Плагин 0.2.61, пакет `testy-mcp` 0.2.40.

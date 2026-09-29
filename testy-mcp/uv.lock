@@ -819,7 +819,7 @@ wheels = [
 
 [[package]]
 name = "testy-mcp"
-version = "0.2.40"
+version = "0.2.41"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema" },
