@@ -30,8 +30,8 @@ import {
   type SessionCall,
 } from "./core.ts";
 
-const PLUGIN_VERSION = "0.2.55";
-const PACKAGE_VERSION = "0.2.37";
+const PLUGIN_VERSION = "0.2.58";
+const PACKAGE_VERSION = "0.2.39";
 const FEEDBACK_DIR_NAME = "feedback";
 const CONSENT_FILE = "consent.json";
 const AGGREGATES_FILE = "aggregates.json";

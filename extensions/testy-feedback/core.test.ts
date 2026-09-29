@@ -199,8 +199,8 @@ test("builds a closed report without raw sentinel values", () => {
     sessions: 1,
   };
   const bundle = buildReport([finding], {
-    pluginVersion: "0.2.55",
-    packageVersion: "0.2.37",
+    pluginVersion: "0.2.58",
+    packageVersion: "0.2.39",
     runtime: "omp 18.4.3",
     os: "darwin",
     arch: "arm64",
@@ -231,10 +231,10 @@ test("builds issue URL with exact prefill keys and no private identifiers", () =
         sessions: 1,
       },
     ],
-    { pluginVersion: "0.2.55", runtime: "omp & ? # =", os: "darwin", arch: "arm64" },
+    { pluginVersion: "0.2.58", runtime: "omp & ? # =", os: "darwin", arch: "arm64" },
   );
   const url = buildIssueUrl(bundle, {
-    pluginVersion: "0.2.55",
+    pluginVersion: "0.2.58",
     runtime: "omp & ? # =",
     os: "darwin",
     arch: "arm64",
@@ -263,13 +263,13 @@ test("truncates long signal payloads within the URL budget", () => {
     sessions: 1,
   }));
   const bundle = buildReport(findings, {
-    pluginVersion: "0.2.55",
+    pluginVersion: "0.2.58",
     runtime: "omp",
     os: "darwin",
     arch: "arm64",
   });
   const url = buildIssueUrl(bundle, {
-    pluginVersion: "0.2.55",
+    pluginVersion: "0.2.58",
     runtime: "omp",
     os: "darwin",
     arch: "arm64",
