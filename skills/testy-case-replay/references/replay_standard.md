@@ -143,6 +143,18 @@ attributes, test runs — are covered only by their case's own teardown and its
 `restore.verified`. `--snapshot` compares against the `sandbox_before.json` the write run
 wrote into the same `--out`, so a check with another output directory reports `no_baseline`.
 
+A case prompt names its subject unambiguously: a placeholder that reads as an identifier of another
+entity misleads the session. `plan-records-list` asked for "the plan-test records of test-plan
+{project_id}" and every session read the project id as a plan id, hit `permission_denied` on
+`plan_get` and burned its budget proving that plan 13 does not exist; the prompt now says the
+project as a whole. The same rule fixed the union and status cases, which never named the record
+they wanted.
+
+`testy_plan_tests_list` has two modes, and the tool description states both: with `plan_id` it
+resolves the plan's subtree locally, without it, it reads the project-wide collection
+`GET /api/v2/tests/?project=…` with upstream filtering and upstream paging. Only the second mode
+answers "find a record in the project" in one page.
+
 A case whose teardown can fail without hope of restoration is placed last in `cases.jsonl`:
 a `restore_failed` stops every later write case by design, so the parameter lifecycle — which
 cannot delete its object where the role lacks `delete_parameter` — sits at the end.

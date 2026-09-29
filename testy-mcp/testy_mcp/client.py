@@ -596,7 +596,7 @@ class TestyMcpClient:
 
     def plan_tests_list(
         self,
-        plan_id: int,
+        plan_id: int | None = None,
         *,
         project_id: int | None = None,
         status: str | None = None,
@@ -608,9 +608,11 @@ class TestyMcpClient:
         direct: bool = False,
         fields: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Возвращает одну страницу записей тест-плана с фильтрами статуса, исполнителя, поиска и порядка"""
+        """Возвращает одну страницу записей плана или всего проекта с фильтрами статуса, исполнителя, поиска и порядка"""
 
-        arguments: dict[str, Any] = {"plan_id": plan_id, "page": page, "page_size": page_size}
+        arguments: dict[str, Any] = {"page": page, "page_size": page_size}
+        if plan_id is not None:
+            arguments["plan_id"] = plan_id
         if project_id is not None:
             arguments["project_id"] = project_id
         if status is not None:

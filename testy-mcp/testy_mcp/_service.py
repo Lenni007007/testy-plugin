@@ -2241,10 +2241,10 @@ class TestyService:
 
     def plan_tests_list(
         self,
-        plan_id: int,
+        plan_id: int | None = None,
         *,
         project_id: int | None = None,
-        status: str | None = None,
+        status: str | int | None = None,
         assignee: int | None = None,
         search: str | None = None,
         ordering: str | None = None,
@@ -2253,7 +2253,31 @@ class TestyService:
         direct: bool = False,
         fields: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Возвращает страницу записей всего поддерева или только одного плана с фильтрами"""
+        """Возвращает страницу записей плана или всего проекта с фильтрами"""
+
+        if plan_id is None:
+            if project_id is None:
+                raise TestyError(
+                    "validation_error",
+                    "plan_id or project_id is required",
+                    operation="plan_tests_list",
+                )
+            if direct:
+                raise TestyError(
+                    "validation_error",
+                    "direct is only meaningful together with plan_id",
+                    operation="plan_tests_list",
+                )
+            return self._project_test_records(
+                project_id=project_id,
+                status=status,
+                assignee=assignee,
+                search=search,
+                ordering=ordering,
+                page=page,
+                page_size=page_size,
+                fields=fields,
+            )
 
         resolved_project_id = project_id
         if resolved_project_id is None:
@@ -2284,32 +2308,8 @@ class TestyService:
         if ordering is not None:
             records = self._ordered_plan_tests(records, ordering)
 
-        selected_fields: tuple[str, ...] | None = None
-        if fields is not None:
-            allowed_fields = {"id", "case", "name", "plan", "status"}
-            unknown = sorted(set(fields) - allowed_fields - {"compact"})
-            if unknown:
-                raise TestyError(
-                    "validation_error",
-                    f"Unsupported plan-test fields: {', '.join(unknown)}",
-                    operation="plan_tests_list",
-                )
-            selected_fields = ("id", "case", "name", "plan") if fields == ["compact"] else tuple(fields)
-
-        def project(record: dict[str, Any]) -> dict[str, Any]:
-            projected: dict[str, Any] = {}
-            for field in selected_fields or ():
-                if field == "case":
-                    value = record.get("case")
-                    if isinstance(value, dict):
-                        projected[field] = {"id": value.get("id"), "name": value.get("name")}
-                    else:
-                        projected[field] = {"id": value, "name": record.get("case_name")}
-                else:
-                    projected[field] = record.get(field)
-            return projected
-
-        output = records if selected_fields is None else [project(record) for record in records]
+        selected_fields = self._plan_test_fields(fields)
+        output = records if selected_fields is None else [self._project_plan_test(record, selected_fields) for record in records]
         size = min(page_size or self.client.config.page_size, 200)
         current_page = max(1, page)
         start = (current_page - 1) * size
@@ -2317,6 +2317,82 @@ class TestyService:
             "results": output[start : start + size],
             "next_page": current_page + 1 if start + size < len(output) else None,
             "total": len(output),
+        }
+
+    def _plan_test_fields(self, fields: list[str] | None) -> tuple[str, ...] | None:
+        """Проверяет запрошенную проекцию записи плана"""
+
+        if fields is None:
+            return None
+        allowed_fields = {"id", "case", "name", "plan", "status"}
+        unknown = sorted(set(fields) - allowed_fields - {"compact"})
+        if unknown:
+            raise TestyError(
+                "validation_error",
+                f"Unsupported plan-test fields: {', '.join(unknown)}",
+                operation="plan_tests_list",
+            )
+        return ("id", "case", "name", "plan") if fields == ["compact"] else tuple(fields)
+
+    def _project_plan_test(self, record: dict[str, Any], selected_fields: tuple[str, ...]) -> dict[str, Any]:
+        """Оставляет в записи плана только запрошенные поля"""
+
+        projected: dict[str, Any] = {}
+        for field in selected_fields:
+            if field == "case":
+                value = record.get("case")
+                if isinstance(value, dict):
+                    projected[field] = {"id": value.get("id"), "name": value.get("name")}
+                else:
+                    projected[field] = {"id": value, "name": record.get("case_name")}
+            else:
+                projected[field] = record.get(field)
+        return projected
+
+    def _project_test_records(
+        self,
+        *,
+        project_id: int,
+        status: str | int | None,
+        assignee: int | None,
+        search: str | None,
+        ordering: str | None,
+        page: int,
+        page_size: int | None,
+        fields: list[str] | None,
+    ) -> dict[str, Any]:
+        """Возвращает страницу записей всего проекта через коллекцию tests
+
+        Upstream принимает проект обязательным параметром коллекции и сам умеет
+        фильтры статуса, исполнителя, поиска и порядка, поэтому проектный срез
+        не требует перебора планов.
+        """
+
+        params: dict[str, Any] = {"project": project_id}
+        if status is not None:
+            params["status"] = status
+        if assignee is not None:
+            params["assignee"] = assignee
+        if search is not None:
+            params["search"] = search
+        if ordering is not None:
+            params["ordering"] = ordering
+        size = min(page_size or self.client.config.page_size, 200)
+        page_data = self.client.paginate(
+            EPs.tests,
+            params=params,
+            page=max(1, page),
+            page_size=size,
+            operation="plan_tests_list",
+            include_total=True,
+        )
+        selected_fields = self._plan_test_fields(fields)
+        records = page_data["results"]
+        output = records if selected_fields is None else [self._project_plan_test(record, selected_fields) for record in records]
+        return {
+            "results": output,
+            "next_page": page_data.get("next_page"),
+            "total": page_data.get("total"),
         }
 
     def plan_test_get(self, plan_test_id: int) -> dict[str, Any]:

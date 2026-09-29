@@ -12,6 +12,7 @@ class TestyApiEndpoints:
     testplan_detail = "/api/v2/testplans/{plan_id}/"
     results = "/api/v2/results/"
     results_detail = "/api/v2/results/{result_id}/"
+    tests = "/api/v2/tests/"
     tests_detail = "/api/v2/tests/{plan_test_id}/"
     tests_results_union = "/api/v2/tests/{plan_test_id}/results-union/"
     tests_bulk_update = "/api/v2/tests/bulk-update/"

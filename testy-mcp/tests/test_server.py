@@ -29,6 +29,7 @@ transport_module = importlib.import_module("testy_mcp._transport")
 client_module = importlib.import_module("testy_mcp.client")
 server_module = importlib.import_module("testy_mcp.server")
 service_module = importlib.import_module("testy_mcp._service")
+endpoints_module = importlib.import_module("testy_mcp._endpoints")
 
 
 class FakeService:
@@ -6551,3 +6552,100 @@ def test_rbac_and_project_tools_declare_their_contracts():
     assert "assign" in capabilities["role"] and "unassign" in capabilities["role"]
     assert "delete" in capabilities["group"]
     assert {"create", "update", "delete", "access"} <= set(capabilities["project"])
+
+
+class ProjectTestsClient:
+    """Отвечает на проектную коллекцию записей плана и запоминает параметры"""
+
+    config = type("Config", (), {"project_id": 13, "page_size": 100})()
+
+    def __init__(self, page=None):
+        self.calls = []
+        self.page = page or {
+            "results": [{"id": 1, "name": "record", "case": 42, "plan": 233, "last_status": 2}],
+            "next_page": 2,
+            "total": 183,
+        }
+
+    def paginate(self, path, *, params=None, page=1, page_size=None, operation, include_total=False, **_kwargs):
+        self.calls.append({"path": path, "params": dict(params or {}), "page": page, "page_size": page_size,
+                           "operation": operation, "include_total": include_total})
+        return dict(self.page)
+
+    def close(self):
+        pass
+
+
+def test_project_wide_records_use_the_tests_collection():
+    """Проектный срез записей читается одной страницей коллекции tests с фильтрами upstream"""
+
+    client = ProjectTestsClient()
+    service = service_module.TestyService(client)
+
+    result = service.plan_tests_list(
+        project_id=13, status="Passed", assignee=35, search="сорт", ordering="-id", page=2, page_size=50
+    )
+
+    call = client.calls[0]
+    assert call["path"] == endpoints_module.TestyApiEndpoints.tests
+    assert call["params"] == {"project": 13, "status": "Passed", "assignee": 35, "search": "сорт", "ordering": "-id"}
+    assert call["include_total"] is True
+    assert call["page"] == 2 and call["page_size"] == 50
+    assert result["total"] == 183
+    assert result["next_page"] == 2
+    assert result["results"][0]["id"] == 1
+
+
+def test_project_wide_records_project_the_requested_fields():
+    """Проектный срез поддерживает ту же проекцию полей, что и плановый"""
+
+    client = ProjectTestsClient()
+    service = service_module.TestyService(client)
+
+    result = service.plan_tests_list(project_id=13, fields=["compact"])
+
+    assert result["results"][0] == {"id": 1, "case": {"id": 42, "name": None}, "name": "record", "plan": 233}
+
+
+def test_project_wide_records_require_a_scope_and_refuse_direct():
+    """Без плана и проекта отказ, а direct без плана не имеет смысла"""
+
+    service = service_module.TestyService(ProjectTestsClient())
+
+    with pytest.raises(transport_module.TestyError) as no_scope:
+        service.plan_tests_list()
+    assert no_scope.value.code == "validation_error"
+
+    with pytest.raises(transport_module.TestyError) as direct:
+        service.plan_tests_list(project_id=13, direct=True)
+    assert direct.value.code == "validation_error"
+
+
+def test_client_wrapper_maps_the_project_scope(monkeypatch):
+    """Обёртка опускает plan_id, когда запрошен проектный срез"""
+
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"results": []}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.plan_tests_list(233, status="Passed")
+    client.plan_tests_list(project_id=13, assignee=35)
+
+    assert captured[0][1]["plan_id"] == 233
+    assert "plan_id" not in captured[1][1]
+    assert captured[1][1]["project_id"] == 13
+    assert captured[1][1]["assignee"] == 35
+
+
+def test_plan_tests_list_contract_declares_the_project_scope():
+    """Схема инструмента допускает проектный срез и называет его в описании"""
+
+    tool = next(item for item in server_module.tool_definitions() if item.name == "testy_plan_tests_list")
+    assert tool.input_schema.get("required") == []
+    assert "project_id" in tool.input_schema["properties"]
+    assert "whole" in tool.description and "project" in tool.description

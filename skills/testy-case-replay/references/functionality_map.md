@@ -133,7 +133,7 @@ an upstream limit.
 | result | create | `POST /api/v2/results/` | `testy_result_create` | — | covered |
 | result | update | `PATCH /api/v2/results/{id}/` | `testy_result_update` | — | covered |
 | result | delete | `DELETE /api/v2/results/{id}/` | `testy_result_delete` | `expected_version` + `confirmation` | covered |
-| test | collection | `GET /api/v2/tests/` | — | — | api-only |
+| plan-test | project-wide list | `GET /api/v2/tests/?project=…` | `testy_plan_tests_list` without `plan_id` | the collection demands `project`, and upstream applies `status`, `assignee`, `search`, `ordering` and its own paging, so a project-wide search costs one page instead of walking every plan; `direct` is refused in this mode | covered |
 
 ## Dictionary entities
 

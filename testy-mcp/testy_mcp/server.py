@@ -943,18 +943,21 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_tests_list",
-            "List plan-test records of the whole plan subtree, or of one plan when direct is true. "
+            "List plan-test records of the whole plan subtree, or of one plan when direct is true. Without "
+            "`plan_id` the records of the whole `project_id` are listed in one page, which is the way to search "
+            "the project without walking its plans; `direct` is refused in that mode. "
             "`status` resolves the project status dictionary and filters by it, `assignee` filters by user "
-            "id, `search` matches the record name and case name locally, and `ordering` sorts by id, name, "
+            "id, `search` matches the record name and case name, and `ordering` sorts by id, name, "
             "status, or assignee with an optional leading minus. "
             "`fields` projects each record; compact is id, case (id and name), name, and plan. "
-            "Pagination is local: `page` and `page_size` slice the resolved record list, `meta.total` is "
-            "the number of records, `meta.next_page` is the next page number as an integer, and a page "
-            "beyond the last one returns an empty list with the same total. Large pages without a "
-            "projection may be truncated by the caller.",
+            "A plan-scoped list is paginated locally: `page` and `page_size` slice the resolved record "
+            "list, `meta.total` is the number of records, `meta.next_page` is the next page number as an "
+            "integer, and a page beyond the last one returns an empty list with the same total. The "
+            "project-wide list is paginated by upstream, so `meta.next_page` echoes its own page marker "
+            "and `meta.total` is its record count; either way `plan_id` or `project_id` is required.",
             _schema(
                 {
-                    "plan_id": ID,
+                    "plan_id": {**ID, "description": "Plan whose subtree is read; omit to list the whole project"},
                     **list_schema["properties"],
                     "status": {"type": ["string", "integer"]},
                     "assignee": ID,
@@ -970,7 +973,7 @@ def tool_definitions() -> list[types.Tool]:
                         "description": "Project records onto these keys; compact returns id, case (id and name), name, and plan",
                     },
                 },
-                ["plan_id"],
+                [],
             ),
             read_only=True,
         ),
