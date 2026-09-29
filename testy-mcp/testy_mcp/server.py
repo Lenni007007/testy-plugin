@@ -313,7 +313,8 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_add_to_plans",
-            "Add the selected cases of one project to one test plan without replacing its membership. "
+            "Add the selected cases of one project to one test plan without replacing its membership. `payload` "
+            "carries `project`, `current_suite` and `included_cases`, the case ids to add. "
             "`expected_case_ids` must be the complete current case id list of the plan and `confirmation` "
             "must equal the plan id; an archived case fails with `validation_error` before the call. With "
             "`include_suite_tree` the upstream tree route is used, so whole suites can be selected.",
@@ -330,9 +331,11 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_bulk_copy",
-            "Copy the selected cases to another suite or project with the upstream bulk route. Each copy is "
-            "read back, and for explicitly listed `included_cases` the result maps the source id onto the copy "
-            "when the names are unique; ambiguous sources are reported in `unmapped_source_ids`.",
+            "Copy the selected cases to another suite or project with the upstream bulk route. `payload` "
+            "carries `project`, `current_suite`, `included_cases` (the case ids to copy), `dst_project` and "
+            "`dst_suite`, and upstream refuses a payload that misses them. Each copy is read back, and for "
+            "explicitly listed `included_cases` the result maps the source id onto the copy when the names are "
+            "unique; ambiguous sources are reported in `unmapped_source_ids`.",
             _schema(
                 {
                     "payload": {"type": "object"},
@@ -358,7 +361,10 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_test_bulk_update",
-            "Bulk update of plan-test records. `dry_run` is required: true returns the preview from "
+            "Bulk update of plan-test records. `payload` must name `project` and `plan_id`; the remaining "
+            "keys are forwarded to upstream, which answers `conflicting_tests` when a record already exists in "
+            "the target plan, so adding membership is refused there rather than by this tool. `dry_run` is "
+            "required: true returns the preview from "
             "`/tests/bulk-update/excluded-results/` and changes nothing; false requires `confirmation` equal to "
             "the `plan_id` inside `payload` and reports the updated record ids. The route has no rollback: a "
             "failed run leaves already updated records changed.",
@@ -1482,9 +1488,18 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_suite_update",
-            "Update allowed suite fields.",
+            "Update allowed suite fields: `name`, `description`, `parent`, `attributes`. Any other key is "
+            "refused with `validation_error` before the request, and the updated suite is read back with "
+            "`changed_fields`.",
             _schema(
-                {"suite_id": ID, "patch": {"type": "object"}, "expected_version": VERSION},
+                {
+                    "suite_id": ID,
+                    "patch": {
+                        "type": "object",
+                        "description": "Fields to change: name, description, parent, attributes",
+                    },
+                    "expected_version": VERSION,
+                },
                 ["suite_id", "patch"],
             ),
         ),

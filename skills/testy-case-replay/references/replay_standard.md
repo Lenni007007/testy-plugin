@@ -143,6 +143,12 @@ attributes, test runs — are covered only by their case's own teardown and its
 `restore.verified`. `--snapshot` compares against the `sandbox_before.json` the write run
 wrote into the same `--out`, so a check with another output directory reports `no_baseline`.
 
+A tool contract that makes the session guess is a defect of the description, not of the session:
+`testy_suite_update` said only "Update allowed suite fields" while the tool refuses any key outside
+`name`, `description`, `parent` and `attributes`, and the bulk tools accept a free-form `payload`
+whose key names upstream demands. Every such description now names the accepted keys, which is
+where the most frequent classes of the replay review — `doc_gap` and `contract_gap` — come from.
+
 A case prompt names its subject unambiguously: a placeholder that reads as an identifier of another
 entity misleads the session. `plan-records-list` asked for "the plan-test records of test-plan
 {project_id}" and every session read the project id as a plan id, hit `permission_denied` on

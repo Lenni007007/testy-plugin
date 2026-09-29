@@ -6649,3 +6649,42 @@ def test_plan_tests_list_contract_declares_the_project_scope():
     assert tool.input_schema.get("required") == []
     assert "project_id" in tool.input_schema["properties"]
     assert "whole" in tool.description and "project" in tool.description
+
+
+def test_guessed_payload_contracts_are_documented():
+    """Описания называют ключи, которые иначе пришлось бы выяснять ошибками upstream"""
+
+    tools = {tool.name: tool for tool in server_module.tool_definitions()}
+
+    suite = tools["testy_suite_update"]
+    for field in ("name", "description", "parent", "attributes"):
+        assert field in suite.description
+    assert "name" in suite.input_schema["properties"]["patch"]["description"]
+
+    for name, keys in (
+        ("testy_case_bulk_copy", ("project", "current_suite", "included_cases", "dst_project", "dst_suite")),
+        ("testy_case_add_to_plans", ("project", "current_suite", "included_cases")),
+        ("testy_plan_test_bulk_update", ("project", "plan_id", "conflicting_tests")),
+    ):
+        description = tools[name].description
+        for key in keys:
+            assert key in description, (name, key)
+
+
+def test_public_client_maps_suite_update_arguments(monkeypatch):
+    """Публичная обёртка передаёт patch и expected_version один в один"""
+
+    captured = []
+
+    def fake_call_tool(_self, name, arguments):
+        captured.append((name, arguments))
+        return {"id": 497}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    client.suite_update(497, {"name": "[replay] renamed"}, expected_version="v1")
+
+    assert captured == [
+        ("testy_suite_update", {"suite_id": 497, "patch": {"name": "[replay] renamed"}, "expected_version": "v1"})
+    ]
