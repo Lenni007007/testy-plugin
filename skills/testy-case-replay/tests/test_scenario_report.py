@@ -137,18 +137,30 @@ class PermissionMatrixTests(unittest.TestCase):
         path.write_text(json.dumps(payload), encoding="utf-8")
         return path
 
-    def run_report(self, *summaries: Path, markdown: Path | None = None) -> dict:
+    def run_report(
+        self,
+        *summaries: Path,
+        markdown: Path | None = None,
+        scope_manifest: Path | None = None,
+    ) -> dict:
         """Собирает отчёт по записанным входам"""
 
         argv = [
-            "--repo-root", str(self.tmp),
-            "--upstream-snapshot", str(self.snapshot),
-            "--scenario-catalog", str(self.scenario_path),
-            "--corpus-gate", str(self.gate_path),
-            "--mcp-smoke", str(self.smoke_path),
+            "--repo-root",
+            str(self.tmp),
+            "--upstream-snapshot",
+            str(self.snapshot),
+            "--scenario-catalog",
+            str(self.scenario_path),
+            "--corpus-gate",
+            str(self.gate_path),
+            "--mcp-smoke",
+            str(self.smoke_path),
         ]
         for path in summaries:
             argv += ["--replay-summary", str(path)]
+        if scope_manifest is not None:
+            argv += ["--scope-manifest", str(scope_manifest)]
         if markdown is not None:
             argv += ["--markdown-output", str(markdown)]
         stdout = io.StringIO()
@@ -301,3 +313,210 @@ class LiveFingerprintDriftTests(PermissionMatrixTests):
 
         self.assertNotIn("upstream_drift", payload["reasons"])
         self.assertEqual(payload["coverage"]["scenarios"]["upstream_drift"], [])
+
+
+class OrdinaryUserScopeTests(PermissionMatrixTests):
+    """Проверяет внешний allowlist ordinary-user scope и независимые verdicts"""
+
+    def setUp(self) -> None:
+        """Готовит полный фиксированный scope-корпус и внешний manifest"""
+
+        super().setUp()
+        cases_path = self.tmp / "skills" / "testy-case-replay" / "cases.jsonl"
+        cases_path.parent.mkdir(parents=True, exist_ok=True)
+        rows = []
+        for group in ("read", "write"):
+            for case_id in sorted(sr.ORDINARY_USER_SCOPE_CASES[group]):
+                rows.append({"id": case_id, "group": group})
+        for case_id in sorted(sr.ORDINARY_USER_SCOPE_EXCLUDED):
+            rows.append({"id": case_id, "group": "write"})
+        cases_path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+        self.scope_dir = Path(tempfile.mkdtemp(prefix="ordinary-user-scope-"))
+        self.scope_manifest = self.write_manifest(
+            {
+                "scope_id": "ordinary-user-content",
+                "approved_by": "owner",
+                "policy": "case and plan-test content only",
+                "include_cases": {
+                    "read": sorted(sr.ORDINARY_USER_SCOPE_CASES["read"]),
+                    "write": sorted(sr.ORDINARY_USER_SCOPE_CASES["write"]),
+                },
+                "exclude_cases": sorted(sr.ORDINARY_USER_SCOPE_EXCLUDED),
+            },
+            "scope.json",
+        )
+
+    def write_manifest(self, payload: dict, name: str) -> Path:
+        """Пишет тестовый manifest вне repo-root"""
+
+        path = self.scope_dir / name
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def write_summary(self, name: str, reports: list[dict], *, status: str = "complete", drift: list[str] | None = None) -> Path:
+        """Пишет summary с заданным порядком для latest-wins"""
+
+        path = self.scope_dir / name
+        path.write_text(
+            json.dumps(
+                {
+                    "status": status,
+                    "cases": reports,
+                    "actors": {},
+                    "sandbox": {"drift": False},
+                    "upstream_drift": drift or [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return path
+
+    def case_report(
+        self,
+        case_id: str,
+        group: str,
+        *,
+        evidence: bool,
+        restore: str | None = None,
+        violations: list[str] | None = None,
+    ) -> dict:
+        """Собирает минимальный redacted-compatible per-case report"""
+
+        report = {
+            "case_id": case_id,
+            "status": "ran",
+            "group": group,
+            "violations": violations or [],
+            "review": {
+                "verdict": "sufficient" if evidence else "issues",
+                "issues": [] if evidence else [{"class": "cost_gap"}],
+            },
+            "evidence": evidence,
+            "evidence_blockers": [] if evidence else ["review_insufficient"],
+            "tools_used": ["testy_case_list"],
+        }
+        if group == "write":
+            report["restore"] = restore or "verified"
+        return report
+
+    def all_reports(self, *, evidence: bool, restore_failure: str | None = None) -> list[dict]:
+        """Создаёт по одному report на каждый включённый case"""
+
+        reports = []
+        for group in ("read", "write"):
+            for case_id in sorted(sr.ORDINARY_USER_SCOPE_CASES[group]):
+                if group == "write" and case_id == restore_failure:
+                    reports.append(
+                        self.case_report(
+                            case_id,
+                            group,
+                            evidence=evidence,
+                            restore="restore_failed",
+                            violations=["restore_failed"],
+                        )
+                    )
+                else:
+                    reports.append(self.case_report(case_id, group, evidence=evidence))
+        return reports
+
+    def test_manifest_accepts_exact_43_cases(self) -> None:
+        """Полный manifest проходит allowlist и group-проверку"""
+
+        manifest = sr.load_scope_manifest(self.scope_manifest, self.tmp)
+        self.assertEqual(sum(len(values) for values in manifest["include_cases"].values()), 43)
+        self.assertEqual(set(manifest["exclude_cases"]), set(sr.ORDINARY_USER_SCOPE_EXCLUDED))
+
+    def test_manifest_rejects_duplicate_and_unknown_case_ids(self) -> None:
+        """Повтор и id вне закрытого scope отклоняются до join"""
+
+        duplicate = json.loads(self.scope_manifest.read_text(encoding="utf-8"))
+        duplicate["include_cases"]["read"][-1] = duplicate["include_cases"]["read"][0]
+        with self.assertRaises(sr.ReportError) as duplicate_error:
+            sr.load_scope_manifest(self.write_manifest(duplicate, "duplicate.json"), self.tmp)
+        self.assertEqual(duplicate_error.exception.code, "scope_manifest_duplicate")
+
+        unknown = json.loads(self.scope_manifest.read_text(encoding="utf-8"))
+        unknown["include_cases"]["read"][-1] = "outside-scope"
+        with self.assertRaises(sr.ReportError) as unknown_error:
+            sr.load_scope_manifest(self.write_manifest(unknown, "unknown.json"), self.tmp)
+        self.assertEqual(unknown_error.exception.code, "scope_manifest_case_not_allowed")
+
+    def test_latest_complete_wins_and_incomplete_is_ignored(self) -> None:
+        """Поздний complete заменяет старый, incomplete не заменяет его"""
+
+        target = "case-count-by-archive"
+        old = self.write_summary("old.json", [self.case_report(target, "read", evidence=False)])
+        incomplete = self.write_summary(
+            "incomplete.json",
+            [self.case_report(target, "read", evidence=True)],
+            status="incomplete",
+        )
+        latest = self.write_summary("latest.json", [self.case_report(target, "read", evidence=True)])
+        payload = self.run_report(old, incomplete, latest, scope_manifest=self.scope_manifest)
+        latest_case = next(
+            row for row in payload["scope"]["cases"] if (row["latest_artifact_path"] or "").endswith("latest.json")
+        )
+        self.assertEqual(latest_case["formal_status"], "evidenced")
+        self.assertNotIn("case_id", json.dumps(payload["scope"]))
+
+    def test_excluded_case_does_not_enter_scope(self) -> None:
+        """Административный кейс вне allowlist не меняет ordinary-user coverage"""
+
+        summary = self.write_summary(
+            "excluded.json",
+            [self.case_report("write-plan-lifecycle", "write", evidence=True, restore="verified")],
+        )
+        payload = self.run_report(summary, scope_manifest=self.scope_manifest)
+        self.assertEqual(payload["scope"]["functional_covered"]["covered"], 0)
+        self.assertEqual(len(payload["scope"]["cases"]), 43)
+
+    def test_functional_success_can_have_formal_blockers(self) -> None:
+        """Budget/review blockers не снижают functional scope при успешном действии и restore"""
+
+        payload = self.run_report(
+            self.write_summary("functional.json", self.all_reports(evidence=False)),
+            scope_manifest=self.scope_manifest,
+        )
+        scope = payload["scope"]
+        self.assertEqual(scope["functional_status"], "complete")
+        self.assertEqual(scope["functional_covered"], {"covered": 43, "total": 43})
+        self.assertEqual(scope["formal_status"], "not_proven")
+        self.assertEqual(scope["formal_evidence"]["evidenced"], 0)
+        self.assertTrue(any("review_insufficient" in row["formal_blockers"] for row in scope["cases"]))
+
+    def test_not_applicable_restore_requires_explicit_fixture_contract(self) -> None:
+        """Dry-run write-group кейс считается функциональным только при applicable=false"""
+
+        reports = self.all_reports(evidence=True)
+        dry_run = next(row for row in reports if row["case_id"] == "write-case-lifecycle")
+        dry_run["restore"] = "not_applicable"
+        dry_run["write_calls"] = 1
+        dry_run["fixture"] = {"restore": {"applicable": False}}
+        payload = self.run_report(
+            self.write_summary("not-applicable.json", reports),
+            scope_manifest=self.scope_manifest,
+        )
+        self.assertEqual(payload["scope"]["functional_status"], "complete")
+
+        dry_run["fixture"] = {"restore": {"applicable": True}}
+        payload = self.run_report(
+            self.write_summary("not-applicable-without-contract.json", reports),
+            scope_manifest=self.scope_manifest,
+        )
+        self.assertEqual(payload["scope"]["functional_status"], "not_proven")
+
+    def test_restore_failure_blocks_functional_scope(self) -> None:
+        """Неподтверждённый restore write-кейса понижает scope functional status"""
+
+        payload = self.run_report(
+            self.write_summary(
+                "restore-failure.json",
+                self.all_reports(evidence=True, restore_failure="write-case-lifecycle"),
+            ),
+            scope_manifest=self.scope_manifest,
+        )
+        scope = payload["scope"]
+        self.assertEqual(scope["functional_status"], "not_proven")
+        self.assertEqual(scope["functional_covered"]["covered"], 42)
+        lifecycle = next(row for row in scope["cases"] if "restore_failed" in row["functional_blockers"])
+        self.assertEqual(lifecycle["functional_status"], "blocked")

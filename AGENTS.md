@@ -26,7 +26,7 @@
 - Publishing means adding the remote and pushing `main` with tags; installs then use the marketplace URL instead of a local path, and no layout change is involved.
 
 ## Release
-- Versions are independent: plugin distribution version lives in `.claude-plugin/plugin.json`, `package.json`, and the marketplace entry; package version lives in `testy-mcp/pyproject.toml`. Current release: plugin `0.2.59`, package `0.2.39`.
+- Versions are independent: plugin distribution version lives in `.claude-plugin/plugin.json`, `package.json`, and the marketplace entry; package version lives in `testy-mcp/pyproject.toml`. Current release: plugin `0.2.60`, package `0.2.39`.
 - Any user-facing change bumps the plugin version: skills, documentation, manifests, layout. Any change under `testy-mcp/` bumps the package version **and** the plugin version.
 - A release is one commit: it raises the versions, adds the `CHANGELOG.md` entry, includes the shipped `.github/ISSUE_TEMPLATE/` artifact when applicable, and passes the machine-readable release check documented in `README.md`.
 - Tag the release commit with an annotated `v<plugin version>`. A published tag is never moved, re-created, or reused — a further change gets a new version and a new tag (`v0.2.16` … `v0.2.58` are published).

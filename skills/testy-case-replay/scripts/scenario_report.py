@@ -36,6 +36,9 @@
 * ``--mcp-smoke``: JSON ``mcp_smoke.py``; ``status == "verified"`` и совпадение
   ``catalog.declared == catalog.listed`` подтверждают паритет смонтированного runtime с
   checkout.
+* ``--scope-manifest``: внешний JSON allowlist ordinary-user кейсов; он сверяется с
+  ``skills/testy-case-replay/cases.jsonl`` и фиксированными read/write группами, а в отчёт
+  добавляется отдельный ``scope`` с latest complete replay, functional coverage и formal evidence.
 
 Ни один входной ID, credential или sensitive-значение не переносится в отчёт: поля с
 ID-подобными ключами и sensitive-значения вырезаются, а Markdown печатает только безопасные
@@ -92,7 +95,66 @@ NUMERIC = re.compile(r"^\d+$")
 ID_LIKE_KEY = re.compile(r"(^|_)(ids?)$")
 SENSITIVE_KEY = re.compile(r"(?i)(token|secret|password|passwd|credential|api[_-]?key|authorization|bearer)")
 SENSITIVE_VALUE = re.compile(r"(?i)(bearer\s+\S|password\s*=|token\s*=|secret\s*=|api[_-]?key\s*=|-----BEGIN)")
-KEEP_KEYS = frozenset({"scenario_ids"})
+KEEP_KEYS = frozenset({"scenario_ids", "scope_id"})
+
+ORDINARY_USER_SCOPE_CASES = {
+    "read": frozenset(
+        {
+            "case-count-by-archive",
+            "case-list-page-and-total",
+            "case-search-substring",
+            "case-read-one",
+            "case-offline-snapshot",
+            "case-history-versions",
+            "case-label-dictionary",
+            "case-plans-of-case",
+            "plan-records-list",
+            "plan-test-read-one",
+            "plan-test-resolve-case",
+            "case-list-by-suite-name",
+            "case-list-archive-included",
+            "case-list-page-past-end",
+            "case-list-large-page-size",
+            "case-search-by-label",
+            "plan-test-results-union",
+            "plan-statuses-of-plan",
+            "comment-list-of-object",
+            "attachment-list-project",
+            "attachment-read-one",
+            "status-dictionary",
+            "case-server-search",
+        }
+    ),
+    "write": frozenset(
+        {
+            "write-case-lifecycle",
+            "write-case-labels",
+            "write-case-version-guard",
+            "write-plan-membership",
+            "write-result-and-status",
+            "write-attachment-lifecycle",
+            "write-comment-lifecycle",
+            "write-case-copy",
+            "write-case-batch",
+            "write-plan-cases-replace",
+            "write-case-attributes",
+            "write-case-steps-edit",
+            "write-case-step-attachments",
+            "write-case-update-dry-run",
+            "write-case-batch-guards",
+            "write-comment-models",
+            "write-result-steps",
+            "write-test-unassign",
+            "write-case-archive-in-plan",
+            "write-attachment-content-types",
+        }
+    ),
+}
+ORDINARY_USER_SCOPE_EXCLUDED = frozenset({"write-plan-lifecycle", "write-plan-copy-parent", "write-review-finish"})
+
+SCOPE_FUNCTIONAL_BLOCKERS = frozenset(
+    {"session_failed", "upstream_outage", "write_outside_sandbox", "sandbox_drift", "restore_failed"}
+)
 
 EXIT_CODES = {"complete": 0, "not_proven": 1, "blocked": 2}
 
@@ -199,6 +261,87 @@ def read_jsonl(path: Path, label: str) -> list[dict[str, Any]]:
     if not rows:
         raise ReportError("input_empty", f"{label}: the catalog is empty")
     return rows
+
+def load_scope_manifest(path: Path, repo_root: Path) -> dict[str, Any]:
+    """Читает и проверяет внешний ordinary-user manifest против фиксированного корпуса"""
+
+    manifest_path = path.expanduser().resolve()
+    checkout = repo_root.expanduser().resolve()
+    if not manifest_path.is_absolute() or manifest_path == checkout or manifest_path.is_relative_to(checkout):
+        raise ReportError("scope_manifest_inside_repo", "scope manifest must be an absolute path outside repo-root")
+    payload = read_json(manifest_path, "scope-manifest")
+    if not isinstance(payload, dict):
+        raise ReportError("scope_manifest_invalid", "scope manifest must be a JSON object")
+    for field in ("scope_id", "approved_by", "policy"):
+        if not _text(payload.get(field)):
+            raise ReportError("scope_manifest_invalid", f"scope manifest field {field!r} must be non-empty text")
+
+    include = payload.get("include_cases")
+    if not isinstance(include, dict) or set(include) != set(ORDINARY_USER_SCOPE_CASES):
+        raise ReportError("scope_manifest_invalid", "include_cases must contain exactly read and write lists")
+    normalized_include: dict[str, list[str]] = {}
+    all_included: list[str] = []
+    for group, allowed in ORDINARY_USER_SCOPE_CASES.items():
+        values = include[group]
+        if not isinstance(values, list) or any(not _text(value) for value in values):
+            raise ReportError("scope_manifest_invalid", f"include_cases.{group} must be a list of case ids")
+        values = [str(value) for value in values]
+        if len(values) != len(set(values)):
+            raise ReportError("scope_manifest_duplicate", f"include_cases.{group} contains duplicate case ids")
+        normalized_include[group] = values
+        all_included.extend(values)
+    if len(all_included) != len(set(all_included)):
+        raise ReportError("scope_manifest_duplicate", "include_cases contains a case in more than one group")
+    for group, allowed in ORDINARY_USER_SCOPE_CASES.items():
+        selected = set(normalized_include[group])
+        unknown = sorted(selected - allowed)
+        missing = sorted(allowed - selected)
+        if unknown:
+            raise ReportError("scope_manifest_case_not_allowed", f"{group} contains case ids outside the fixed scope")
+        if missing:
+            raise ReportError("scope_manifest_incomplete", f"{group} is missing fixed ordinary-user cases")
+
+    excluded = payload.get("exclude_cases")
+    if not isinstance(excluded, list) or any(not _text(value) for value in excluded):
+        raise ReportError("scope_manifest_invalid", "exclude_cases must be a list of case ids")
+    excluded = [str(value) for value in excluded]
+    if len(excluded) != len(set(excluded)):
+        raise ReportError("scope_manifest_duplicate", "exclude_cases contains duplicate case ids")
+    if set(excluded) != set(ORDINARY_USER_SCOPE_EXCLUDED):
+        raise ReportError("scope_manifest_invalid", "exclude_cases must contain exactly the fixed exclusions")
+    if set(excluded) & set(all_included):
+        raise ReportError("scope_manifest_overlap", "exclude_cases overlaps include_cases")
+
+    cases_path = checkout / "skills/testy-case-replay/cases.jsonl"
+    rows = read_jsonl(cases_path, "replay-cases")
+    by_id: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        case_id = row.get("id")
+        if not _text(case_id):
+            raise ReportError("scope_cases_invalid", "every replay case must have a non-empty id")
+        key = str(case_id)
+        if key in by_id:
+            raise ReportError("scope_cases_duplicate", f"replay case {key!r} is duplicated")
+        by_id[key] = row
+    for group, case_ids in normalized_include.items():
+        for case_id in case_ids:
+            row = by_id.get(case_id)
+            if row is None:
+                raise ReportError("scope_case_unknown", f"ordinary-user case {case_id!r} is absent from cases.jsonl")
+            if not _text(row.get("group")):
+                raise ReportError("scope_case_group_missing", f"ordinary-user case {case_id!r} has no group")
+            if str(row["group"]) != group:
+                raise ReportError("scope_case_group_mismatch", f"ordinary-user case {case_id!r} is not in group {group!r}")
+    for case_id in excluded:
+        if case_id not in by_id:
+            raise ReportError("scope_case_unknown", f"excluded case {case_id!r} is absent from cases.jsonl")
+    return {
+        "scope_id": str(payload["scope_id"]),
+        "approved_by": str(payload["approved_by"]),
+        "policy": str(payload["policy"]),
+        "include_cases": normalized_include,
+        "exclude_cases": excluded,
+    }
 
 
 def _text(value: Any) -> bool:
@@ -617,6 +760,56 @@ def normalize_case(report: dict[str, Any]) -> dict[str, Any]:
         "forbidden": forbidden,
     }
 
+def scope_artifact_path(summary_path: Path | None) -> str | None:
+    """Возвращает относительный путь summary-артефакта без answer text и case ids"""
+
+    if summary_path is None:
+        return None
+    parts = summary_path.expanduser().parts
+    try:
+        replay_index = parts.index("replay")
+    except ValueError:
+        return summary_path.name
+    relative = "/".join(parts[replay_index + 1 :])
+    return relative or summary_path.name
+
+def normalize_scope_case(report: dict[str, Any], summary_path: Path | None) -> dict[str, Any]:
+    """Проецирует replay-кейс на functional/formal verdict без raw ответа и resource IDs"""
+
+    normalized = normalize_case(report)
+    violations = sorted({str(item) for item in report.get("violations") or [] if _text(item)})
+    evidence_blockers = sorted({str(item) for item in report.get("evidence_blockers") or [] if _text(item)})
+    review = report.get("review") if isinstance(report.get("review"), dict) else {}
+    review_classes = sorted(
+        {
+            str(item.get("class"))
+            for item in review.get("issues") or []
+            if isinstance(item, dict) and _text(item.get("class"))
+        }
+    )
+    fixture = report.get("fixture") if isinstance(report.get("fixture"), dict) else {}
+    restore_fixture = fixture.get("restore") if isinstance(fixture.get("restore"), dict) else {}
+    status = str(report.get("status") or "not_run")
+    restore = str(report.get("restore") or "")
+    functional_blockers = sorted(set(violations) & SCOPE_FUNCTIONAL_BLOCKERS)
+    return {
+        "status": status,
+        "group": normalized["group"],
+        "functional": "covered" if status == "ran" and not functional_blockers else "blocked",
+        "formal": "evidenced" if report.get("evidence") is True else "not_proven",
+        "functional_blockers": functional_blockers,
+        "formal_blockers": sorted(set(evidence_blockers) | set(review_classes)),
+        "violations": violations,
+        "evidence_blockers": evidence_blockers,
+        "review_classes": review_classes,
+        "restore": restore or None,
+        "restore_verified": restore == "verified",
+        "evidence": report.get("evidence") is True,
+        "write_calls": report.get("write_calls") if isinstance(report.get("write_calls"), int) else 0,
+        "restore_applicable": restore_fixture.get("applicable") is not False,
+        "artifact_path": scope_artifact_path(summary_path),
+    }
+
 
 def merge_case(store: dict[str, dict[str, Any]], key: str, entry: dict[str, Any]) -> None:
     """Накопительно объединяет evidence кейса между прогонами с учётом актёра"""
@@ -670,13 +863,22 @@ def case_key(case_id: str, entry: dict[str, Any]) -> str:
     return f"{case_id}@{entry['actor']}" if entry.get("actor") else case_id
 
 
-def read_summary(payload: Any, index: int, blocked: list[str]) -> dict[str, Any]:
+def read_summary(payload: Any, index: int, blocked: list[str], artifact_path: Path | None = None) -> dict[str, Any]:
     """Нормализует один summary.json replay-прогона"""
 
     label = f"replay-summary #{index}"
+    artifact = str(artifact_path) if artifact_path is not None else None
     if not isinstance(payload, dict):
         blocked.append(f"{label}: the summary must be a JSON object")
-        return {"label": label, "status": None, "drift": [], "cases": [], "actors": {}, "defects": 0}
+        return {
+            "label": label,
+            "status": None,
+            "drift": [],
+            "cases": [],
+            "actors": {},
+            "defects": 0,
+            "artifact": artifact,
+        }
     status = payload.get("status")
     if status not in SUMMARY_STATUSES:
         blocked.append(f"{label}: status must be complete or incomplete")
@@ -699,7 +901,13 @@ def read_summary(payload: Any, index: int, blocked: list[str]) -> dict[str, Any]
     for report in cases:
         if not isinstance(report, dict) or not _text(report.get("case_id")):
             continue
-        normalized.append({"case_id": str(report["case_id"]), "entry": normalize_case(report)})
+        normalized.append(
+            {
+                "case_id": str(report["case_id"]),
+                "entry": normalize_case(report),
+                "scope": normalize_scope_case(report, artifact_path),
+            }
+        )
     actors_block = payload.get("actors") if isinstance(payload.get("actors"), dict) else {}
     return {
         "label": label,
@@ -707,6 +915,7 @@ def read_summary(payload: Any, index: int, blocked: list[str]) -> dict[str, Any]
         "drift": sorted(drift),
         "cases": normalized,
         "actors": {str(key): value for key, value in actors_block.items() if isinstance(value, dict)},
+        "artifact": artifact,
     }
 
 
@@ -725,6 +934,104 @@ def merge_summaries(summaries: list[dict[str, Any]]) -> dict[str, Any]:
         for case in summary["cases"]:
             merge_case(store, case_key(case["case_id"], case["entry"]), case["entry"])
     return {"cases": store, "drift": sorted(drift), "actors": actors}
+
+def build_scope_payload(manifest: dict[str, Any], summaries: list[dict[str, Any]]) -> dict[str, Any]:
+    """Сводит ordinary-user кейсы независимо от глобального corpus verdict"""
+
+    include = manifest["include_cases"]
+    included = {case_id: group for group, case_ids in include.items() for case_id in case_ids}
+    latest: dict[str, dict[str, Any]] = {}
+    for summary in summaries:
+        if summary.get("status") != "complete":
+            continue
+        for item in summary.get("cases") or []:
+            case_id = item.get("case_id")
+            if case_id not in included:
+                continue
+            entry = dict(item.get("scope") or {})
+            entry["summary_drift"] = list(summary.get("drift") or [])
+            entry["summary_artifact"] = Path(summary["artifact"]).name if summary.get("artifact") else None
+            latest[str(case_id)] = entry
+
+    per_case: list[dict[str, Any]] = []
+    functional_covered = 0
+    formal_evidence = 0
+    case_slot = 0
+    for group, case_ids in include.items():
+        for case_id in case_ids:
+            case_slot += 1
+            entry = latest.get(case_id)
+            if entry is None:
+                per_case.append(
+                    {
+                        "case_slot": case_slot,
+                        "group": group,
+                        "functional_status": "not_run",
+                        "formal_status": "not_proven",
+                        "functional_blockers": ["not_ran"],
+                        "formal_blockers": ["not_ran"],
+                        "evidence_blockers": ["not_ran"],
+                        "review_classes": [],
+                        "evidence": False,
+                        "restore": None,
+                        "latest_artifact_path": None,
+                    }
+                )
+                continue
+
+            functional_blockers = set(entry.get("functional_blockers") or [])
+            if entry.get("status") != "ran":
+                functional_blockers.add("not_ran")
+            if entry.get("group") != group:
+                functional_blockers.add("group_mismatch")
+            if "sandbox_drift" in set(entry.get("summary_drift") or []):
+                functional_blockers.add("sandbox_drift")
+            if group == "write" and entry.get("restore") != "verified" and not (
+                entry.get("restore") == "not_applicable" and entry.get("restore_applicable") is False
+            ):
+                functional_blockers.add("restore_not_verified")
+            functional_ok = not functional_blockers
+            evidence_ok = entry.get("evidence") is True
+            evidence_blockers = set(entry.get("evidence_blockers") or [])
+            review_classes = set(entry.get("review_classes") or [])
+            formal_blockers = set(entry.get("formal_blockers") or []) | evidence_blockers | review_classes
+            if not evidence_ok and not formal_blockers:
+                formal_blockers.add("evidence_missing")
+            if functional_ok:
+                functional_covered += 1
+            if evidence_ok:
+                formal_evidence += 1
+            per_case.append(
+                {
+                    "case_slot": case_slot,
+                    "group": group,
+                    "functional_status": "covered" if functional_ok else "blocked",
+                    "formal_status": "evidenced" if evidence_ok else "not_proven",
+                    "functional_blockers": sorted(functional_blockers),
+                    "formal_blockers": sorted(formal_blockers),
+                    "evidence_blockers": sorted(evidence_blockers),
+                    "review_classes": sorted(review_classes),
+                    "evidence": evidence_ok,
+                    "restore": entry.get("restore"),
+                    "latest_artifact_path": entry.get("artifact_path") or entry.get("summary_artifact"),
+                }
+            )
+
+    total = len(included)
+    drift = sorted({drift for entry in latest.values() for drift in entry.get("summary_drift") or []})
+    return {
+        "scope_id": manifest["scope_id"],
+        "approved_by": manifest["approved_by"],
+        "policy": manifest["policy"],
+        "included": {"read": len(include["read"]), "write": len(include["write"]), "total": total},
+        "excluded": {"count": len(manifest["exclude_cases"])},
+        "functional_covered": {"covered": functional_covered, "total": total},
+        "functional_status": "complete" if functional_covered == total else "not_proven",
+        "formal_evidence": {"evidenced": formal_evidence, "total": total},
+        "formal_status": "complete" if formal_evidence == total else "not_proven",
+        "upstream_drift": drift,
+        "cases": per_case,
+    }
 
 
 # --- mcp smoke -------------------------------------------------------------------------
@@ -957,6 +1264,7 @@ def build_payload(
     merged: dict[str, Any],
     smokes: list[dict[str, Any]],
     blocked: list[str],
+    scope: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Собирает итоговый payload отчёта и решает verdict"""
 
@@ -1059,6 +1367,8 @@ def build_payload(
         "scenarios": verdicts["details"],
         "errors": list(blocked),
     }
+    if scope is not None:
+        payload["scope"] = scope
     return strip_unsafe(payload)
 
 
@@ -1209,6 +1519,29 @@ def render_markdown(payload: dict[str, Any]) -> str:
         if matrix["violations"]:
             lines.append(f"- {ACTOR_COLLISION_CODE}: {cell_list(matrix['violations'])}")
         lines.append("")
+    scope = payload.get("scope") or {}
+    if scope:
+        lines += [
+            "## Ordinary-user scope",
+            "",
+            f"- scope: {cell(scope.get('scope_id'))}",
+            f"- approved by: {cell(scope.get('approved_by'))}",
+            f"- functional: {cell(scope.get('functional_status'))} ({ratio(scope['functional_covered']['covered'], scope['functional_covered']['total'])})",
+            f"- formal: {cell(scope.get('formal_status'))} ({ratio(scope['formal_evidence']['evidenced'], scope['formal_evidence']['total'])})",
+            f"- excluded: {scope['excluded']['count']}",
+            "",
+            "| case | group | functional | formal | blockers | artifact |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ]
+        for detail in scope.get("cases") or []:
+            identifier = f"case-{detail.get('case_slot')}"
+            lines.append(
+                f"| {cell(identifier)} | {cell(detail.get('group'))} | {cell(detail.get('functional_status'))} | "
+                f"{cell(detail.get('formal_status'))} | {cell_list(detail.get('formal_blockers'))} | "
+                f"{cell(detail.get('latest_artifact_path')) if detail.get('latest_artifact_path') else '—'} |"
+            )
+        lines.append("")
+
     if payload["reasons"]:
         lines += ["Причины вердикта:", ""]
         lines += [f"- {REASON_LABELS.get(reason, cell(reason))}" for reason in payload["reasons"]]
@@ -1251,6 +1584,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--corpus-gate", default=None, help="corpus_gate.py JSON output")
     parser.add_argument("--replay-summary", action="append", default=[], help="replay_runner.py summary.json; repeatable")
     parser.add_argument("--mcp-smoke", action="append", default=[], help="mcp_smoke.py JSON output; repeatable")
+    parser.add_argument("--scope-manifest", default=None, help="external ordinary-user scope manifest JSON")
     parser.add_argument("--json-output", default=None, help="write the JSON report here")
     parser.add_argument("--markdown-output", default=None, help="write the Markdown report here")
     return parser
@@ -1291,10 +1625,16 @@ def main(argv: list[str] | None = None) -> int:
     gate = {"present": False, "status": None, "inventory": None, "scenario_evidence": {}, "drift": []}
     if arguments.corpus_gate:
         gate = read_gate(load(arguments.corpus_gate, "corpus-gate"), blocked)
-    summaries: list[dict[str, Any]] = [
-        read_summary(load(option, f"replay-summary #{index}"), index, blocked)
-        for index, option in enumerate(arguments.replay_summary, start=1)
-    ]
+    scope_manifest: dict[str, Any] | None = None
+    if arguments.scope_manifest:
+        try:
+            scope_manifest = load_scope_manifest(resolved(arguments.scope_manifest), repo_root)
+        except ReportError as error:
+            blocked.append(f"{error.code}: {error.message}")
+    summaries: list[dict[str, Any]] = []
+    for index, option in enumerate(arguments.replay_summary, start=1):
+        summary_path = resolved(option)
+        summaries.append(read_summary(load(option, f"replay-summary #{index}"), index, blocked, summary_path))
     smokes: list[dict[str, Any]] = [
         read_smoke(load(option, f"mcp-smoke #{index}"), index, blocked)
         for index, option in enumerate(arguments.mcp_smoke, start=1)
@@ -1314,6 +1654,7 @@ def main(argv: list[str] | None = None) -> int:
             merged=merged,
             smokes=smokes,
             blocked=blocked,
+            scope=build_scope_payload(scope_manifest, summaries) if scope_manifest is not None else None,
         )
     render(payload, arguments)
     return EXIT_CODES.get(payload["status"], 1)

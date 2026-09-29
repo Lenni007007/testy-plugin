@@ -29,6 +29,7 @@ Accept a free-form request and resolve it to one of three scopes:
 | binding | path to the binding file outside the repository; default `~/.config/testy/replay/binding.json` |
 | out | artifact directory outside the repository; default `~/.config/testy/replay/<UTC timestamp>/` |
 | write | whether `group=write` cases may run; off unless the request explicitly allows writes |
+| scope manifest | внешний JSON allowlist ordinary-user кейсов; валидируется против фиксированных 23 read и 20 write ids; не меняет global corpus verdict |
 
 A request that names a case id runs `--case <id>`; a request that names a stage runs
 `--stage <n>`; a request that asks for reads only keeps `--allow-write` off. Everything
@@ -104,12 +105,16 @@ the binding before launching a session.
    and evidence-qualified business scenarios, and `sandbox` for before/after parity and
    `binding_invalidated`. Report JSON never stores resource IDs, credential values, or review
    free text.
-7. Turn the reviews into a verdict table: `закрыто правкой` with the exact fix,
+7. Для ordinary-user среза передай `--scope-manifest <path вне checkout>` в `scripts/scenario_report.py`. Отчёт
+   выбирает только последнюю complete summary на case, печатает отдельно functional coverage и formal evidence,
+   требует `restore=verified` у каждого write-кейса и не засчитывает excluded admin/permission flows.
+
+8. Turn the reviews into a verdict table: `закрыто правкой` with the exact fix,
    `не воспроизводится`, `вне scope плагина`, or `стоимость правки выше выгоды`, plus the
    aggregate per class and the cases that left their budget. Findings with `закрыто
    правкой` are the input of the next task; this skill does not change the plugin.
 
-8. Импортируй подтверждённые findings из `last-report.json` только через
+9. Импортируй подтверждённые findings из `last-report.json` только через
    `scripts/import_findings.py`: сначала создай worksheet вне checkout, затем заполни
    `domain`, `prompt`, `expect`, `budget`, `stage`, `empty_guard`, `needs`, `decision` и
    человеческую подпись. До `--decisions` `cases.jsonl` и

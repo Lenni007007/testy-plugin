@@ -14,6 +14,15 @@
   tag `v<версия плагина>`;
 - опубликованный тег не переиспользуется и не переставляется: новая правка — новая версия.
 
+## 0.2.60 — 2026-09-29
+
+Плагин 0.2.60, пакет `testy-mcp` 0.2.39.
+
+- `scenario_report.py` получил внешний ordinary-user scope manifest с закрытым allowlist из 23 read и 20 write кейсов.
+- Scope join выбирает последнюю complete summary, разделяет functional coverage и formal evidence, требует чистый sandbox restore и не раскрывает case ids или raw ответы.
+- Два write prompt уточняют sandbox target и запрет изменения anchor; replay rerun подтвердил functional coverage `43/43`, formal evidence `38/43`.
+
+
 ## 0.2.59 — 2026-09-29
 
 Плагин 0.2.59, пакет `testy-mcp` 0.2.39.
