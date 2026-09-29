@@ -178,6 +178,8 @@ def validate_finding(finding: Any, index: int) -> None:
             "bundle_invalid",
             f"{label}: pattern must be one of {', '.join(sorted(PATTERN_CLASS))}",
         )
+    if finding["class"] != PATTERN_CLASS[finding["pattern"]]:
+        raise rr.ReplayError("bundle_invalid", f"{label}: class does not match pattern")
     arg_names = finding["arg_names"]
     if not isinstance(arg_names, list) or not all(is_nonempty_string(item) for item in arg_names):
         raise rr.ReplayError("bundle_invalid", f"{label}: arg_names must be a list of non-empty strings")
@@ -572,15 +574,6 @@ def apply_decisions(
         if identifier in seen:
             raise rr.ReplayError("decisions_invalid", f"{identifier}: a finding appears twice in the worksheet")
         seen.add(identifier)
-        decision = row["decision"]
-        if not decision:
-            pending += 1
-            continue
-        sign = row["sign"]
-        if not sign:
-            raise rr.ReplayError("decisions_invalid", f"{identifier}: a non-empty decision needs a human signature")
-        if sign.startswith(cs.SCRIPT_AUTHOR_PREFIX):
-            raise rr.ReplayError("decisions_invalid", f"{identifier}: a script author is not a human signature")
         finding = by_id.get(identifier)
         if finding is None:
             raise rr.ReplayError("decisions_invalid", f"unknown finding id {identifier!r}")
@@ -590,6 +583,15 @@ def apply_decisions(
                 "decisions_invalid",
                 f"{identifier}: worksheet columns {', '.join(mismatch)} do not match the bundle",
             )
+        decision = row["decision"]
+        if not decision:
+            pending += 1
+            continue
+        sign = row["sign"]
+        if not sign:
+            raise rr.ReplayError("decisions_invalid", f"{identifier}: a non-empty decision needs a human signature")
+        if sign.startswith(cs.SCRIPT_AUTHOR_PREFIX):
+            raise rr.ReplayError("decisions_invalid", f"{identifier}: a script author is not a human signature")
         if parse_decision(decision, identifier) == "reject":
             rejects.append({"finding_id": identifier, "decision": decision})
             continue
