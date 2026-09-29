@@ -423,6 +423,37 @@ the queue for the next surface wave. `corpus_gate.py` enforces the closed contra
 exclusion — `reason` must start with `duplicate_of:`, `covered_by_replay:`, or
 `internal_non_user_facing:`, and `duplicate_of:` must name an existing scenario id.
 
+## Import contract
+
+Feedback bundle из issue — это сигнал для maintainer-side replay, а не готовый кейс.
+Импорт выполняет `scripts/import_findings.py` в две фазы:
+
+1. `--emit-worksheet <path>` читает bundle и офлайн-каталог checkout, отвергает
+   неизвестные ключи и инструменты, а затем печатает pipe-worksheet вне репозитория.
+   `--bundle`, worksheet и `--decisions` проходят `replay_runner.resolve_outside` и
+   не могут разрешаться внутри checkout.
+2. `--decisions <signed worksheet> --approved-by <human>` принимает только human-owned
+   решения. Первые четыре колонки worksheet (`finding_id`, `class`, `tool`, `pattern`)
+   сверяются с bundle; `domain`, `prompt`, `expect`, `budget`, `stage`, `empty_guard`
+   и `needs` не выводятся из наблюдения. Пустые `prompt`/`expect`, неизвестный домен,
+   подпись `script:` и неизвестные decision блокируют apply.
+
+Worksheet имеет ровно 13 колонок:
+`finding_id | class | tool | pattern | domain | decision | prompt | expect | budget |
+stage | empty_guard | needs | sign`.
+Допустимые решения: `accept`, `reject:duplicate_of:<scenario id>`,
+`reject:not_reproduced`, `reject:outside_scope` или пустой `pending`. Reject печатается
+и не меняет корпус. Accept создаёт read-пару только после полной проверки смерженных
+`cases.jsonl` и `business_scenarios.jsonl`, включая двусторонние ссылки.
+
+Для read-only finding кейс использует исходный tool. Для mutating finding машина ищет
+readback `testy_<domain>_get`, затем `testy_<domain>_list`; write-половина никогда не
+попадает в `cases.jsonl`: она остаётся черновиком в
+`~/.config/testy/replay/write-imports.jsonl` с `required_evidence: [replay_write]`,
+`needs: [binding.sandbox_project_id]` и вопросами о восстановлении состояния и
+`binding.anchor_case_id`. `fixture.reversible` и `fixture.restore` всегда решает человек.
+Повторный apply того же worksheet блокируется по `duplicate_case_id`.
+
 ## Review contract
 
 Every case prompt is followed by this tail, appended verbatim:

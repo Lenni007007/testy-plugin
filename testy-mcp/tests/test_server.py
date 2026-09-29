@@ -6670,6 +6670,53 @@ def test_guessed_payload_contracts_are_documented():
         for key in keys:
             assert key in description, (name, key)
 
+def test_replay_contract_facts_are_documented():
+    """Описание MCP-поверхности фиксирует факты, найденные replay-триажем"""
+
+    tools = {tool.name: tool for tool in server_module.tool_definitions()}
+    expected_phrases = {
+        "testy_plan_subtree": ("has_children", "children"),
+        "testy_plan_assignee_progress": ("child plans", "leaf plan returns no rows"),
+        "testy_suite_union": ("page_size=1", "no `page`/`page_size`"),
+        "testy_project_members": ("full permission objects",),
+        "testy_project_progress": ("Plans without records are omitted",),
+        "testy_user_get": ("does not include project-membership roles",),
+        "testy_role_permissions": ("not a unique permission key",),
+        "testy_case_list": ("not a recursive subtree filter", "configured project"),
+        "testy_case_stats": ("directly attached cases",),
+        "testy_plan_list": ("ordered by plan name", "no ordering argument"),
+        "testy_plan_get": ("not its complete case membership",),
+        "testy_plan_tests_list": ("forwarded unchanged upstream", "last_status_name", "does not return `last_status`"),
+        "testy_review_bundle": ("max_cases=100", "plan-membership bundle"),
+        "testy_case_create": ("every step must include `name`", "case-level `scenario`/`expected`"),
+        "testy_case_update": ("step_patches", "sort_order", "may delete the attachment resource"),
+        "testy_case_update_batch": ("stops at the first failure", "completed_case_ids"),
+        "testy_comment_list": ("may omit `total`",),
+        "testy_status_get": ("cannot provide the `expected_version`",),
+        "testy_plan_statuses": ("one plan", "no project-scoped variant"),
+        "testy_suite_list": ("no name-search or subtree filter",),
+        "testy_suite_update": ("raw upstream `response`",),
+        "testy_case_tests": ("no `project_id` argument",),
+        "testy_test_results_union": ("comments are represented", "not a separate comments array"),
+        "testy_plan_copy": ("does not include the copied case membership",),
+        "testy_user_list": ("global Testy user directory", "not filtered by project membership"),
+        "testy_test_update": ("resource key is `test_id`",),
+        "testy_plan_test_bulk_update": ("selection keys such as", "without local key validation"),
+        "testy_attribute_create": ("integer `type` id", "object-valued"),
+        "testy_notification_settings": ("not the backend setting id",),
+        "testy_notification_mark_as": ("non-empty `notification_ids`",),
+        "testy_notification_disable": ("does not resolve action codes",),
+        "testy_role_create": ("upstream `add_role` permission",),
+        "testy_role_list": ("instance-wide list",),
+        "testy_group_list": ("no `project_id` filter",),
+        "testy_parameter_create": ("delete_parameter", "reversible delete path"),
+        "testy_parameter_delete": ("upstream `delete_parameter` permission",),
+    }
+    for name, phrases in expected_phrases.items():
+        description = tools[name].description
+        for phrase in phrases:
+            assert phrase in description, (name, phrase)
+
 
 def test_public_client_maps_suite_update_arguments(monkeypatch):
     """Публичная обёртка передаёт patch и expected_version один в один"""

@@ -109,6 +109,18 @@ the binding before launching a session.
    aggregate per class and the cases that left their budget. Findings with `закрыто
    правкой` are the input of the next task; this skill does not change the plugin.
 
+8. Импортируй подтверждённые findings из `last-report.json` только через
+   `scripts/import_findings.py`: сначала создай worksheet вне checkout, затем заполни
+   `domain`, `prompt`, `expect`, `budget`, `stage`, `empty_guard`, `needs`, `decision` и
+   человеческую подпись. До `--decisions` `cases.jsonl` и
+   `business_scenarios.jsonl` не меняются; write-половина всегда остаётся human-owned
+   черновиком вне корпуса.
+
+Скрипт отвергает bundle с неизвестными ключами, tool вне офлайн-каталога, worksheet с
+расхождением первых четырёх колонок и подпись `script:`. Read-пара появляется только
+после полной проверки объединённого корпуса и двусторонних ссылок; повторное применение
+того же решения отвергается как duplicate case id.
+
 ## Output
 
 The runner prints one JSON object to stdout and exits 0 only for a complete run:
@@ -164,6 +176,7 @@ only `observed` says what the run really exercised.
 - `cases.jsonl` — the corpus
 - `business_scenarios.jsonl` — canonical scenario catalog with owner-review status and evidence requirements
 - `scripts/classify_scenarios.py` — cluster classification and the signable owner worksheet
+- `scripts/import_findings.py` — two-phase feedback bundle importer and worksheet gate
 - `references/upstream_testy_snapshot.json` — pinned upstream denominator; rebuild/check with `scripts/upstream_inventory.py`
 - `references/upstream_route_fingerprint.json` — pinned route fingerprint of the pinned upstream commit, rebuilt by the same script and checked by `scripts/corpus_gate.py`
 - `scripts/corpus_gate.py` — corpus gate: the corpus against the checkout catalog and the pinned upstream snapshot

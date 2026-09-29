@@ -15,7 +15,7 @@ Accept either:
 - a Testy **plan-test record ID** — the value shown for a testcase inside a test plan (for example `20271`);
 - a **testcase ID** (for example `3685`).
 
-Resolve the input through the MCP tool `testy_review_bundle`: pass `plan_test_id` for one plan-test record, or `case_id` for one testcase. The bundle returns the selected plan-test, its case body, history, record comments, and attachment metadata. It does not load a plan-wide membership or comment list; use `testy_plan_tests_list` or `testy_case_list` only when the user explicitly asks for a comparison set. Request unbounded limits (`null` for `max_history_per_case`, `max_comments_per_test`) only when the complete selected record context is needed.
+Resolve the input through the MCP tool `testy_review_bundle`: pass `plan_test_id` for one plan-test record, or `case_id` for one testcase. The bundle returns the selected plan-test, its case body, the plan and hierarchy, a bounded `tests[]` membership set (default `max_cases=100`), per-case history (default `max_history_per_case=20`), plan-test comments (default `max_comments_per_test=50`), and attachment metadata unless `include_attachments=false`. It is not a project-wide loader; use `testy_plan_tests_list` or `testy_case_list` for comparison data outside the bounded plan set. Passing null for a bound requests the unbounded selected scope and may produce a large response.
 
 When the input is a testcase ID and it appears in several plans, state which resolved plan was used.
 
@@ -34,7 +34,7 @@ Read the project instructions available in the working directory (`AGENTS.md` an
 
 Read `testy_config` before any Testy call. If `configured` is `false`, tell the user to fill `TESTY_URL` and `TESTY_PROJECT_ID` in the returned `settings_template` and do not run a review with incomplete configuration.
 
-Use `testy_review_bundle` for the one-record read-only workflow: the server owns target resolution, case body, history, record comments, and attachment metadata. The bundle is not a plan-wide loader. Use the narrower read tools when the user asks for a comparison set or one resource rather than the selected record:
+Use `testy_review_bundle` for the one-record read-only workflow: the server owns target resolution, case body, a bounded plan-membership slice, history, record comments, and attachment metadata. The bundle is not a project-wide loader. Use the narrower read tools when the user asks for a comparison set or one resource rather than the selected bounded bundle:
 
 - `testy_plan_test_get` — one plan-test record;
 - `testy_plan_tree` — the displayed plan hierarchy;
@@ -46,10 +46,10 @@ Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, ne
 
 ## Workflow
 
-1. Read the connection context with `testy_config`, resolve the supplied ID, and load the selected plan-test record or testcase context; do not load the complete plan unless the user separately requests a comparison set.
+1. Read the connection context with `testy_config`, resolve the supplied ID, and load the selected plan-test or testcase context plus the bounded plan membership returned by the bundle; do not request null limits or a wider comparison set unless the user explicitly asks for it.
 2. Read the review standard and the bundled calibration; the standard defines findings, severities, and the output layout, the calibration defines what counts as a deviation in this project.
 3. Treat the current case body as the specification and history or plan-test comments as context; report a conflict between them as a question to the owner.
-4. Compare the target with other cases only when the user declares a comparison scope; the bundle itself supplies one record, not every case in the plan. Find analogous cases outside that scope with project-wide case search.
+4. Compare the target with other cases only when the user declares a comparison scope; the bundle supplies a bounded membership set, not the whole project. Find analogous cases outside that scope with project-wide case search.
 5. Assess title and scope, preconditions and data, steps and expected results, repeatability and cleanup, metadata, and the applicable test-design techniques.
 6. Render the review in the mandatory layout, then deliver findings as an interactive fix list and collect the user's selection before any write.
 7. Apply only the selected fixes: present the exact before/after text, update case bodies through `testy_case_update` with the current `expected_version`, keep step ids and attachments, and verify each changed case with a GET.

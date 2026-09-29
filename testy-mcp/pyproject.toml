@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "testy-mcp"
-version = "0.2.35"
+version = "0.2.36"
 description = "Testy MCP server: 137 tools over the Testy (Тейсти) REST API for QA workflows"
 requires-python = ">=3.12"
 dependencies = [

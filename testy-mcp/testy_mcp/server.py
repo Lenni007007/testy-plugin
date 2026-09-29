@@ -361,13 +361,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_test_bulk_update",
-            "Bulk update of plan-test records. `payload` must name `project` and `plan_id`; the remaining "
-            "keys are forwarded to upstream, which answers `conflicting_tests` when a record already exists in "
-            "the target plan, so adding membership is refused there rather than by this tool. `dry_run` is "
-            "required: true returns the preview from "
-            "`/tests/bulk-update/excluded-results/` and changes nothing; false requires `confirmation` equal to "
-            "the `plan_id` inside `payload` and reports the updated record ids. The route has no rollback: a "
-            "failed run leaves already updated records changed.",
+            "Bulk update of plan-test records. `payload` must name `project` and `plan_id`; selection keys such as `select_all`, `included_tests`, `excluded_tests`, `included_plans`, `excluded_plans`, `filter`, and `test_run`, plus fields such as `assignee` or `status`, are forwarded to upstream without local key validation or selection echo. Upstream answers `conflicting_tests` when a record already exists in the target plan, so adding membership is refused there rather than by this tool. `dry_run` is required: true returns the preview from `/tests/bulk-update/excluded-results/` and changes nothing; false requires `confirmation` equal to the `plan_id` inside `payload` and reports the updated record ids. The route has no rollback: a failed run leaves already updated records changed.",
             _schema(
                 {
                     "payload": {"type": "object"},
@@ -380,7 +374,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_attribute_list",
-            "List the custom attributes of a project with their type, choices, and the content types they apply to.",
+            "List the custom attributes of a project with their type, choices, and the content types they apply to. `type` is returned as the upstream numeric type code (for example 0 or 1), not a display-name string.",
             _schema({"project_id": ID}),
             read_only=True,
         ),
@@ -393,8 +387,9 @@ def tool_definitions() -> list[types.Tool]:
         _tool(
             "testy_attribute_create",
             "Create a custom attribute. The name is checked against the project dictionary first, so a duplicate "
-            "fails with `conflict` before any write; the attribute is then read back and verified. `applied_to` "
-            "carries booleans for testplan, testcase, testresult, and testsuite.",
+            "fails with `conflict` before any write; the attribute is then read back and verified. The upstream "
+            "payload uses an integer `type` id and object-valued `applied_to.<content_type>` entries (for example "
+            "`{is_required, is_active, suite_ids}`), not a string type or boolean value.",
             _schema(
                 {
                     "payload": {
@@ -462,14 +457,16 @@ def tool_definitions() -> list[types.Tool]:
         _tool(
             "testy_notification_settings",
             "List the notification settings of the account: every action code with its verbose name and whether "
-            "it is enabled.",
+            "it is enabled. The response exposes `action_code`, `verbose_name`, and `enabled`, not the backend "
+            "setting id required by some write routes.",
             _schema({}),
             read_only=True,
         ),
         _tool(
             "testy_notification_mark_as",
-            "Mark notifications read or unread. Idempotent: `unread` sets the target state and `notification_ids` "
-            "narrows it to those notifications; omitting the ids applies the state to all of them.",
+            "Mark notifications read or unread. Idempotent for an explicit non-empty `notification_ids` list; "
+            "omitting the ids does not provide a reliable all-notifications mode because upstream may require the "
+            "non-empty id list.",
             _schema(
                 {
                     "unread": {"type": "boolean"},
@@ -486,7 +483,8 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_notification_disable",
-            "Disable the named notification action codes and read the settings back to prove the new state.",
+            "Disable notification settings by forwarding `settings` unchanged to upstream and reading the settings "
+            "back. This tool does not resolve action codes to backend setting ids.",
             _schema({"settings": {"type": "array", "items": {"type": "string"}, "minItems": 1}}, ["settings"]),
         ),
         _tool(
@@ -528,7 +526,8 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_role_create",
-            "Create a Testy role with the given permission ids; the role is read back and verified.",
+            "Create a Testy role with the given permission ids; the role is read back and verified. The caller "
+            "still needs the upstream `add_role` permission; capability listing does not grant that permission.",
             _schema(
                 {
                     "name": {"type": "string", "minLength": 1},
@@ -682,7 +681,9 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_subtree",
-            'Get the descendant tree of one Testy plan, including the plan itself and its `has_children` marker.',
+            "Get the descendant tree of one Testy plan, including the plan itself and its `has_children` marker. "
+            "The upstream marker can remain true for a leaf whose `children` array is empty; use the child list "
+            "itself to determine the displayed depth.",
             _schema({"plan_id": ID}, ["plan_id"]),
             read_only=True,
         ),
@@ -706,13 +707,43 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_assignee_progress",
-            'Get the progress of one assignee inside a plan; upstream requires the project, the parent plan, and the assignee.',
+            'Get assignee progress for child plans under `parent`; `parent` is the root of the plan subtree, and a leaf plan returns no rows even when it has records. Upstream requires the project, the parent plan, and the assignee.',
             _schema({"project_id": ID, "parent": ID, "assignee": ID}, ["project_id", "parent", "assignee"]),
             read_only=True,
         ),
         _tool(
+            "testy_suite_union",
+            'Get one upstream page of the Testy suite union for a project, or with `count_only` only its number. This wrapper requests `page_size=1` and exposes no `page`/`page_size` arguments; `count_only` reads the union `total` because the pinned `/suites/union-count/` route answers 404 on the live instance.',
+            _schema({"project_id": ID, "count_only": {"type": "boolean", "default": False, "description": "Return only the number of suites in the project union"}}, []),
+            read_only=True,
+        ),
+        _tool(
+            "testy_project_get",
+            'Get one Testy project.',
+            _schema({"project_id": ID}, ["project_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_project_members",
+            'List the members of one Testy project. A member list the caller may not read fails with `permission_denied`; returned roles may include their full permission objects, so the response can be large.',
+            _schema({**list_schema["properties"], "project_id": ID}, ["project_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_project_progress",
+            'Get project progress for plans that have test records. Plans without records are omitted from the upstream response; this is not a complete list of every project plan.',
+            _schema({"project_id": ID}, ["project_id"]),
+            read_only=True,
+        ),
+        _tool(
+            "testy_user_get",
+            'Get one Testy user. The user payload does not include project-membership roles; use `testy_project_members(project_id)` for roles and assignability in a project.',
+            _schema({"user_id": ID}, ["user_id"]),
+            read_only=True,
+        ),
+        _tool(
             "testy_suite_breadcrumbs",
-            'Get the breadcrumb chain of one Testy suite.',
+            'Get the breadcrumb chain of one Testy suite. This response uses `title` for the suite name; other suite tools may use `name`.',
             _schema({"suite_id": ID}, ["suite_id"]),
             read_only=True,
         ),
@@ -735,36 +766,6 @@ def tool_definitions() -> list[types.Tool]:
             read_only=True,
         ),
         _tool(
-            "testy_suite_union",
-            'Get the full union of Testy suites of a project, or with `count_only` only their number. The count is read from the union response, because the pinned `/suites/union-count/` route answers 404 on the live instance.',
-            _schema({"project_id": ID, "count_only": {"type": "boolean", "default": False, "description": "Return only the number of suites in the project union"}}, []),
-            read_only=True,
-        ),
-        _tool(
-            "testy_project_get",
-            'Get one Testy project.',
-            _schema({"project_id": ID}, ["project_id"]),
-            read_only=True,
-        ),
-        _tool(
-            "testy_project_members",
-            'List the members of one Testy project. A member list the caller may not read fails with `permission_denied`.',
-            _schema({**list_schema["properties"], "project_id": ID}, ["project_id"]),
-            read_only=True,
-        ),
-        _tool(
-            "testy_project_progress",
-            'Get the progress of the plans of one Testy project.',
-            _schema({"project_id": ID}, ["project_id"]),
-            read_only=True,
-        ),
-        _tool(
-            "testy_user_get",
-            'Get one Testy user.',
-            _schema({"user_id": ID}, ["user_id"]),
-            read_only=True,
-        ),
-        _tool(
             "testy_label_get",
             'Get one Testy label by id.',
             _schema({"label_id": ID}, ["label_id"]),
@@ -772,7 +773,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_role_list",
-            'List Testy roles.',
+            'List Testy roles. This instance-wide list has no `project_id` filter; project membership is read separately through `testy_project_members`.',
             _schema({"page": PAGE, "page_size": PAGE_SIZE}, []),
             read_only=True,
         ),
@@ -784,13 +785,13 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_role_permissions",
-            'List the permission dictionary a role can carry: id, name, and codename.',
+            'List the instance-wide permission dictionary a role can carry: id, name, and codename. Different ids may share one codename, so codename alone is not a unique permission key and the response does not expose a project/global scope.',
             _schema({}, []),
             read_only=True,
         ),
         _tool(
             "testy_group_list",
-            'List Testy user groups.',
+            'List Testy user groups. This instance-wide list has no `project_id` filter; project membership is read separately through project-scoped tools.',
             _schema({"page": PAGE, "page_size": PAGE_SIZE}, []),
             read_only=True,
         ),
@@ -819,22 +820,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_list",
-            "List one page of Testy cases. `suite_id` restricts the page to one suite; `search` is a "
-            "case-sensitive substring of the case name only; set `search_case_insensitive` to true for "
-            "Unicode casefolded matching across the selected archive scope. Case-sensitive search on an "
-            "empty first page is retried once with ё replaced by е; `labels` takes comma-separated names "
-            "or IDs from the project label dictionary and several labels are combined as a union, while "
-            "an unknown name or ID fails with `not_found` before any case lookup; `is_archive` includes "
-            "archived cases alongside active cases, while `archived_only` returns only archived cases. "
-            "`page_size` is capped at 200 and the page is always ordered by case id, so paging through "
-            "`page` returns every matching case exactly once. Plain paging is upstream, so `meta.next_page` "
-            "is then a full URL and empty on the last page; when the plugin slices locally for "
-            "`search_case_insensitive` or `archived_only`, `meta.next_page` is instead the next page number "
-            "as an integer, and repeating the same filters with that number continues the scan. A `page` "
-            "beyond the last one returns an empty list with `meta.total` instead of an error. `meta.total` "
-            "is the number of cases matching the filters, `meta.filters` echoes the applied search and "
-            "archive flags, `meta.labels_resolved` names each requested label, and `fields` projects every "
-            "case onto the listed keys.",
+            "List one page of Testy cases. `suite_id` restricts the page to cases directly attached to that suite, not its descendants; `suite_id` is not a recursive subtree filter. `search` is a case-sensitive substring of the case name only; set `search_case_insensitive` to true for Unicode casefolded matching across the selected archive scope. Case-sensitive search on an empty first page is retried once with ё replaced by е; `labels` takes comma-separated names or IDs from the project label dictionary and several labels are combined as a union, while an unknown name or ID fails with `not_found` before any case lookup; `is_archive` includes archived cases alongside active cases, while `archived_only` returns only archived cases. `page_size` is capped at 200 and the page is always ordered by case id, so paging through `page` returns every matching case exactly once. Plain paging is upstream, so `meta.next_page` is then a full URL and empty on the last page; when the plugin slices locally for `search_case_insensitive` or `archived_only`, `meta.next_page` is instead the next page number as an integer, and repeating the same filters with that number continues the scan. A `page` beyond the last one returns an empty list with `meta.total` instead of an error. `meta.total` is the number of cases matching the filters, `meta.filters` echoes the applied search and archive flags, `meta.labels_resolved` names each requested label, and `fields` projects every case onto the listed keys; when `project_id` is omitted, the configured project is used.",
             _schema(
                 {
                     **list_schema["properties"],
@@ -879,12 +865,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_stats",
-            "Count the cases of a project grouped by one dimension: `label` counts every label of the "
-            "project dictionary, including labels no case carries; `suite` counts suites that hold cases and "
-            "does not include archived cases; `is_archive` includes archived cases and splits them into "
-            "`archived` and `active`. `total` depends on `group_by`: it is the number of cases scanned, while "
-            "label buckets count one case once per label and need not add up to `total`. Buckets are ordered "
-            "by count descending, then by name.",
+            "Count the cases of a project grouped by one dimension: `label` counts every label of the project dictionary, including labels no case carries; `suite` counts only suites that have directly attached cases and does not include empty suites or descendant cases; `is_archive` includes archived cases and splits them into `archived` and `active`. `total` depends on `group_by`: it is the number of cases scanned, while label buckets count one case once per label and need not add up to `total`. Buckets are ordered by count descending, then by name.",
             _schema(
                 {
                     "project_id": ID,
@@ -928,8 +909,7 @@ def tool_definitions() -> list[types.Tool]:
         _tool("testy_suite_get", "Get one Testy suite.", _schema({"suite_id": ID}, ["suite_id"]), read_only=True),
         _tool(
             "testy_plan_list",
-            "List Testy plans. `search` matches the plan name on the server; `parameter` restricts the "
-            "page to plans that carry the parameter id.",
+            "List Testy plans. `search` matches the plan name on the server; `parameter` restricts the page to plans that carry the parameter id. The upstream list is ordered by plan name; this tool exposes no ordering argument, and the first returned plan may have no plan-test records.",
             _schema(
                 {
                     **list_schema["properties"],
@@ -939,7 +919,7 @@ def tool_definitions() -> list[types.Tool]:
             ),
             read_only=True,
         ),
-        _tool("testy_plan_get", "Get one Testy plan.", _schema({"plan_id": ID}, ["plan_id"]), read_only=True),
+        _tool("testy_plan_get", "Get one Testy plan. The payload contains plan metadata, not its complete case membership; read membership with `testy_plan_tests_list` when the full current case set is required.", _schema({"plan_id": ID}, ["plan_id"]), read_only=True),
         _tool(
             "testy_plan_tree",
             "Get the plan hierarchy. Nodes without cases are omitted, the root plan is not included, the full "
@@ -949,18 +929,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_tests_list",
-            "List plan-test records of the whole plan subtree, or of one plan when direct is true. Without "
-            "`plan_id` the records of the whole `project_id` are listed in one page, which is the way to search "
-            "the project without walking its plans; `direct` is refused in that mode. "
-            "`status` resolves the project status dictionary and filters by it, `assignee` filters by user "
-            "id, `search` matches the record name and case name, and `ordering` sorts by id, name, "
-            "status, or assignee with an optional leading minus. "
-            "`fields` projects each record; compact is id, case (id and name), name, and plan. "
-            "A plan-scoped list is paginated locally: `page` and `page_size` slice the resolved record "
-            "list, `meta.total` is the number of records, `meta.next_page` is the next page number as an "
-            "integer, and a page beyond the last one returns an empty list with the same total. The "
-            "project-wide list is paginated by upstream, so `meta.next_page` echoes its own page marker "
-            "and `meta.total` is its record count; either way `plan_id` or `project_id` is required.",
+            "List plan-test records of the whole plan subtree, or of one plan when `direct` is true. Without `plan_id` the records of the whole `project_id` are listed through the project collection; `direct` is refused in that mode. With `plan_id`, `status` is resolved from the project status dictionary and filtered locally. Without `plan_id`, `status` is forwarded unchanged upstream, so verify it against returned `last_status`/`last_status_name`; for project-wide status counts, aggregate those fields because `testy_plan_statuses` is plan-scoped only. `assignee` filters by user id, `search` matches the record name and case name, and `ordering` sorts by id, name, status, or assignee with an optional leading minus. `fields=[\"compact\"]` expands to id, case (id and name), name, and plan; other fields are copied verbatim from upstream, so selecting `status` does not return `last_status`/`last_status_name`, and `assignee` is not an allowed projection key. A plan-scoped list is paginated locally; the project-wide list is paginated by upstream. In both modes `meta.total` is the number of matching records and `plan_id` or `project_id` is required.",
             _schema(
                 {
                     "plan_id": {**ID, "description": "Plan whose subtree is read; omit to list the whole project"},
@@ -998,7 +967,7 @@ def tool_definitions() -> list[types.Tool]:
         _tool("testy_label_list", "List labels for the project from settings; filtering by label id is not supported.", list_schema, read_only=True),
         _tool(
             "testy_review_bundle",
-            "Collect review data for one plan-test record or one testcase with bounded defaults.",
+            "Collect a bounded review bundle for one plan-test record or one testcase. The response contains `plan`, `target_plan_test`, `target_case_id`, `hierarchy`, and `tests[]` entries with plan-test data, case body, case history, and comments, plus `truncated`; tool defaults are `max_cases=100`, `max_history_per_case=20`, `max_comments_per_test=50`, and `include_attachments=true`. Passing null removes a corresponding bound and can load the full selected scope; this is a bounded plan-membership bundle, not a project-wide loader.",
             _schema(
                 {
                     "plan_test_id": ID,
@@ -1022,7 +991,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_create",
-            "Create a Testy case from a complete payload.",
+            "Create a Testy case from a complete payload. When `payload.steps` is supplied, every step must include `name`; upstream rejects a supplied step that omits it. A non-step case also needs its case-level `scenario`/`expected` fields for the upstream create contract.",
             _schema(
                 {
                     "payload": {
@@ -1058,14 +1027,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_update",
-            "Apply an allowed patch with read-modify-write preservation; expected_version is required. "
-            "Use step_patches for one-step edits or to delete a step with remove: true — a removal requires "
-            "confirmation equal to case_id and renumbers the remaining steps from 1; dry_run inspects the "
-            "compact diff without PUT; steps entries without id append new steps (existing ids must stay). "
-            "The patch accepts every mutable case field (name, suite, setup, scenario, expected, teardown, "
-            "estimate, description, is_steps, is_archive, attributes, attachments, labels, steps, auto_name, "
-            "step_patches). The attributes object is replaced as a whole, not merged; unknown patch keys are "
-            "rejected.",
+            "Apply an allowed patch with read-modify-write preservation; expected_version is required. Use `step_patches` items shaped as `{step_id, patch:{name?, scenario?, expected?, sort_order?, attachments?}}`; use `remove: true` with `confirmation equal to case_id` to delete a step, and do not combine `remove` with `patch` or attachments. steps entries without id append new steps only when they have non-empty `name` and `scenario` plus an integer `sort_order`; existing ids must stay. For step attachments, `preserve` keeps the current list, `clear` sets it to `[]` and may delete the attachment resource upstream, and `{mode:\"replace\",ids:[positive ids]}` sets the exact list. The attributes object is replaced as a whole, not merged; unknown patch keys are rejected.",
             _schema(
                 {
                     "case_id": ID,
@@ -1079,9 +1041,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_update_batch",
-            "Apply case updates sequentially and return a compact per-case diff; no rollback is attempted. "
-            "Each item uses the same closed patch schema as testy_case_update, so unknown patch keys are "
-            "rejected. Step removal inside an update requires confirmation equal to the case id.",
+            "Apply case updates sequentially and return a compact per-case diff; no rollback is attempted and processing stops at the first failure. Each item uses the same closed patch schema as `testy_case_update`, so unknown patch keys are rejected. On a failure, read `data.results`, `completed_case_ids`, and `failed_case_ids` from the error; step removal inside an update requires confirmation equal to the case id.",
             _schema(
                 {
                     "updates": {
@@ -1133,7 +1093,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_create",
-            "Create a Testy plan from a complete payload.",
+            "Create a Testy plan from a complete payload. `started_at` and `due_date` are required ISO-8601 datetimes; the tool supplies no defaults, so callers must choose both values.",
             _schema(
                 {
                     "payload": {
@@ -1155,7 +1115,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_delete",
-            "Delete a plan after checking its complete current membership; confirmation must equal plan_id.",
+            "Delete a plan after checking its complete current membership; `expected_case_ids` must be the full current subtree membership, which is not returned by `testy_plan_get` or `testy_plan_copy`; confirmation must equal plan_id.",
             _schema(
                 {
                     "plan_id": ID,
@@ -1348,9 +1308,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_comment_list",
-            "List comments attached to an object. A soft-deleted comment stays in the response with the "
-            "placeholder content `Comment was deleted`, `deleted_at` set, and `deleted: true`; such rows are "
-            "never filtered out and keep `total` and the history intact.",
+            "List comments attached to an object. A soft-deleted comment stays in the response with the placeholder content `Comment was deleted`, `deleted_at` set, and `deleted: true`; such rows are never filtered out. The upstream response may omit `total`, so do not require that field to interpret an empty page.",
             _schema(
                 {
                     "model": {"type": "string", "enum": ["testcase", "test", "testresult", "testplan"]},
@@ -1406,7 +1364,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_status_get",
-            "Get one result status.",
+            "Get one result status. Some global statuses do not carry a version field; when upstream omits it, this read cannot provide the `expected_version` needed by a subsequent status update.",
             _schema({"status_id": ID}, ["status_id"]),
             read_only=True,
         ),
@@ -1449,13 +1407,13 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_statuses",
-            "Get statuses currently set across plan-test records.",
+            "Get statuses currently set across the plan-test records of one plan; `plan_id` is required. There is no project-scoped variant: aggregate project statuses with `testy_plan_tests_list` without `plan_id` and count each record's `last_status`/`last_status_name`.",
             _schema({"plan_id": ID}, ["plan_id"]),
             read_only=True,
         ),
         _tool(
             "testy_test_update",
-            "Update the assignee of a plan-test record. `assignee` is a user id from `testy_user_list`; null clears it.",
+            "Update the assignee of a plan-test record. The resource key is `test_id` (the plan-test id), not `plan_test_id`; `assignee` is a user id from the global `testy_user_list`, so verify project membership with `testy_project_members` first; null clears it.",
             _schema(
                 {"test_id": ID, "assignee": {"type": ["integer", "null"]}},
                 ["test_id", "assignee"],
@@ -1463,7 +1421,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_suite_list",
-            "List suites for a project.",
+            "List one upstream page of suites for a project. This tool has no name-search or subtree filter; resolve a suite name by paging the project list, and use suite-specific counters when descendants matter.",
             list_schema,
             read_only=True,
         ),
@@ -1488,9 +1446,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_suite_update",
-            "Update allowed suite fields: `name`, `description`, `parent`, `attributes`. Any other key is "
-            "refused with `validation_error` before the request, and the updated suite is read back with "
-            "`changed_fields`.",
+            "Update allowed suite fields: `name`, `description`, `parent`, `attributes`. Any other key is refused with `validation_error` before the request, and the updated suite is read back with `changed_fields`. Prefer `after`/`changed_fields` for normalized values; the raw upstream `response` may retain stale derived fields such as `suite_path`.",
             _schema(
                 {
                     "suite_id": ID,
@@ -1562,7 +1518,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_parameter_create",
-            "Create a plan parameter from a complete payload.",
+            "Create a plan parameter from a complete payload. Before starting a lifecycle, verify that the project role has the permissions needed for every intended step, especially `delete_parameter` and `change_parameter`; creation can succeed without a reversible delete path.",
             _schema(
                 {
                     "payload": {
@@ -1599,7 +1555,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_parameter_delete",
-            "Delete a parameter; confirmation must equal parameter_id.",
+            "Delete a parameter; confirmation must equal parameter_id and the caller must have the upstream `delete_parameter` permission. A parameter created by a caller without that permission cannot be cleaned up through this tool.",
             _schema(
                 {"parameter_id": ID, "confirmation": {"type": "string"}},
                 ["parameter_id", "confirmation"],
@@ -1667,8 +1623,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_tests",
-            "List plan-test records that contain a case. The search scope is the project from settings; filtering "
-            "by label id is not supported by `testy_label_list`.",
+            "List plan-test records that contain a case. The search scope is the project from settings, and this tool has no `project_id` argument; it cannot inspect a case in another project. Filtering by label id is not supported by `testy_label_list`.",
             _schema({"case_id": ID, "page": PAGE, "page_size": PAGE_SIZE}, ["case_id"]),
             read_only=True,
         ),
@@ -1685,7 +1640,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_test_results_union",
-            "Get results and comments of a plan-test record.",
+            "Get the results of a plan-test record and the comments stored on those results. The response is a result collection; comments are represented by each result's `comment` field, and any count refers to results, not a separate comments array.",
             _schema({"test_id": ID}, ["test_id"]),
             read_only=True,
         ),
@@ -1705,7 +1660,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_copy",
-            "Copy plans into a new or target parent plan.",
+            "Copy plans into a new or target parent plan. The response verifies the new plan ids and parent, but does not include the copied case membership; read each new plan with `testy_plan_tests_list` when a complete membership snapshot is required.",
             _schema(
                 {
                     "plan_ids": {"type": "array", "items": ID, "minItems": 1},
@@ -1717,7 +1672,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_user_list",
-            "List users available for assigning a plan-test record; page and page_size are the only filters.",
+            "List the global Testy user directory; page and page_size are the only filters. It is not filtered by project membership and does not guarantee that a user can be assigned to a plan-test record in a specific project; use `testy_project_members(project_id)` before `testy_test_update`.",
             _schema({"page": PAGE, "page_size": PAGE_SIZE}),
             read_only=True,
         ),

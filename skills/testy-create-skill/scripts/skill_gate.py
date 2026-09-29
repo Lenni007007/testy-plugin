@@ -85,6 +85,9 @@ COMMON_RELEASE_PATHS = (
     ".gitignore",
     ".claude-plugin/plugin.json",
     ".claude-plugin/marketplace.json",
+    "package.json",
+    "extensions/",
+    ".github/",
 )
 ALLOWED_RELEASE_PATHS = {
     "skill-only": COMMON_RELEASE_PATHS,

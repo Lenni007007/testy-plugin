@@ -14,6 +14,20 @@
   tag `v<версия плагина>`;
 - опубликованный тег не переиспользуется и не переставляется: новая правка — новая версия.
 
+## 0.2.54 — 2026-09-29
+
+Плагин 0.2.54, пакет `testy-mcp` 0.2.36.
+
+- Добавлена opt-in OMP-самодиагностика повторяющихся неоптимальных путей: локальный
+  агрегат не содержит значений аргументов, raw-ответов или идентификаторов Testy.
+- Feedback открывает предзаполненную GitHub issue form после однократного согласия;
+  финальный Submit выполняет пользователь.
+- Добавлен maintainer-side importer findings в replay regression corpus с отдельной
+  human-owned write-половиной.
+- Replay triage уточнил описания MCP-контрактов для plan-test, case update/create,
+  review bundle, notifications, RBAC, parameters и project-scoped reads; добавлены
+  catalog tests на новые факты. Бюджеты намеренно не поднимались.
+
 ## 0.2.53 — 2026-09-29
 
 Плагин 0.2.53, пакет `testy-mcp` 0.2.35.

@@ -164,6 +164,44 @@ uv run --extra dev pytest tests -q
   читающий `data` ничего не теряет, а Python-клиент `testy_mcp.TestyMcpClient` возвращает
   именно `data`, без конверта и без `meta`.
 
+## Самодиагностика и feedback
+
+Плагин поставляет OMP-расширение `extensions/testy-feedback/index.ts`. Оно наблюдает
+только завершённые результаты инструментов и держит агрегат текущей сессии в памяти.
+Собираются имя Testy-инструмента, имена верхнеуровневых аргументов, закрытый код
+результата, счётчики вызовов и фиксированный класс повторяющегося пути. Значения
+аргументов, содержимое ответов и тексты команд не сохраняются: проверка fallback
+сводится к одному boolean-сигналу.
+
+После первого finding, который действительно требует внимания, интерактивная main-сессия
+один раз показывает точный JSON bundle и спрашивает согласие. При `true` расширение
+пишет локальное согласие, сохраняет последний отчёт и открывает предзаполненную GitHub
+issue form. Submit нажимает пользователь: приватный репозиторий требует его GitHub-сессию,
+а расширение не содержит токен и не отправляет issue само.
+
+Локальные данные находятся в `$XDG_CONFIG_HOME/testy/feedback/` или
+`~/.config/testy/feedback/`:
+
+- `consent.json` — `pending`, `granted` или `declined`;
+- `aggregates.json` — только счётчики finding, даты и fingerprint последнего отчёта;
+- `last-report.json` — точный bundle и `issue_url`, чтобы скопировать их, если браузер не
+  открылся.
+
+Посмотреть payload до открытия формы можно командой `/testy-feedback report`; она также
+явно запрашивает отчёт. `/testy-feedback status` показывает согласие и счётчики.
+Доступны команды `/testy-feedback <status|report|on|off|clear>`: `on` включает сбор,
+`off` отказывается, `clear` удаляет каталог feedback целиком. Для постоянного отключения
+расширения добавьте `disabledExtensions: [extension-module:testy-feedback]` в
+`~/.omp/agent/config.yml`. На уровне окружения `TESTY_FEEDBACK=off` или `DO_NOT_TRACK=1`
+останавливают сбор, запись и открытие на каждом событии; `TESTY_FEEDBACK=auto` включает
+согласие без диалога.
+
+Никогда не отправляются значения аргументов, `prompt`, `expect`, тексты сообщений и
+ошибок, идентификаторы и имена кейсов, планов, меток и сьюитов Testy, `base_url`,
+`project_id`, `case_id`, `next_page`, credentials, raw `content`/`details`, пути
+домашнего каталога и журналы сессий. Поля `expected`, `replay` и `regression_case`
+остаётся заполнить maintainer'у в форме.
+
 ## Ограничения
 
 Плагин дистрибутирует скиллы для работы с Тейсти и два скилла-инструмента
@@ -262,21 +300,21 @@ uv run --project testy-mcp python -m unittest discover -s skills/testy-case-repl
 Выпуск версии:
 
 1. Версии плагина и Python-пакета независимы. Для этого релиза plugin
-   distribution version — `0.2.53` в `.claude-plugin/plugin.json` и в entry
-   `plugins[0].version` каталога; package version — `0.2.35` в
+   distribution version — `0.2.54` в `.claude-plugin/plugin.json`, `package.json` и в
+   entry `plugins[0].version` каталога; package version — `0.2.36` в
    `testy-mcp/pyproject.toml`.
 2. Любое пользовательское изменение плагина — скиллы, документация, манифесты,
    раскладка — повышает версию плагина. Любая правка в `testy-mcp/` повышает
    версию пакета и версию плагина.
 3. Версия плагина задаёт identity установки и кэш OMP:
    `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
-   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.35`, а
-   identity установки и каталога — `0.2.53`.
+   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.36`, а
+   identity установки и каталога — `0.2.54`.
 4. Добавить запись о релизе в `CHANGELOG.md` (тем же коммитом, что и повышение
    версий).
 5. Создать annotated tag `v<plugin version>` на коммите релиза. Опубликованный
    тег не переставляется, не пересоздаётся и не переиспользуется: новая правка —
-   тег `v0.2.16` … `v0.2.53` уже опубликованы).
+   новый тег.
 6. Перед публикацией выполнить машинную проверку метаданных, package identity и
    согласованности релиза:
 
@@ -296,6 +334,9 @@ uv run --project testy-mcp python -m unittest discover -s skills/testy-case-repl
    entry = json.loads((root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))["plugins"][0]
    project = tomllib.loads((root / "testy-mcp/pyproject.toml").read_text(encoding="utf-8"))["project"]
    package = project["version"]
+   package_manifest = json.loads((root / "package.json").read_text(encoding="utf-8"))
+   assert package_manifest["version"] == plugin["version"], (package_manifest["version"], plugin["version"])
+   assert "./extensions/testy-feedback/index.ts" in package_manifest["omp"]["extensions"]
    assert entry["name"] == plugin["name"] == "testy"
    assert entry["version"] == plugin["version"], (entry["version"], plugin["version"])
    assert package == metadata.version("testy-mcp"), (package, metadata.version("testy-mcp"))
