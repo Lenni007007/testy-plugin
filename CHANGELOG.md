@@ -13,6 +13,13 @@
 - релиз — это коммит с повышением версии и записью в этом файле; на него ставится annotated
   tag `v<версия плагина>`;
 - опубликованный тег не переиспользуется и не переставляется: новая правка — новая версия.
+## 0.2.65 — 2026-09-30
+
+Плагин 0.2.65, пакет `testy-mcp` 0.2.41.
+
+- Ordinary-user scope скорректирован на low-level Test Plans & Results content: plan list, plan-test records, statuses, results, comments и связанные reads; plan administration остаётся вне scope.
+- Dev-only scope подтверждён: functional coverage `44/44`, formal evidence `44/44`.
+
 ## 0.2.64 — 2026-09-29
 
 Плагин 0.2.64, пакет `testy-mcp` 0.2.41.

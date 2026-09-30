@@ -419,11 +419,11 @@ class OrdinaryUserScopeTests(PermissionMatrixTests):
                     reports.append(self.case_report(case_id, group, evidence=evidence))
         return reports
 
-    def test_manifest_accepts_exact_45_cases(self) -> None:
+    def test_manifest_accepts_exact_44_cases(self) -> None:
         """Полный manifest проходит allowlist и group-проверку"""
 
         manifest = sr.load_scope_manifest(self.scope_manifest, self.tmp)
-        self.assertEqual(sum(len(values) for values in manifest["include_cases"].values()), 45)
+        self.assertEqual(sum(len(values) for values in manifest["include_cases"].values()), 44)
         self.assertEqual(set(manifest["exclude_cases"]), set(sr.ORDINARY_USER_SCOPE_EXCLUDED))
 
     def test_manifest_rejects_duplicate_and_unknown_case_ids(self) -> None:
@@ -468,7 +468,7 @@ class OrdinaryUserScopeTests(PermissionMatrixTests):
         )
         payload = self.run_report(summary, scope_manifest=self.scope_manifest)
         self.assertEqual(payload["scope"]["functional_covered"]["covered"], 0)
-        self.assertEqual(len(payload["scope"]["cases"]), 45)
+        self.assertEqual(len(payload["scope"]["cases"]), 44)
 
     def test_functional_success_can_have_formal_blockers(self) -> None:
         """Budget/review blockers не снижают functional scope при успешном действии и restore"""
@@ -479,7 +479,7 @@ class OrdinaryUserScopeTests(PermissionMatrixTests):
         )
         scope = payload["scope"]
         self.assertEqual(scope["functional_status"], "complete")
-        self.assertEqual(scope["functional_covered"], {"covered": 45, "total": 45})
+        self.assertEqual(scope["functional_covered"], {"covered": 44, "total": 44})
         self.assertEqual(scope["formal_status"], "not_proven")
         self.assertEqual(scope["formal_evidence"]["evidenced"], 0)
         self.assertTrue(any("review_insufficient" in row["formal_blockers"] for row in scope["cases"]))
@@ -517,6 +517,6 @@ class OrdinaryUserScopeTests(PermissionMatrixTests):
         )
         scope = payload["scope"]
         self.assertEqual(scope["functional_status"], "not_proven")
-        self.assertEqual(scope["functional_covered"]["covered"], 44)
+        self.assertEqual(scope["functional_covered"]["covered"], 43)
         lifecycle = next(row for row in scope["cases"] if "restore_failed" in row["functional_blockers"])
         self.assertEqual(lifecycle["functional_status"], "blocked")

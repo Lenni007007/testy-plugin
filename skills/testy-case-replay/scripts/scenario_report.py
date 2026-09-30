@@ -108,6 +108,7 @@ ORDINARY_USER_SCOPE_CASES = {
             "case-history-versions",
             "case-label-dictionary",
             "case-plans-of-case",
+            "plan-list-and-first",
             "plan-records-list",
             "plan-test-read-one",
             "plan-test-resolve-case",
@@ -122,7 +123,6 @@ ORDINARY_USER_SCOPE_CASES = {
             "attachment-list-project",
             "attachment-read-one",
             "status-dictionary",
-            "test-run-read",
             "case-server-search",
         }
     ),
@@ -147,7 +147,6 @@ ORDINARY_USER_SCOPE_CASES = {
             "write-result-steps",
             "write-test-unassign",
             "write-case-archive-in-plan",
-            "test-run-lifecycle",
             "write-attachment-content-types",
         }
     ),

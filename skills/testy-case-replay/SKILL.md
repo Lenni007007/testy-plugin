@@ -29,7 +29,7 @@ Accept a free-form request and resolve it to one of three scopes:
 | binding | path to the binding file outside the repository; default `~/.config/testy/replay/binding.json` |
 | out | artifact directory outside the repository; default `~/.config/testy/replay/<UTC timestamp>/` |
 | write | whether `group=write` cases may run; off unless the request explicitly allows writes |
-| scope manifest | внешний JSON allowlist ordinary-user кейсов; валидируется против фиксированных 24 read и 21 write ids; включает low-level test-run operations; не включает project/RBAC/admin/dictionary mutation |
+| scope manifest | внешний JSON allowlist ordinary-user кейсов; валидируется против фиксированных 24 read и 20 write ids; включает low-level Test Plans & Results operations; не включает test-run/project/RBAC/admin/dictionary mutation |
 
 A request that names a case id runs `--case <id>`; a request that names a stage runs
 `--stage <n>`; a request that asks for reads only keeps `--allow-write` off. Everything
