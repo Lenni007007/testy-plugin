@@ -117,7 +117,7 @@ def codebase_case_ids(codebase: Path, decorator: str) -> set[int] | None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codebase", type=Path, default=Path.cwd(), help="Корень проекта с деревом tests")
-    parser.add_argument("--decorator", default="apply_decorator", help="Имя декоратора связи кейса с автотестом")
+    parser.add_argument("--decorator", required=True, help="Имя декоратора связи кейса с автотестом")
     args = parser.parse_args()
 
     case_ids = codebase_case_ids(args.codebase, args.decorator)

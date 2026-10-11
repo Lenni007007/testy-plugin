@@ -7,7 +7,7 @@ Normative rules for a capability created through `/skill:testy-create-skill`. Th
 A new skill enters the root `skills/` tree only when every statement below holds:
 
 - it is meaningless without Testy objects or the Testy MCP server;
-- it needs no file from this repository and no file from a consuming repository, with one exception: a project calibration ships inside the skill that reads it (`skills/<name>/references/`), declares the project it calibrates, and is treated as not applicable elsewhere;
+- it needs no file from this repository or a consuming repository; available instructions from the current project may inform a review but are optional context, never plugin assets or requirements;
 - it owns a contract or a write sequence that no existing skill already owns;
 - every operation it needs either exists in the current MCP catalog or can be added to the existing `testy-mcp` server.
 
@@ -195,7 +195,7 @@ A check applies to both classes unless the row says otherwise. `--repo-root` mus
 | `scripts` | Python only; for a consumer skill also standard library only and no network module |
 | `tool-catalog` | every `testy_*` reference exists in the catalog; read-only claims use only read-only tools; a write workflow documents authorization, fresh read, verification, stop-after-error, partial failure, and every required safety argument |
 | `mcp-surfaces` | for each `--tool`: declared and new or changed against `--base-ref`, closed schema, annotations set with `openWorldHint=false`, exactly one `call_tool` key mapping to exactly one existing `TestyService` method, exactly one public `TestyMcpClient` caller (new tool: the derived name; changed tool: the preserved name), the `--capability` pair in `capabilities()`, updated `tests/test_server.py` contracts, `.mcp.json` still single-keyed on `api`, removed tools unreferenced, no alias or deprecated surface |
-| `changed-paths` | `skill-only` never touches `testy-mcp/**` or `.mcp.json`; the release phase stays inside the scope's allowed paths |
+| `changed-paths` | `skill-only` never touches `.mcp.json` or `testy-mcp/**` except `testy-mcp/tests/**`; runtime/config changes remain forbidden; the release phase stays inside the scope's allowed paths |
 | `docs` | the README skill table row and the `$testy-<name>` autocomplete mention |
 | `versions` | plugin patch raised by exactly 1, plugin and marketplace identity equal, `skill-only` package version and `uv.lock` unchanged, `mcp-extension` package patch raised by exactly 1 with a matching `uv.lock`, README and `pyproject.toml` tool counts equal to the catalog in **both** scopes, and the current-release values of `AGENTS.md` and `README.md` |
 | `changelog` | the latest heading is the new plugin version, the entry states the plugin and package versions, and the tag `v<plugin version>` does not exist yet |
@@ -208,12 +208,14 @@ The authoring gate is itself covered by `unittest` fixtures in `skills/testy-cre
 
 | Scope | Version changes | Allowed diff |
 | --- | --- | --- |
-| `skill-only` | plugin patch +1 | `skills/**`, `README.md`, `CHANGELOG.md`, `AGENTS.md`, `.gitignore`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` |
-| `mcp-extension` | package patch +1 and plugin patch +1 | the `skill-only` set plus `.mcp.json`, `testy-mcp/pyproject.toml`, `testy-mcp/uv.lock`, `testy-mcp/testy_mcp/**`, `testy-mcp/tests/**` |
+| `skill-only` | plugin patch +1 | `skills/**`, `README.md`, `CHANGELOG.md`, `AGENTS.md`, `.gitignore`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `package.json`, `extensions/**`, `.github/**`, `testy-mcp/tests/**` |
+| `mcp-extension` | package patch +1 and plugin patch +1 | the `skill-only` set plus `.mcp.json`, `testy-mcp/pyproject.toml`, `testy-mcp/uv.lock`, `testy-mcp/testy_mcp/**` |
 
 The allowed diff is checked with rename detection: a relocation inside the allowed paths counts as its new path only, so moving a file into `skills/` never reads as a change outside the scope, while a deletion without a counterpart is still a change and is checked. The draft-phase guard on `testy-mcp/**` keeps the expanded view, so a file moved out of the package cannot hide behind its old path.
 
 The authoring workflow and its gate are themselves shipped contributor skills under `skills/testy-create-skill/**` and `skills/testy-case-replay/**`, so they need no separate allowance: a canon change ships in the same release commit as the skill it governs. A contributor skill still obeys the release rules — a user-visible change raises the plugin patch — and its diffs are ordinary `skills/**` diffs.
+
+Test-only changes under `testy-mcp/tests/**` may accompany a `skill-only` release and do not change the package version or `uv.lock`. MCP runtime or package configuration changes remain `mcp-extension` changes and require both version bumps.
 
 One release commit carries the version bumps, the `CHANGELOG.md` entry, the current-release values, and the shipped change. It is tagged with an annotated `v<plugin version>`; the tag is never moved, recreated, or reused, and the release is never pushed by this workflow.
 

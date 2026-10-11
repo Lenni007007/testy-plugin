@@ -796,16 +796,21 @@ class DraftGateTests(GateTestCase):
         self.assertEqual(report.errors, [])
         self.assertIn("tool-catalog", report.checks)
 
-    def test_skill_only_draft_blocks_a_package_change(self) -> None:
+    def test_skill_only_allows_package_tests_but_blocks_package_code(self) -> None:
         self.build("skill-only")
-        _write(self.root, "testy-mcp/testy_mcp/_service.py", '"""changed"""\n')
+        _write(self.root, "testy-mcp/tests/test_server.py", '"""changed tests"""\n')
 
+        report = self.report("skill-only")
+        self.assertFalse(any(error.startswith("changed-paths:") for error in report.errors))
+
+        _write(self.root, "testy-mcp/testy_mcp/_service.py", '"""changed"""\n')
         self.assertIn("skill-only must not change the MCP package", self.errors("skill-only"))
 
 
 class SkillOnlyReleaseTests(GateTestCase):
     def test_skill_only_release_is_ready(self) -> None:
         self.build("skill-only")
+        _write(self.root, "testy-mcp/tests/test_server.py", '"""changed tests"""\n')
 
         report = self.report("skill-only", phase="release")
 

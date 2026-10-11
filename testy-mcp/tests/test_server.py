@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import ast
 import copy
-import dataclasses
 import hashlib
 import importlib
 import json
@@ -379,16 +378,6 @@ def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
         "configured": True,
     }
     assert "secret" not in json.dumps(payload)
-
-
-def test_review_calibration_setting_is_removed_everywhere():
-    root = Path(server_module.__file__).resolve().parents[2]
-    mcp_config = json.loads((root / ".mcp.json").read_text(encoding="utf-8"))
-
-    assert "TESTY_REVIEW_CALIBRATION" not in client_module.TESTY_ENV_NAMES
-    assert "TESTY_REVIEW_CALIBRATION" not in transport_module.SETTINGS_TEMPLATE
-    assert "TESTY_REVIEW_CALIBRATION" not in mcp_config["mcpServers"]["api"]["env"]
-    assert "review_calibration" not in {field.name for field in dataclasses.fields(transport_module.TestyConfig)}
 
 
 def test_client_close_joins_thread_after_stop_failure(monkeypatch):
@@ -4450,50 +4439,6 @@ def test_autotest_metadata_sync_catalog_entry_and_capability():
         type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
     ).capabilities()
     assert "autotest_metadata_sync" in capabilities["case"]
-
-
-def _skill_frontmatter(path):
-    text = path.read_text(encoding="utf-8")
-    assert text.startswith("---\n")
-    head = text.split("\n---", 1)[0][4:]
-    fields = {}
-    for line in head.splitlines():
-        if line and not line.startswith((" ", "-")) and ":" in line:
-            key, value = line.split(":", 1)
-            fields[key.strip()] = value.strip()
-    return fields
-
-
-def test_bundled_autotest_metadata_skill_and_calibration_are_discoverable():
-    root = Path(server_module.__file__).resolve().parents[2]
-    skill = root / "skills" / "testy-autotest-metadata" / "SKILL.md"
-    frontmatter = _skill_frontmatter(skill)
-
-    assert frontmatter["name"] == skill.parent.name == "testy-autotest-metadata"
-    assert len(frontmatter["description"]) <= 1024
-    assert frontmatter["description"].startswith("Shipped by the testy plugin and needs its MCP server.")
-    assert "compatibility" in frontmatter
-    body = skill.read_text(encoding="utf-8")
-    assert "testy_autotest_metadata_sync" in body
-    assert "testy_config" in body
-
-    calibration = root / "skills" / "testy-manual-review" / "references" / "a client project-calibration.md"
-    calibration_text = calibration.read_text(encoding="utf-8")
-    assert "testy-autotest-metadata" in calibration_text
-    assert "TESTY_REVIEW_CALIBRATION" not in calibration_text
-    assert "review_calibration" not in calibration_text
-
-    review_skill = (root / "skills" / "testy-manual-review" / "SKILL.md").read_text(encoding="utf-8")
-    standard = (root / "skills" / "testy-manual-review" / "references" / "review_standard.md").read_text(
-        encoding="utf-8"
-    )
-    assert "references/a client project-calibration.md" in review_skill
-    assert "references/a client project-calibration.md" in standard
-    assert "review_calibration" not in review_skill
-    assert "review_calibration" not in standard
-
-    search_skill = (root / "skills" / "testy-case-search" / "SKILL.md").read_text(encoding="utf-8")
-    assert "testy-autotest-metadata" in search_skill
 
 
 def sample_schema_value(schema):

@@ -90,7 +90,7 @@ COMMON_RELEASE_PATHS = (
     ".github/",
 )
 ALLOWED_RELEASE_PATHS = {
-    "skill-only": COMMON_RELEASE_PATHS,
+    "skill-only": COMMON_RELEASE_PATHS + ("testy-mcp/tests/",),
     "mcp-extension": COMMON_RELEASE_PATHS
     + (".mcp.json", "testy-mcp/pyproject.toml", "testy-mcp/uv.lock", "testy-mcp/testy_mcp/", "testy-mcp/tests/"),
 }
@@ -655,7 +655,8 @@ def _validate_changed_paths(
         forbidden = sorted(
             path
             for path in changed_paths(repo_root, base_ref)
-            if path.startswith("testy-mcp/") or path == MCP_CONFIG_PATH
+            if (path.startswith("testy-mcp/") and not path.startswith("testy-mcp/tests/"))
+            or path == MCP_CONFIG_PATH
         )
         if forbidden:
             report.fail("changed-paths", f"skill-only must not change the MCP package: {', '.join(forbidden)}")

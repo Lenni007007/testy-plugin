@@ -1,6 +1,6 @@
 ---
 name: testy-case-search
-description: Shipped by the testy plugin and needs its MCP server. Search Testy cases for one mode: `manual`, `auto`, or a project label named in the request. Manual and auto are semantic lifecycle roles resolved from the project's full label dictionary; project-label mode uses the exact requested project name. Reports case IDs, suites, titles, creators, and a cross-check with the automation codebase when it is present. Read-only.
+description: Shipped by the testy plugin and needs its MCP server. Search Testy cases for one mode: `manual`, `auto`, or a project label named in the request. Manual and auto are semantic lifecycle roles resolved from the project's full label dictionary; project-label mode uses the exact requested project name. Reports case IDs, suites, titles, creators, and an optional codebase cross-check. Read-only. Use when a user asks to list Testy cases by lifecycle role or project label, or to find automation candidates.
 compatibility: Requires the testy plugin: its MCP server provides the case, label, suite, history, and coverage tools this skill calls.
 ---
 
@@ -10,7 +10,7 @@ Return Testy cases for one of three modes. This skill only reads Testy: never ad
 
 ## Input
 
-Accept exactly one mode; every other parameter is optional and mode-scoped:
+Accept exactly one required mode; the Testy query parameters remain optional and mode-scoped. The codebase cross-check is also optional, and `--decorator` is required only if that cross-check is run; it is not needed to read cases through MCP.
 
 | Mode | Criterion | Author filter |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ The status words above name canonical roles, not fixed label names: the project 
 | `--include-mine` | `manual` | disable that filter for `manual` |
 | `--limit <n>` | all | cap the printed list; counting still covers the whole result |
 | `--codebase <path>` | all | automation-codebase root for the binding cross-check; default is the working directory |
-| `--decorator <name>` | all | decorator that binds a case to its autotest in that codebase; default `apply_decorator` |
+| `--decorator <name>` | optional cross-check | confirmed binding marker; required only when invoking the optional scanner, not for reading Testy through MCP |
 
 Refuse an ambiguous request instead of guessing: no mode or more than one mode word, an unknown mode, the project-label mode without a label name or with a `manual`-only parameter, both suite forms at once, an author or `--include-mine` outside `manual`, or a `manual` run with neither the current user's login nor `--include-mine`. Name the exact missing input and ask for it: never drop a parameter, substitute a mode, or guess a suite or a label to make the run succeed.
 
@@ -72,6 +72,16 @@ Read the connection context with `testy_config` before the first call. If `confi
 
 A name the project dictionary does not contain is not a filter to drop: `testy_case_list` rejects it with the exact `not_found` code and a `Labels not found: <name>` message. Report that code and message and stop; an unknown label never turns into an empty result.
 
+The optional binding cross-check runs through the bundled `scripts/case_bindings.py` (resolve it against this skill's directory). It uses only the standard library and supports Python files under `<codebase>/tests/**/*.py`, extracting numeric case IDs from the confirmed marker's arguments.
+
+Before running it, confirm that the codebase is available and sufficiently complete, that its Python `tests/` tree is accessible, and that the binding marker and numeric ID form are supported. Determine the marker from available project instructions and a real binding example; never guess it. If any of these conditions is unconfirmed, skip the cross-check and state the reason and checked scope.
+
+```
+python3 "<skill root>/scripts/case_bindings.py" --codebase <project root> --decorator <confirmed name>
+```
+
+It prints JSON with the Testy case IDs found under that tree and `"tests_dir": false` when the tree is absent. An empty `case_ids` result does not establish that no autotest exists. If the codebase, supported layout, completeness, or marker cannot be confirmed, skip the cross-check and state the reason and checked scope.
+
 ## Workflow
 
 1. Resolve the mode per the rules above and the project the run is scoped to; when the request names a project, pass its id as `project_id` to every tool call instead of letting the configured default decide.
@@ -79,7 +89,7 @@ A name the project dictionary does not contain is not a filter to drop: `testy_c
 3. Read the candidates through `testy_case_list`: pass the actual uniquely resolved project label name for the selected role or the requested project label, the suite filter when one is given, `page_size` up to 200, and the next page until `next_page` is empty. Keep the count of cases read with the probe label and report `labels_resolved`.
 4. Filter locally, because a label filter is a union: drop archived cases and every case whose `labels` fail the mode criterion.
 5. In `manual` without `--include-mine`, resolve each surviving candidate's creator through `testy_case_history` and drop the cases created by the current user, keeping their IDs for the report.
-6. Cross-check the codebase with the bundled script: a candidate whose ID is already bound there is not a candidate. Report those separately as label lag, because the plugin's `testy-autotest-metadata` skill owns Testy metadata synchronization; this skill never relabels a case. When the codebase has no `tests/` tree, report the cross-check as skipped.
+6. Optionally cross-check the codebase only after confirming its relevant scope and completeness, an accessible Python `<codebase>/tests/**/*.py` tree, the supported numeric case-ID form, and the exact binding marker from available instructions plus a real binding example. If any condition is unconfirmed, skip and report the reason and checked scope. Run the scanner with the confirmed marker; positively found binding IDs are excluded from candidates and reported as metadata lag. Neither `tests_dir: false` nor an empty result proves that no autotest exists; the scanner checks IDs, not exact `auto_name` parity.
 7. Render the report exactly as the standard in `references/case_search_standard.md` requires; the standard also defines the gates a result must pass before it is reported. Back an empty result with `testy_case_stats` (`group_by="label"`) in one call, never with a sweep of the whole project.
 8. When the user chooses a case, hand its ID to the plugin's `testy-autotest-metadata` skill for the metadata binding; this skill never starts authoring and never writes to Testy.
 
@@ -95,7 +105,6 @@ Report in Russian, shaped by `references/case_search_standard.md`: the mode crit
 - Never report an empty result without the count of cases read and the label distribution behind it, and never page the whole project to obtain that distribution: `testy_case_stats` answers it in one call.
 - Never let a run answer for the configured project when the request names another one: pass `project_id` explicitly, and report the project the answer is about.
 - Never retry a failed call automatically, and never finish the run through another transport, client, or cache.
-
 ## Related Sources
 
 - `references/case_search_standard.md`
