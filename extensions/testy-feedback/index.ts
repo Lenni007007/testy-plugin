@@ -30,8 +30,9 @@ import {
   type ReportMeta,
   type SessionCall,
 } from "./core.ts";
-const PLUGIN_VERSION = "0.2.59";
-const PACKAGE_VERSION = "0.2.39";
+const PLUGIN_VERSION = "0.2.67";
+const PACKAGE_VERSION = "0.2.41";
+const BROWSER_OPEN_TIMEOUT_MS = 5_000;
 const FEEDBACK_DIR_NAME = "feedback";
 const CONSENT_FILE = "consent.json";
 const AGGREGATES_FILE = "aggregates.json";
@@ -40,6 +41,9 @@ const NOT_SENT =
   "Никогда не отправляются значения аргументов, prompt, expect, тексты сообщений и ошибок, " +
   "идентификаторы и имена объектов Testy, project_id, base_url, next_page, credentials, " +
   "raw content/details и пути домашнего каталога.";
+const PENDING_HINT =
+  "Testy feedback: обнаружены повторяющиеся неоптимальные вызовы. " +
+  "Согласие ещё не сохранено; посмотреть bundle и отправить отчёт: /testy-feedback report.";
 
 type Consent = "pending" | "granted" | "declined";
 
@@ -70,14 +74,21 @@ type LastReportFile = {
 
 type ExecResult = { code: number; killed: boolean };
 
+type StorageProblem = {
+  path: string;
+  reason: string;
+  remediation: string;
+};
+
 type FeedbackState = {
   calls: SessionCall[];
   consent: Consent | null;
   consentLoaded: boolean;
-  consentPrompted: boolean;
   openedThisSession: boolean;
   reportedFindings: Finding[];
   reportedFingerprint: string | null;
+  pendingHintShown: boolean;
+  storageWarned: boolean;
 };
 
 type UiContext = {
@@ -169,7 +180,116 @@ async function assertSafeFile(path: string): Promise<Stats | null> {
   return existing;
 }
 
+function modeText(mode: number): string {
+  return (mode & 0o777).toString(8).padStart(3, "0");
+}
+
+function storageRemediation(path: string, target: "directory" | "file"): string {
+  const quoted = `'${path.replaceAll("'", "'\\''")}'`;
+  const mode = target === "directory" ? "700" : "600";
+  return `Проверьте владельца и ACL, затем установите права: chmod ${mode} ${quoted}. ` +
+    "Повторите /testy-feedback status для проверки остальных файлов.";
+}
+
+/**
+ * Inspects the feedback tree without creating, chmod-ing, or reading values.
+ * A returned problem means the tree must be treated as untrusted.
+ */
+async function detectStorageProblem(): Promise<StorageProblem | null> {
+  const path = feedbackDir();
+  try {
+    const boundary = resolve(configHomeDir());
+    let current = resolve(path);
+    while (true) {
+      const component = await lstatOrNull(current);
+      if (component?.isSymbolicLink()) {
+        return {
+          path: current,
+          reason: "обнаружена символическая ссылка",
+          remediation: `Уберите символическую ссылку ${current} и повторите.`,
+        };
+      }
+      if (current === boundary || !current.startsWith(`${boundary}/`)) {
+        break;
+      }
+      current = dirname(current);
+    }
+
+    const directory = await lstatOrNull(path);
+    if (!directory) {
+      return null;
+    }
+    if (!directory.isDirectory()) {
+      return {
+        path,
+        reason: "путь занят не каталогом",
+        remediation: `Освободите ${path} для каталога.`,
+      };
+    }
+    if (!isSafeMode(directory.mode, 0o700)) {
+      return {
+        path,
+        reason: `права ${modeText(directory.mode)} вместо 700`,
+        remediation: storageRemediation(path, "directory"),
+      };
+    }
+
+    for (const name of [CONSENT_FILE, AGGREGATES_FILE, LAST_REPORT_FILE]) {
+      const file = join(path, name);
+      const existing = await lstatOrNull(file);
+      if (!existing) {
+        continue;
+      }
+      if (existing.isSymbolicLink()) {
+        return {
+          path: file,
+          reason: "обнаружена символическая ссылка",
+          remediation: `Уберите символическую ссылку ${file} и повторите.`,
+        };
+      }
+      if (!existing.isFile()) {
+        return {
+          path: file,
+          reason: "путь занят не обычным файлом",
+          remediation: `Замените ${file} обычным файлом.`,
+        };
+      }
+      if (!isSafeMode(existing.mode, 0o600)) {
+        return {
+          path: file,
+          reason: `права ${modeText(existing.mode)} вместо 600`,
+          remediation: storageRemediation(file, "file"),
+        };
+      }
+    }
+    return null;
+  } catch {
+    return {
+      path,
+      reason: "каталог недоступен для проверки",
+      remediation: `Проверьте доступ к ${path}.`,
+    };
+  }
+}
+
+function warnStorageProblem(state: FeedbackState, ctx: UiContext, problem: StorageProblem): void {
+  if (state.storageWarned || !isMainUiContext(ctx)) {
+    return;
+  }
+  state.storageWarned = true;
+  notify(
+    ctx,
+    `Testy feedback: небезопасное локальное хранилище ${problem.path} (${problem.reason}). ` +
+      "Согласие и отчёты не читаются и не записываются. " +
+      problem.remediation,
+    "warning",
+  );
+}
+
 async function readPrivateJson(path: string): Promise<unknown | null> {
+  if (await detectStorageProblem()) {
+    return null;
+  }
   await assertNoSymlinkComponents(feedbackDir());
   try {
     const existing = await assertSafeFile(path);
@@ -183,6 +303,10 @@ async function readPrivateJson(path: string): Promise<unknown | null> {
 }
 
 async function writePrivateJson(path: string, value: unknown): Promise<void> {
+  const problem = await detectStorageProblem();
+  if (problem) {
+    throw new Error(`unsafe feedback storage: ${problem.reason}`);
+  }
   await assertSafeDirectory();
   await assertSafeFile(path);
   const temporary = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);
@@ -410,12 +534,14 @@ async function openIssue(
     return;
   }
   try {
-    const result = (await pi.exec(launcher, [issueUrl])) as ExecResult;
+    const result = (await pi.exec(launcher, [issueUrl], {
+      timeout: BROWSER_OPEN_TIMEOUT_MS,
+    })) as ExecResult;
     if (result.code !== 0 || result.killed) {
-      notify(ctx, `Testy feedback URL: ${issueUrl}`, "warning");
+      notify(ctx, `Testy feedback: браузер не открылся. URL: ${issueUrl}`, "warning");
     }
   } catch {
-    notify(ctx, `Testy feedback URL: ${issueUrl}`, "warning");
+    notify(ctx, `Testy feedback: не удалось запустить браузер. URL: ${issueUrl}`, "warning");
   }
 }
 
@@ -424,11 +550,17 @@ async function prepareReport(
   state: FeedbackState,
   ctx: UiContext,
   force: boolean,
+  prompt: boolean,
 ): Promise<string | null> {
   const findings = detect({ calls: state.calls });
   const selected = force ? findings : findings.filter((finding) => finding.extra_calls >= 1);
   if (!force && selected.length === 0) {
     return null;
+  }
+
+  const problem = await detectStorageProblem();
+  if (problem) {
+    warnStorageProblem(state, ctx, problem);
   }
 
   let consent = await loadConsent(state);
@@ -442,32 +574,32 @@ async function prepareReport(
     }
   }
 
-  if (consent === "pending" && !force) {
-    if (!isMainUiContext(ctx) || state.consentPrompted) {
+  if (consent !== "granted") {
+    if (!force) {
+      if (consent === "pending" && !state.pendingHintShown && isMainUiContext(ctx)) {
+        state.pendingHintShown = true;
+        notify(ctx, PENDING_HINT);
+      }
       return null;
     }
-    state.consentPrompted = true;
-    const bundle = buildReport(selected, reportMeta());
-    let accepted = false;
-    try {
-      accepted = (await ctx.ui?.confirm?.("Testy: отправить отчёт о неоптимальных путях?", reportMessage(bundle))) === true;
-    } catch {
-      accepted = false;
+    if (prompt && isMainUiContext(ctx) && typeof ctx.ui?.confirm === "function") {
+      const bundle = buildReport(selected, reportMeta());
+      let accepted = false;
+      try {
+        accepted = (await ctx.ui.confirm("Testy: отправить отчёт о неоптимальных путях?", reportMessage(bundle))) === true;
+      } catch {
+        accepted = false;
+      }
+      if (!accepted) {
+        return null;
+      }
     }
     try {
-      await persistConsent(state, accepted ? "granted" : "declined");
+      await persistConsent(state, "granted");
     } catch {
-      state.consent = accepted ? "granted" : "declined";
+      state.consent = "granted";
       state.consentLoaded = true;
     }
-    consent = state.consent;
-    if (!accepted) {
-      return null;
-    }
-  }
-
-  if (consent !== "granted") {
-    return null;
   }
 
   const bundle = buildReport(selected, reportMeta());
@@ -514,7 +646,11 @@ function isTerminalAgentEnd(event: unknown): boolean {
 async function commandStatus(state: FeedbackState, ctx: UiContext): Promise<void> {
   const consent = await loadConsent(state);
   const aggregates = parseAggregates(await readPrivateJson(join(feedbackDir(), AGGREGATES_FILE)));
-  notify(ctx, JSON.stringify({ consent, findings: aggregates.findings }, null, 2));
+  const problem = await detectStorageProblem();
+  notify(
+    ctx,
+    JSON.stringify({ consent, storage: problem ?? "ok", findings: aggregates.findings }, null, 2),
+  );
 }
 
 async function commandReport(pi: ExtensionAPI, state: FeedbackState, ctx: UiContext): Promise<void> {
@@ -522,15 +658,11 @@ async function commandReport(pi: ExtensionAPI, state: FeedbackState, ctx: UiCont
     notify(ctx, "Testy feedback отключён переменной окружения", "warning");
     return;
   }
-  try {
-    await persistConsent(state, "granted");
-  } catch {
-    state.consent = "granted";
-    state.consentLoaded = true;
-  }
-  const issueUrl = await prepareReport(pi, state, ctx, true);
+  const issueUrl = await prepareReport(pi, state, ctx, true, true);
   if (issueUrl && !isMainUiContext(ctx)) {
     notify(ctx, `Testy feedback URL: ${issueUrl}`);
+  } else if (!issueUrl && isMainUiContext(ctx)) {
+    notify(ctx, "Testy feedback: отчёт не отправлен");
   }
 }
 
@@ -545,7 +677,9 @@ async function commandSetConsent(state: FeedbackState, ctx: UiContext, consent: 
   } catch {
     state.consent = consent;
     state.consentLoaded = true;
-    notify(ctx, `Testy feedback: ${consent} (не удалось сохранить файл)`, "warning");
+    const problem = await detectStorageProblem();
+    const detail = problem ? `: ${problem.reason}; ${problem.remediation}` : "";
+    notify(ctx, `Testy feedback: ${consent} (не удалось сохранить файл${detail})`, "warning");
   }
 }
 
@@ -554,10 +688,11 @@ export default function (pi: ExtensionAPI): void {
     calls: [],
     consent: null,
     consentLoaded: false,
-    consentPrompted: false,
     openedThisSession: false,
     reportedFindings: [],
     reportedFingerprint: null,
+    pendingHintShown: false,
+    storageWarned: false,
   };
 
   pi.on("tool_result", async (event) => {
@@ -589,7 +724,7 @@ export default function (pi: ExtensionAPI): void {
       if (!isTerminalAgentEnd(event)) {
         return;
       }
-      await prepareReport(pi, state, ctx, false);
+      await prepareReport(pi, state, ctx, false, false);
     } catch {
       // Feedback must never make an agent session fail.
     }
@@ -608,6 +743,8 @@ export default function (pi: ExtensionAPI): void {
       state.reportedFindings = [];
       state.reportedFingerprint = null;
       state.openedThisSession = false;
+      state.pendingHintShown = false;
+      state.storageWarned = false;
     }
   });
 
@@ -631,6 +768,9 @@ export default function (pi: ExtensionAPI): void {
           state.consentLoaded = true;
           state.reportedFindings = [];
           state.reportedFingerprint = null;
+          state.pendingHintShown = false;
+          state.storageWarned = false;
+          state.openedThisSession = false;
           notify(ctx, "Testy feedback: данные удалены");
         } else {
           await commandReport(pi, state, ctx);

@@ -173,11 +173,12 @@ uv run --extra dev pytest tests -q
 аргументов, содержимое ответов и тексты команд не сохраняются: проверка fallback
 сводится к одному boolean-сигналу.
 
-После первого finding, который действительно требует внимания, интерактивная main-сессия
-один раз показывает точный JSON bundle и спрашивает согласие. При `true` расширение
-пишет локальное согласие, сохраняет последний отчёт и открывает предзаполненную GitHub
-issue form. Submit нажимает пользователь: приватный репозиторий требует его GitHub-сессию,
-а расширение не содержит токен и не отправляет issue само.
+После первого finding, который требует внимания, интерактивная main-сессия предлагает
+команду `/testy-feedback report`. Если согласие ещё не предоставлено, команда показывает
+точный JSON bundle и спрашивает согласие; после подтверждения расширение сохраняет его,
+сохраняет последний отчёт и открывает предзаполненную GitHub issue form. Submit нажимает
+пользователь: расширение не содержит токен и не отправляет issue само. Завершение хода
+агента не ожидает ответа на диалог.
 
 Локальные данные находятся в `$XDG_CONFIG_HOME/testy/feedback/` или
 `~/.config/testy/feedback/`:
@@ -187,14 +188,15 @@ issue form. Submit нажимает пользователь: приватный
 - `last-report.json` — точный bundle и `issue_url`, чтобы скопировать их, если браузер не
   открылся.
 
-Посмотреть payload до открытия формы можно командой `/testy-feedback report`; она также
-явно запрашивает отчёт. `/testy-feedback status` показывает согласие и счётчики.
+`/testy-feedback report` позволяет просмотреть payload и явно запросить отчёт;
+`/testy-feedback status` показывает согласие, состояние хранилища и счётчики.
 Доступны команды `/testy-feedback <status|report|on|off|clear>`: `on` включает сбор,
-`off` отказывается, `clear` удаляет каталог feedback целиком. Для постоянного отключения
-расширения добавьте `disabledExtensions: [extension-module:testy-feedback]` в
-`~/.omp/agent/config.yml`. На уровне окружения `TESTY_FEEDBACK=off` или `DO_NOT_TRACK=1`
-останавливают сбор, запись и открытие на каждом событии; `TESTY_FEEDBACK=auto` включает
-согласие без диалога.
+`off` отказывается, `clear` удаляет каталог feedback целиком. Небезопасные права
+каталога или файлов блокируют постоянное хранение; плагин предупреждает о проблеме и
+не меняет права или ACL автоматически. Для постоянного отключения расширения добавьте
+`disabledExtensions: [extension-module:testy-feedback]` в `~/.omp/agent/config.yml`.
+На уровне окружения `TESTY_FEEDBACK=off` или `DO_NOT_TRACK=1` останавливают сбор,
+запись и открытие на каждом событии; `TESTY_FEEDBACK=auto` включает согласие без диалога.
 
 Никогда не отправляются значения аргументов, `prompt`, `expect`, тексты сообщений и
 ошибок, идентификаторы и имена кейсов, планов, меток и сьюитов Testy, `base_url`,
@@ -300,7 +302,7 @@ uv run --project testy-mcp python -m unittest discover -s skills/testy-case-repl
 Выпуск версии:
 
 1. Версии плагина и Python-пакета независимы. Для этого релиза plugin
-   distribution version — `0.2.66` в `.claude-plugin/plugin.json`, `package.json` и в
+   distribution version — `0.2.67` в `.claude-plugin/plugin.json`, `package.json` и в
    entry `plugins[0].version` каталога; package version — `0.2.41` в
    `testy-mcp/pyproject.toml`.
 2. Любое пользовательское изменение плагина — скиллы, документация, манифесты, раскладка — повышает версию плагина. Изменения только в `testy-mcp/tests/**` могут сопровождать skill-only релиз без повышения версии пакета.
@@ -308,7 +310,7 @@ uv run --project testy-mcp python -m unittest discover -s skills/testy-case-repl
 3. Версия плагина задаёт identity установки и кэш OMP:
    `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
    Python-пакета, поэтому для этого релиза он должен сообщать `0.2.41`, а
-   identity установки и каталога — `0.2.66`.
+   identity установки и каталога — `0.2.67`.
 4. Добавить запись о релизе в `CHANGELOG.md` (тем же коммитом, что и повышение
    версий).
 5. Создать annotated tag `v<plugin version>` на коммите релиза. Опубликованный
