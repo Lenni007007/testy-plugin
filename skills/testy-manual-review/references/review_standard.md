@@ -4,7 +4,7 @@ Review standard for manual Testy cases before their automation or execution plan
 
 The reviewer decides whether a case states one reproducible user-visible behavior, supplies sufficient execution context, and produces an observable result. Review the current case body together with its history and plan-test comments.
 
-This standard is general. Apply local conventions only when they are confirmed by instructions available for the project being reviewed.
+This standard is general. Apply local conventions only when they are confirmed by instructions available for the project being reviewed. A project calibration supplied with the skill is such confirmation; it never overrides the current case body, the severity scale, or the output format.
 
 ## Rules
 

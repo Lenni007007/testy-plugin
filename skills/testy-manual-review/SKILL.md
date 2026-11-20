@@ -24,9 +24,10 @@ When the input is a testcase ID and it appears in several plans, state which res
 Read before forming findings:
 
 - `references/review_standard.md` — the general review standard, severity scale, and mandatory output format;
+- `references/a client project-calibration.md` — the optional project calibration; read it only when the reviewed plan belongs to the `a client project` project. It supplies the project vocabulary, reference model, baseline findings, and analog axes. For any other project, use the general standard alone;
 - the `testy-case-contract` skill — canonical field meanings, status-label lifecycle, and user-facing links.
 
-Available instructions for the reviewed project may be used only as confirmed additional evidence; no consumer checkout or project calibration is required.
+Available instructions for the reviewed project may be used only as confirmed additional evidence; no consumer checkout is required. The bundled `a client project` calibration is optional and applies only to that project.
 
 ## Testy access
 
@@ -47,9 +48,9 @@ Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, ne
 ## Workflow
 
 1. Read the connection context with `testy_config`, resolve the supplied ID, and load the selected plan-test or testcase bundle. For the default plan-wide comparison, page `testy_plan_tests_list` with its `plan_id`, `project_id`, and `direct=true` until `next_page` is empty, then fetch every current case body with `testy_case_get`; keep bundle history and comment limits bounded unless more is explicitly needed.
-2. Read the review standard and `testy-case-contract`; the standard defines findings, severities, and output, while the contract owns field meanings, lifecycle, and canonical links.
+2. Read the review standard, the applicable project calibration, and `testy-case-contract`; the standard defines findings, severities, and output, while the contract owns field meanings, lifecycle, and canonical links.
 3. Treat the current case body as the specification and history or plan-test comments as context; report a conflict between them as a question to the owner.
-4. Compare the target with every current direct case in the same Testy plan by default; use a suite or explicit case set only when the user defines that scope. Also find analogs outside the plan through project-wide case-name search using the `project_id` returned by `testy_review_bundle`.
+4. Compare the target with every current direct case in the same Testy plan by default; use a suite or explicit case set only when the user defines that scope. Also find analogs outside the plan through project-wide case-name search using the `project_id` returned by `testy_review_bundle`; when the calibration applies, use its analog axes for the series comparison.
 5. Assess title and scope, preconditions and data, steps and expected results, repeatability and cleanup, and applicable test-design techniques. Report the case's actual labels as-is; do not inspect the automation codebase and do not propose metadata changes.
 6. Render the review in the mandatory layout, then deliver findings as an interactive fix list and collect the user's selection before any write.
 7. Before each write, perform a fresh read of the current case to obtain its `expected_version`; present the exact before/after text, update only selected fields through `testy_case_update`, preserve step ids and attachments, and verify each changed case with a GET.
@@ -70,6 +71,7 @@ Use the exact Russian report layout in `references/review_standard.md`, includin
 ## Related Sources
 
 - `references/review_standard.md`
+- `references/a client project-calibration.md` — project vocabulary, reference model, baseline findings, and analog axes for `a client project`
 - `testy-case-contract` — canonical Testy field, lifecycle, and link contract
 - instructions for the current project, only when available and used as confirmed additional evidence
 - `testy-review-finish` — the plugin skill that closes a reviewed case through the project-resolved `manual_unreviewed` → `reviewed` transition and the plan-test status
