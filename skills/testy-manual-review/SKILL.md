@@ -15,17 +15,19 @@ Accept either:
 - a Testy **plan-test record ID** — the value shown for a testcase inside a test plan (for example `20271`);
 - a **testcase ID** (for example `3685`).
 
+Optionally, the request may name a `rules_root` directory with external review rules. When supplied, the directory must contain a non-empty `review_standard.md`; `calibration.md` is optional. The skill never assumes a default consumer path.
+
 Resolve the input through `testy_review_bundle`: pass `plan_test_id` for one plan-test record, or `case_id` for one testcase. The bundle returns the selected record and bounded plan membership (default `max_cases=100`); do not treat its `tests[]` slice as complete. For the default comparison, read every direct plan-test record with `testy_plan_tests_list` (`plan_id`, `project_id`, `direct=true`) and fetch each current case body with `testy_case_get`. Use a suite or explicit case set only when the user defines that scope. The bundle is not a project-wide loader.
 
 When the input is a testcase ID and it appears in several plans, state which resolved plan was used.
 
 ## Required Context
 
-Read before forming findings:
+Resolve the rule sources before forming findings:
 
-- `references/review_standard.md` — the general review standard, severity scale, and mandatory output format;
-- `references/a client project-calibration.md` — the optional project calibration; read it only when the reviewed plan belongs to the `a client project` project. It supplies the project vocabulary, reference model, baseline findings, and analog axes. For any other project, use the general standard alone;
-- the `testy-case-contract` skill — canonical field meanings, status-label lifecycle, and user-facing links.
+- When the request supplies `rules_root`, read `<rules_root>/review_standard.md` and, when present, `<rules_root>/calibration.md`. These files replace the bundled references; do not merge them.
+- Otherwise read `references/review_standard.md` and, only when the reviewed plan belongs to the `a client project` project, `references/a client project-calibration.md`.
+- Read the `testy-case-contract` skill — canonical field meanings, status-label lifecycle, and user-facing links.
 
 Available instructions for the reviewed project may be used only as confirmed additional evidence; no consumer checkout is required. The bundled `a client project` calibration is optional and applies only to that project.
 
@@ -48,7 +50,7 @@ Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, ne
 ## Workflow
 
 1. Read the connection context with `testy_config`, resolve the supplied ID, and load the selected plan-test or testcase bundle. For the default plan-wide comparison, page `testy_plan_tests_list` with its `plan_id`, `project_id`, and `direct=true` until `next_page` is empty, then fetch every current case body with `testy_case_get`; keep bundle history and comment limits bounded unless more is explicitly needed.
-2. Read the review standard, the applicable project calibration, and `testy-case-contract`; the standard defines findings, severities, and output, while the contract owns field meanings, lifecycle, and canonical links.
+2. Resolve the rule sources as described in Required Context, then read `testy-case-contract`; the resolved rules define findings, severities, and output, while the contract owns field meanings, lifecycle, and canonical links.
 3. Treat the current case body as the specification and history or plan-test comments as context; report a conflict between them as a question to the owner.
 4. Compare the target with every current direct case in the same Testy plan by default; use a suite or explicit case set only when the user defines that scope. Also find analogs outside the plan through project-wide case-name search using the `project_id` returned by `testy_review_bundle`; when the calibration applies, use its analog axes for the series comparison.
 5. Assess title and scope, preconditions and data, steps and expected results, repeatability and cleanup, and applicable test-design techniques. Report the case's actual labels as-is; do not inspect the automation codebase and do not propose metadata changes.
@@ -61,15 +63,17 @@ When reporting a manual testcase link, build it from the resolved IDs and the co
 
 ## Output
 
-Use the exact Russian report layout in `references/review_standard.md`, including the case labels, plan comparison, analog comparison, findings, the conclusion, and the interactive fix-selection prompt. Do not add a service preamble.
+Use the exact report layout defined by the resolved review standard, including the case labels, plan comparison, analog comparison, findings, the conclusion, and the interactive fix-selection prompt. If the resolved standard omits a layout, use the bundled `references/review_standard.md` layout. Do not add a service preamble.
 
 ## Rules
 
+- Never assume or hardcode a consumer rules path; use `rules_root` only when the request supplies it. A supplied directory that is missing, unreadable, or lacks a non-empty `review_standard.md` is an error: report it and stop. Do not merge external rules with the bundled files.
 - Do not modify Testy records before the user explicitly selects fixes; apply only selected body edits through `testy_case_update`. Labels are reported read-only, and the review closure belongs to `testy-review-finish`.
 - For a multi-case fix sequence, stop after the first failed write and report the confirmed partial completion; never retry automatically.
 - If the live bundle or another required MCP call fails, report the exact error and stop; never substitute a snapshot or another transport.
 ## Related Sources
 
+- caller-supplied `rules_root` — optional external `review_standard.md` and `calibration.md`; replaces the bundled references for that review
 - `references/review_standard.md`
 - `references/a client project-calibration.md` — project vocabulary, reference model, baseline findings, and analog axes for `a client project`
 - `testy-case-contract` — canonical Testy field, lifecycle, and link contract
