@@ -6,7 +6,7 @@ compatibility: Requires the testy plugin: its MCP server provides the testy_* to
 
 # Testy Manual Review
 
-Review manual Testy cases with the Testy MCP server shipped in this plugin. The skill reads Testy only: do not modify cases, comments, labels, or attachments without the explicit authorization described in the standard.
+Review manual Testy cases with the Testy MCP server shipped in this plugin. The skill reads Testy only: do not modify cases, comments, labels, or attachments without the explicit authorization described in the standard. Report the case's actual labels as-is; the review does not inspect the automation codebase and does not propose metadata changes.
 
 ## Input
 
@@ -50,21 +50,21 @@ Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, ne
 2. Read the review standard and `testy-case-contract`; the standard defines findings, severities, and output, while the contract owns field meanings, lifecycle, and canonical links.
 3. Treat the current case body as the specification and history or plan-test comments as context; report a conflict between them as a question to the owner.
 4. Compare the target with every current direct case in the same Testy plan by default; use a suite or explicit case set only when the user defines that scope. Also find analogs outside the plan through project-wide case-name search using the `project_id` returned by `testy_review_bundle`.
-5. Assess title and scope, preconditions and data, steps and expected results, repeatability and cleanup, metadata, and applicable test-design techniques. Perform the optional read-only case-to-autotest cross-check only when the codebase and binding convention can be confirmed under rule 48.
+5. Assess title and scope, preconditions and data, steps and expected results, repeatability and cleanup, and applicable test-design techniques. Report the case's actual labels as-is; do not inspect the automation codebase and do not propose metadata changes.
 6. Render the review in the mandatory layout, then deliver findings as an interactive fix list and collect the user's selection before any write.
 7. Before each write, perform a fresh read of the current case to obtain its `expected_version`; present the exact before/after text, update only selected fields through `testy_case_update`, preserve step ids and attachments, and verify each changed case with a GET.
-8. Delegate every metadata-binding fix — `auto_name` and the project-resolved lifecycle roles — to the `testy-autotest-metadata` skill after the user's explicit authorization; never repair a binding with `testy_case_update` or the low-level label tools. Closing the review itself — the project-resolved `manual_unreviewed` → `reviewed` transition and the plan-test status — belongs to the `testy-review-finish` skill.
+8. Closing the review itself — the project-resolved `manual_unreviewed` → `reviewed` transition and the plan-test status — belongs to the `testy-review-finish` skill and happens only on a separate request.
 9. When the bundle cannot be loaded, report the exact failure and stop: a locally saved case or snapshot is not a substitute for the live bundle, and no review may be built from one.
 
 When reporting a manual testcase link, build it from the resolved IDs and the configured instance: `<base_url>/projects/<project_id>/plans/<plan_id>?test=<plan_test_id>`, where `base_url` comes from `testy_config` and `project_id`/`plan_id` come from the selected record bundle — never from a fixed project number. When `base_url` is `null`, print the path alone (`/projects/<project_id>/plans/<plan_id>?test=<plan_test_id>`). Never present `/cases/<case_id>/` as the user-facing link; `/api/v2/cases/<case_id>/` is API-only.
 
 ## Output
 
-Use the exact Russian report layout in `references/review_standard.md`, including plan comparison, analog comparison, findings, the conclusion, and the interactive fix-selection prompt. Do not add a service preamble.
+Use the exact Russian report layout in `references/review_standard.md`, including the case labels, plan comparison, analog comparison, findings, the conclusion, and the interactive fix-selection prompt. Do not add a service preamble.
 
 ## Rules
 
-- Do not modify Testy records before the user explicitly selects fixes; apply only selected body edits through `testy_case_update` and delegate metadata and review closure to their owners.
+- Do not modify Testy records before the user explicitly selects fixes; apply only selected body edits through `testy_case_update`. Labels are reported read-only, and the review closure belongs to `testy-review-finish`.
 - For a multi-case fix sequence, stop after the first failed write and report the confirmed partial completion; never retry automatically.
 - If the live bundle or another required MCP call fails, report the exact error and stop; never substitute a snapshot or another transport.
 ## Related Sources
@@ -72,7 +72,6 @@ Use the exact Russian report layout in `references/review_standard.md`, includin
 - `references/review_standard.md`
 - `testy-case-contract` — canonical Testy field, lifecycle, and link contract
 - instructions for the current project, only when available and used as confirmed additional evidence
-- `testy-autotest-metadata` — the plugin skill that owns the verified metadata-binding write
 - `testy-review-finish` — the plugin skill that closes a reviewed case through the project-resolved `manual_unreviewed` → `reviewed` transition and the plan-test status
 - the plugin's own `README.md` (plugin installation, settings files, and Testy credentials)
 

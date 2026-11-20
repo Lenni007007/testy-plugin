@@ -18,7 +18,7 @@ This standard is general. Apply local conventions only when they are confirmed b
 
 4. Require a title that names the user-visible behavior and meaningful condition under test, not an implementation task or a generic action.
 5. Require one coherent behavior per case. Report independently verifiable flows, unrelated variants, or mutually exclusive goals combined in one case.
-6. Require populated suite, labels, attributes, and plan placement to agree with the case scope. Interpret `auto_name` and status-label lifecycle through `testy-case-contract`; do not require project-specific metadata without explicit local evidence.
+6. Report the case's actual labels as read-only context. List the labels exactly as they are stored; do not assess whether they fit the case, do not compare them with the codebase, and do not propose changes to labels, attributes, `auto_name`, or any other metadata. The label list is informational and does not affect the review verdict.
 7. Report duplicate coverage only when another case in the reviewed plan proves the same preconditions, action, and expected result. Similar feature area or wording alone is not duplication evidence.
 
 ### Preconditions and data
@@ -86,7 +86,6 @@ This standard is general. Apply local conventions only when they are confirmed b
     A series is consistent only when all of the following hold; every deviation is series drift and must be reported:
     - the same title template: identical wording pattern, punctuation, and entity slot;
     - the same step structure: the same number of steps, the same step names, the same order;
-    - the same attribute keys for the same data;
     - the same representative values for the same data class;
     - the same wording of identical expectations;
     - the same spelling of shared terms;
@@ -96,7 +95,7 @@ This standard is general. Apply local conventions only when they are confirmed b
 
 34. Report every finding with its severity, evidence from the case or comment, impact, and a concrete correction or owner question, following the layout defined in "Review Output Format" below.
 35. Name the applicable design technique in every coverage finding, for example `boundary value analysis: no case covers the maximum allowed value`. Keep the technique reference short and internal; the user-facing text stays plain Russian.
-36. Use `P0` when the case cannot be executed or its expected behavior cannot be determined; use `P1` for material ambiguity, contradiction, non-repeatability, or a material coverage gap in an applicable technique; use `P2` for clarity, naming, metadata, or maintainability improvements that do not prevent execution.
+36. Use `P0` when the case cannot be executed or its expected behavior cannot be determined; use `P1` for material ambiguity, contradiction, non-repeatability, or a material coverage gap in an applicable technique; use `P2` for clarity, naming, or maintainability improvements that do not prevent execution.
 37. Use `Вопрос` rather than a defect when the current case body and its comments or history provide conflicting authoritative intent.
 38. Do not change Testy cases, comments, labels, or attachments while reviewing unless the user explicitly authorizes the change.
 39. Deliver review findings as an interactive fix list: every finding becomes a fix item numbered `F1`, `F2`, … carrying its severity, location (`Где`), concrete correction (`Что исправить`), and type (`Тип`: правка кейса, правка серии, вопрос владельцу). Follow the fix list with an interactive multi-select prompt (up to 5 options per prompt; split larger lists into several prompts or instruct a text reply in the `F1, F3` format). Selecting an item in the prompt is the user's explicit authorization to apply that fix to Testy objects (rule 38).
@@ -112,9 +111,9 @@ This standard is general. Apply local conventions only when they are confirmed b
     - UI strings are quoted consistently within the reviewed case and the compared series;
     - no literal `\n` sequences, no stray markdown artifacts, no double spaces.
 46. A case consisting of a single action is formatted as a scenario: the action is written into the case-level `Scenario` field and the outcome into `Expected` (the case is not steps-based). A steps-based case with exactly one step is drift: report `P2` with a proposal to convert it to scenario format.
-47. Enumerated variants are written as a bulleted list: one item per line with a single marker («- »). This covers attribute values and enumerated expected results. The same marker is used everywhere — not «•» bullets, numbered items, comma-separated values, or plain newlines. For existing cases this finding is optional: report it as `P2` with the explicit «опционально» note — the case stays executable without the change. For cases written from scratch the rule is mandatory.
-48. When the automation codebase and its binding convention are available, verify the actual case-to-autotest binding and compare the bound function name with attributes.auto_name. Establish the codebase, binding marker, and relevant source from user input, accessible project instructions, or inspected code; never assume a repository name, directory layout, or decorator. If the binding convention or required source cannot be confirmed, state that the cross-check was skipped; absence of a match in an unavailable, incomplete, or unconfirmed source is not evidence that no autotest exists. Report actionable metadata fixes only when code evidence confirms the binding and the corresponding Testy metadata is missing or stale. Never repair metadata through low-level case or label writes; after explicit user authorization, delegate the binding to testy-autotest-metadata.
-49. Format any multi-point text field (expected result, setup/preconditions, or another case field) with several independent points as a bulleted list: one dash-prefixed line per point (`- ...`). Keep a single-point field value as one plain line without a bullet. Do not merge independent points into one paragraph and do not number them; numbered lists remain acceptable in step scenarios, not in expected results. Attachment lines stay on their own lines without a bullet.
+47. Enumerated variants are written as a bulleted list: one item per line with a single marker («- »). This covers enumerated expected results. Attribute values are not reformatted or changed during review. The same marker is used everywhere — not «•» bullets, numbered items, comma-separated values, or plain newlines. For existing cases this finding is optional: report it as `P2` with the explicit «опционально» note — the case stays executable without the change. For cases written from scratch the rule is mandatory.
+48. The review reports the case's actual labels as an informational list. It does not cross-check labels or `auto_name` against the repository, does not propose or perform label or metadata changes, and does not treat missing or unexpected labels as findings. The list is context only and does not change the verdict.
+49. Format any multi-point text field (expected result or setup/preconditions) with several independent points as a bulleted list: one dash-prefixed line per point (`- ...`). Keep a single-point field value as one plain line without a bullet. Do not merge independent points into one paragraph and do not number them; numbered lists remain acceptable in step scenarios, not in expected results. Attachment lines stay on their own lines without a bullet.
 50. Never end a sentence with a terminal period when nothing follows it in the case text: no trailing periods at the end of step names, scenarios, expected results, setup/preconditions, bullet points, or any other case field value. A period is allowed only mid-text, when the sentence continues with more text after it.
 
 ### Coverage quality
@@ -134,6 +133,9 @@ The review is written in plain Russian, avoids anglicisms, and follows this layo
 
 ## Что проверяет кейс
 <одна-две фразы>
+
+## Пометки кейса
+- <пометка>
 
 ## Сравнение с другими кейсами
 <читаемый вердикт>
@@ -185,7 +187,8 @@ Render rules, no alternatives:
 - Put exactly one blank line between findings and between a finding and the next heading.
 - Separate consecutive findings with a horizontal rule `---` on its own line, one blank line before and after it (the blank lines prevent setext-heading interpretation). This is the only allowed use of `---` in the document.
 - Show severity as plain text inside the bold header (`[F1] P1`, `[F2] P2`, `[F3] Вопрос`). No LaTeX color macros, HTML, ANSI, or other color constructs; the inline-code color for field labels above is the only allowed color construct.
-- Do not use dash bullets anywhere in findings. The only allowed bullet list is `## Что хорошо`. Keep `Что исправить` as one flowing sentence; join alternatives with «; или».
+- Do not use dash bullets anywhere in findings. The only allowed bullet lists are `## Что хорошо` and `## Пометки кейса`. Keep `Что исправить` as one flowing sentence; join alternatives with «; или».
+- `## Пометки кейса` lists the actual labels exactly as stored, one per line; with no labels write `Пометок нет` instead of a bullet. Do not assess these labels or propose changes to them.
 - Do not use tables and do not wrap the whole response in a code fence: both render poorly in a narrow terminal.
 - Number `F<n>` continuously across categories; omit a category that has no findings.
 - Distribute findings by subject, not by severity: a `Вопрос` about behavior or coverage goes into `## Правки качества`, a text question into `## Правки текста и оформления`; do not create per-severity subheadings.
@@ -197,7 +200,7 @@ Format rules:
 - Every finding header is bold and starts with its identifier and severity (`[F<n>] P0`, `[F<n>] P1`, `[F<n>] P2`, or `[F<n>] Вопрос`) followed by a dash and a short essence.
 - Each finding carries severity, location (`Где`), impact (`Проблема`), a concrete correction (`Что исправить`), and type (`Тип`).
 - Selecting an item in the interactive prompt is the user's explicit authorization to apply that fix (rule 38); comments arrive as text in the `Fn: <комментарий>` format and override the item's default correction; unmarked items are left untouched.
-- Quoted step text is split into readable lines: enumerated attributes and multi-sentence expected results are rendered item by item, not as one long paragraph.
+- Quoted step text is split into readable lines: enumerated expected results and multi-sentence outcomes are rendered item by item, not as one long paragraph.
 - Avoid anglicisms in findings: «общая подготовка» instead of `shared preparation`, «пометка» instead of label, «раздел» instead of suite, «вложение» instead of attachment.
 - The duplicate verdict appears in «Сравнение с другими кейсами» in readable form; the structured block required by rule 32 is kept in addition.
 - The analogous-cases comparison appears in «Сравнение с аналогами» in readable form, including the search key used to find the analogs and any series-wide inconsistencies raised as `P2` findings.
@@ -205,7 +208,7 @@ Format rules:
 
 ## Boundaries
 
-For project-specific automation-conversion procedures, follow the current project's instructions when available; no consumer checkout is required for manual review. Testy field meanings, lifecycle, and canonical links belong to `testy-case-contract`.
+For project-specific automation-conversion procedures, follow the current project's instructions when available; no consumer checkout is required for manual review, and the review does not inspect the automation codebase. Testy field meanings, lifecycle, and canonical links belong to `testy-case-contract`.
 
 ## Examples
 
@@ -213,7 +216,7 @@ Preferred: the expected result states a concrete observable outcome, e.g. «По
 
 Preferred: a single-action case stores the action in the case-level `Scenario` field and the outcome in `Expected`.
 
-Preferred: an attribute value lists variants as a bulleted list — «- Первый вариант\n- Второй вариант».
+Preferred: enumerated expected results use one bullet item per line — «- Первый вариант\n- Второй вариант».
 
 Anti-example: the expected result states «Работает корректно».
 
@@ -221,4 +224,4 @@ Anti-example: the expected result is empty under a verification step.
 
 Anti-example: a steps-based case with exactly one step — must be converted to scenario format per rule 46.
 
-Anti-example: an attribute value with plain newlines or comma-separated values — must be a bulleted list per rule 47.
+Anti-example: enumerated expected results with plain newlines or comma-separated values — must be a bulleted list per rule 47.
