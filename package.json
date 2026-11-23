@@ -1,6 +1,6 @@
 {
   "name": "testy-plugin",
-  "version": "0.2.69",
+  "version": "0.2.70",
   "private": true,
   "omp": {
     "extensions": ["./extensions/testy-feedback/index.ts"]

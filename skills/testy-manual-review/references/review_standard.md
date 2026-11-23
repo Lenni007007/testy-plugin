@@ -102,6 +102,7 @@ This standard is general. Apply local conventions only when they are confirmed b
 40. Accept user comments to fix items as text messages in the `Fn: <комментарий>` format; a comment overrides the item's default correction, an item without a comment is fixed exactly as written.
 41. A selected «Вопрос» item is filed as an owner question on the plan-test record (comment), never as a silent rewrite of expectations. A series fix touching cases outside the reviewed plan requires an explicit user decision on scope before any write.
 42. Before writing to Testy, present the exact before/after text of every affected field. Apply via `testy_case_update` (send the changed fields as `patch` with the current `expected_version` read just before the call), preserving step ids and attachments; verify each case with a GET and report the resulting case versions.
+42a. When the owner declines a finding, leaves a fix unselected, or explicitly waives a review requirement, treat it as an informed owner decision. Record it once as an accepted risk or waiver in the review result, and do not repeat the same finding, re-open it, or block review closure solely because it remains open. Re-raise it only when new evidence changes the finding or the owner asks for it.
 
 ### Case integrity and unified vocabulary
 

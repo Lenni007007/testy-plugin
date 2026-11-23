@@ -69,6 +69,7 @@ Use the exact report layout defined by the resolved review standard, including t
 
 - Never assume or hardcode a consumer rules path; use `rules_root` only when the request supplies it. A supplied directory that is missing, unreadable, or lacks a non-empty `review_standard.md` is an error: report it and stop. Do not merge external rules with the bundled files.
 - Do not modify Testy records before the user explicitly selects fixes; apply only selected body edits through `testy_case_update`. Labels are reported read-only, and the review closure belongs to `testy-review-finish`.
+- Treat a finding the user declines or leaves unselected as an owner decision: record it once as waived, do not repeat it, and do not block review closure solely because it remains open.
 - For a multi-case fix sequence, stop after the first failed write and report the confirmed partial completion; never retry automatically.
 - If the live bundle or another required MCP call fails, report the exact error and stop; never substitute a snapshot or another transport.
 ## Related Sources
