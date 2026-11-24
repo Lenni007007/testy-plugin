@@ -25,6 +25,8 @@ from mcp.client.stdio import StdioServerParameters, stdio_client  # noqa: E402
 SMOKE_CASE_ID_ENV = "TESTY_SMOKE_CASE_ID"
 STEPS_CASE_ID_ENV = "TESTY_SMOKE_STEPS_CASE_ID"
 ENV_FILE_NAME = "TESTY_ENV_FILE"
+MCP_PROFILE_VARIABLE = "TESTY_MCP_PROFILE"
+SMOKE_MCP_PROFILE = "full"
 READ_TOOL = "testy_status_list"
 REVIEW_TOOL = "testy_case_review_finish"
 UPDATE_TOOL = "testy_case_update"
@@ -237,6 +239,12 @@ def catalog_errors(declared: list[str], listed: list[str]) -> list[str]:
     if duplicates:
         errors.append(f"tools/list repeats: {', '.join(duplicates)}")
     return errors
+
+
+def smoke_environment(base: dict[str, str]) -> dict[str, str]:
+    """Фиксирует полный профиль MCP для дочернего сервера, не доверяя внешнему окружению"""
+
+    return {**base, MCP_PROFILE_VARIABLE: SMOKE_MCP_PROFILE}
 
 
 async def _call(session: ClientSession, name: str, arguments: dict[str, Any], *, timeout: float) -> Any:
@@ -574,7 +582,7 @@ async def run_smoke(options: argparse.Namespace) -> dict[str, Any]:
         result["message"] = error.message
         result["errors"] = error.errors or [error.message]
         return result
-    child_env = {**os.environ, ENV_FILE_NAME: str(settings_path)}
+    child_env = smoke_environment({**os.environ, ENV_FILE_NAME: str(settings_path)})
     params = StdioServerParameters(command=sys.executable, args=["-m", "testy_mcp.server"], env=child_env)
     failure: SmokeError | None = None
     try:

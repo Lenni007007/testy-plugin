@@ -15,7 +15,7 @@ Accept either:
 - a Testy **plan-test record ID** — the value shown for a testcase inside a test plan (for example `20271`);
 - a **testcase ID** (for example `3685`).
 
-Resolve the input through `testy_review_bundle`: pass `plan_test_id` for one plan-test record, or `case_id` for one testcase. The bundle returns the selected record and bounded plan membership (default `max_cases=100`); do not treat its `tests[]` slice as complete. For the default comparison, read every direct plan-test record with `testy_plan_tests_list` (`plan_id`, `project_id`, `direct=true`) and fetch each current case body with `testy_case_get`. Use a suite or explicit case set only when the user defines that scope. The bundle is not a project-wide loader.
+Resolve the input through `testy_review_bundle`: pass `plan_test_id` for one plan-test record, or `case_id` for one testcase, and always pass `max_cases=1`, because this skill loads the full plan comparison separately below. The bundle returns the selected record and a bounded plan membership; do not treat its `tests[]` slice as complete. For the default comparison, read every direct plan-test record with `testy_plan_tests_list` (`plan_id`, `project_id`, `direct=true`) and fetch each current case body with `testy_case_get`. Use a suite or explicit case set only when the user defines that scope. The bundle is not a project-wide loader.
 
 When the input is a testcase ID and it appears in several plans, state which resolved plan was used.
 
@@ -46,7 +46,7 @@ Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, ne
 
 ## Workflow
 
-1. Read the connection context with `testy_config`, resolve the supplied ID, and load the selected plan-test or testcase bundle. For the default plan-wide comparison, page `testy_plan_tests_list` with its `plan_id`, `project_id`, and `direct=true` until `next_page` is empty, then fetch every current case body with `testy_case_get`; keep bundle history and comment limits bounded unless more is explicitly needed.
+1. Read the connection context with `testy_config`, resolve the supplied ID, and load the selected plan-test or testcase bundle with `max_cases=1`. For the default plan-wide comparison, page `testy_plan_tests_list` with its `plan_id`, `project_id`, and `direct=true` until `next_page` is empty, then fetch every current case body with `testy_case_get`; keep bundle history and comment limits bounded unless more is explicitly needed.
 2. Read the review standard and `testy-case-contract`; the standard defines findings, severities, and output, while the contract owns field meanings, lifecycle, and canonical links.
 3. Treat the current case body as the specification and history or plan-test comments as context; report a conflict between them as a question to the owner.
 4. Compare the target with every current direct case in the same Testy plan by default; use a suite or explicit case set only when the user defines that scope. Also find analogs outside the plan through project-wide case-name search using the `project_id` returned by `testy_review_bundle`.

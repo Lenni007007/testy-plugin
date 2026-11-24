@@ -132,6 +132,10 @@ ACTOR_LABELS = ("admin", "editor", "read_only", "non_member")
 PERMISSION_GROUP = "permission"
 PERMISSION_EXPECTATIONS = ("allowed", "denied")
 ACTOR_ENV_VARIABLE = "TESTY_ENV_FILE"
+MCP_PROFILE_VARIABLE = "TESTY_MCP_PROFILE"
+MCP_PROFILES = ("full", "core")
+DEFAULT_MCP_PROFILE = "full"
+PROFILE_CAPABILITY_FIELDS = ("active_profile", "active_tools", "profile_note")
 ACTOR_BINDING_FIELDS = (
     "sandbox_project_id",
     "anchor_case_id",
@@ -526,6 +530,12 @@ def actor_environment(binding: dict[str, Any], actor: str) -> dict[str, str]:
     return {ACTOR_ENV_VARIABLE: str(actor_env_file(binding, actor))}
 
 
+def mcp_profile_environment(profile: str, env: dict[str, str] | None = None) -> dict[str, str]:
+    """Добавляет выбранный профиль MCP к окружению дочерней сессии поверх унаследованного"""
+
+    return {**(env or {}), MCP_PROFILE_VARIABLE: profile}
+
+
 def attestation_payload(
     *,
     actor: str,
@@ -560,6 +570,7 @@ def attest_actor(
     out: Path,
     timeout: int,
     distinct: bool,
+    profile: str = DEFAULT_MCP_PROFILE,
 ) -> dict[str, Any]:
     """Аттестует живую сессию актёра двумя чтениями и возвращает булевы итоги"""
 
@@ -574,6 +585,7 @@ def attest_actor(
         name="attestation",
         timeout=timeout,
         env=actor_environment(binding, actor),
+        profile=profile,
     )
     return attestation_payload(actor=actor, binding=binding, answer=answer, distinct=distinct)
 
@@ -604,15 +616,15 @@ def tool_properties(tool: Any) -> list[str]:
     return sorted((schema.get("properties") or {}).keys())
 
 
-def load_catalog(repo_root: Path) -> dict[str, dict[str, Any]]:
-    """Читает каталог инструментов checkout, не читая креды и не трогая окружение прогона"""
+def load_catalog(repo_root: Path, profile: str = DEFAULT_MCP_PROFILE) -> dict[str, dict[str, Any]]:
+    """Читает каталог выбранного профиля checkout, не читая креды и не подменяя окружение прогона"""
 
     saved = os.environ.get("TESTY_ENV_FILE")
     missing = Path(tempfile.gettempdir()) / f"testy-replay-missing-{os.getpid()}.env"
     os.environ["TESTY_ENV_FILE"] = str(missing)
     sys.path.insert(0, str(repo_root / "testy-mcp"))
     try:
-        from testy_mcp.server import tool_definitions
+        from testy_mcp.server import select_tools
 
         catalog = {
             tool.name: {
@@ -620,7 +632,7 @@ def load_catalog(repo_root: Path) -> dict[str, dict[str, Any]]:
                 "description": tool.description or "",
                 "properties": tool_properties(tool),
             }
-            for tool in tool_definitions()
+            for tool in select_tools(profile)
         }
     except Exception as error:  # pragma: no cover - защита от отсутствующего пакета
         raise ReplayError("catalog_unavailable", f"Unable to read the tool catalog: {error}") from error
@@ -1381,21 +1393,23 @@ def run_json_session(
     name: str,
     timeout: int,
     env: dict[str, str] | None = None,
+    profile: str = DEFAULT_MCP_PROFILE,
 ) -> dict[str, Any]:
     """Запускает служебную сессию ради одного JSON-ответа и возвращает его разобранным"""
 
     directory = out / name
     session_dir = directory / "sessions"
     session_dir.mkdir(parents=True, exist_ok=True)
+    environment = mcp_profile_environment(profile, env)
     command = session_command(
         repo_root=repo_root,
         launch_mode=launch_mode,
         cwd=Path(tempfile.mkdtemp(prefix=f"testy-replay-{name}-")),
         session_dir=session_dir,
         model=binding.get("model"),
-        env=env,
+        env=environment,
     )
-    code, stdout, stderr = run_session(command, format_text(prompt, binding), timeout, env)
+    code, stdout, stderr = run_session(command, format_text(prompt, binding), timeout, environment)
     (directory / "session.txt").write_text(stdout + stderr, encoding="utf-8")
     journal = latest_journal(session_dir)
     if code != 0 or journal is None:
@@ -1428,6 +1442,7 @@ def provision_anchor(
     out: Path,
     timeout: int,
     actor: str | None = None,
+    profile: str = DEFAULT_MCP_PROFILE,
 ) -> int:
     """Готовит якорную фикстуру активного актёра, записывает её id в binding и печатает результат"""
 
@@ -1445,6 +1460,7 @@ def provision_anchor(
         name="provision",
         timeout=timeout,
         env=actor_environment(binding, actor) if actor else None,
+        profile=profile,
     )
     case_id = result.get("case_id")
     steps_count = result.get("steps_count")
@@ -1533,6 +1549,7 @@ def sandbox_snapshot(
     name: str,
     timeout: int,
     actor: str | None = None,
+    profile: str = DEFAULT_MCP_PROFILE,
 ) -> dict[str, Any]:
     """Снимает состояние песочницы активного актёра отдельной read-only сессией"""
 
@@ -1549,6 +1566,7 @@ def sandbox_snapshot(
         name=name,
         timeout=timeout,
         env=actor_environment(binding, actor) if actor else None,
+        profile=profile,
     )
 
 
@@ -1560,6 +1578,7 @@ def snapshot_check(
     out: Path,
     timeout: int,
     actor: str | None = None,
+    profile: str = DEFAULT_MCP_PROFILE,
 ) -> int:
     """Снимает состояние песочницы и сверяет его со снимком до прогона"""
 
@@ -1571,6 +1590,7 @@ def snapshot_check(
         name="sandbox_after",
         timeout=timeout,
         actor=actor,
+        profile=profile,
     )
     baseline_path = (out / actor if actor else out) / "sandbox_before.json"
     drift: dict[str, Any] | None = None
@@ -1679,6 +1699,31 @@ def capability_diff(declared: Any, runtime: Any, *, prefix: str = "") -> list[st
     return []
 
 
+def profile_capability_errors(
+    *,
+    profile: str,
+    catalog: dict[str, dict[str, Any]],
+    capabilities: dict[str, Any],
+) -> list[str]:
+    """Проверяет добавочные поля профиля, не смешивая их с матрицей интеграции"""
+
+    if profile == DEFAULT_MCP_PROFILE:
+        return []
+    errors: list[str] = []
+    if capabilities.get("active_profile") != profile:
+        errors.append(f"active_profile: expected {profile!r}, got {capabilities.get('active_profile')!r}")
+    active_tools = capabilities.get("active_tools")
+    # Сервер отдаёт active_tools в порядке каталога, поэтому сравнивается точный набор имён.
+    observed = (
+        active_tools
+        if isinstance(active_tools, list) and all(isinstance(name, str) for name in active_tools)
+        else None
+    )
+    if observed is None or sorted(observed) != sorted(catalog):
+        errors.append(f"active_tools: expected the {len(catalog)} names of the {profile} profile")
+    return errors
+
+
 def preflight(
     *,
     repo_root: Path,
@@ -1688,30 +1733,37 @@ def preflight(
     model: str | None,
     catalog: dict[str, dict[str, Any]],
     declared: dict[str, Any],
+    profile: str = DEFAULT_MCP_PROFILE,
 ) -> dict[str, Any]:
-    """Сверяет каталог и возможности checkout с тем, что видит свежая сессия"""
+    """Сверяет каталог и возможности выбранного профиля checkout с тем, что видит свежая сессия"""
 
     directory = out / "preflight"
     session_dir = directory / "sessions"
     session_dir.mkdir(parents=True, exist_ok=True)
+    environment = mcp_profile_environment(profile)
     command = session_command(
         repo_root=repo_root,
         launch_mode=launch_mode,
         cwd=Path(tempfile.mkdtemp(prefix="testy-replay-preflight-")),
         session_dir=session_dir,
         model=model,
+        env=environment,
     )
-    code, stdout, stderr = run_session(command, PREFLIGHT_PROMPT, timeout)
+    code, stdout, stderr = run_session(command, PREFLIGHT_PROMPT, timeout, environment)
     journal = latest_journal(session_dir)
     (directory / "session.txt").write_text(stdout + stderr, encoding="utf-8")
     if code != 0 or journal is None:
-        raise ReplayError("stale_plugin", f"Preflight session failed (exit {code}); launch mode may be stale")
+        raise ReplayError(
+            "stale_plugin",
+            f"Preflight session of the {profile} profile failed (exit {code}); launch mode may be stale",
+        )
     payloads = result_payloads(journal_messages(journal))
     names = runtime_tool_names(payloads)
     if not names:
         raise ReplayError(
             "stale_plugin",
-            "The fresh session reported no plugin devices; the mounted plugin is not visible to the session",
+            f"The fresh session of the {profile} profile reported no plugin devices; "
+            "the mounted plugin is not visible to the session",
         )
     capabilities = runtime_capabilities(payloads)
     if capabilities is None:
@@ -1721,9 +1773,17 @@ def preflight(
         raise ReplayError("stale_plugin", "The fresh session returned no testy_instance_info payload")
     missing = sorted(set(catalog) - set(names))
     extra = sorted(set(names) - set(catalog))
-    diff = capability_diff(declared, capabilities)
+    profile_diff = profile_capability_errors(profile=profile, catalog=catalog, capabilities=capabilities)
+    if profile == DEFAULT_MCP_PROFILE:
+        diff = capability_diff(declared, capabilities)
+    else:
+        runtime_matrix = {
+            key: value for key, value in capabilities.items() if key not in PROFILE_CAPABILITY_FIELDS
+        }
+        diff = capability_diff(declared, runtime_matrix)
     result = {
         "status": "verified",
+        "mcp_profile": profile,
         "mode": launch_mode,
         "journal": str(journal),
         "checkout_tools": len(catalog),
@@ -1741,10 +1801,16 @@ def preflight(
     if missing or extra:
         raise ReplayError(
             "stale_plugin",
-            f"The session tool catalog differs from the checkout: missing {missing}, extra {extra}",
+            f"The {profile} tool catalog of the session differs from the checkout: missing {missing}, extra {extra}",
         )
     if diff:
-        raise ReplayError("stale_plugin", f"The session capabilities differ from the checkout: {diff}")
+        raise ReplayError(
+            "stale_plugin", f"The session capabilities differ from the checkout matrix of the {profile} profile: {diff}"
+        )
+    if profile_diff:
+        raise ReplayError(
+            "stale_plugin", f"The session profile payload differs from the {profile} profile: {profile_diff}"
+        )
     return result
 
 
@@ -1772,6 +1838,7 @@ def case_report(
     allow_permission_probe: bool = False,
     actor: str | None = None,
     sandbox_parity: bool | None = None,
+    profile: str = DEFAULT_MCP_PROFILE,
 ) -> dict[str, Any]:
     """Прогоняет один кейс и собирает его отчёт с решением о доказательности"""
 
@@ -1781,7 +1848,7 @@ def case_report(
     session_dir.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     group = case.get("group")
-    environment = actor_environment(binding, actor) if actor else None
+    environment = mcp_profile_environment(profile, actor_environment(binding, actor) if actor else None)
 
     def skipped(reason: str) -> dict[str, Any]:
         """Записывает отчёт кейса, который не запускался, и возвращает его сводку"""
@@ -1945,6 +2012,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--binding", default=str(Path.home() / ".config/testy/replay/binding.json"))
     parser.add_argument("--out", default=None)
     parser.add_argument("--launch-mode", choices=("plugin-dir", "profile"), default="plugin-dir")
+    parser.add_argument(
+        "--mcp-profile",
+        choices=MCP_PROFILES,
+        default=DEFAULT_MCP_PROFILE,
+        help="каталог MCP, который должны видеть сессии: full (по умолчанию) или core",
+    )
     parser.add_argument("--allow-write", action="store_true")
     parser.add_argument("--allow-irreversible", action="store_true")
     parser.add_argument("--allow-permission-probe", action="store_true")
@@ -1975,6 +2048,7 @@ def main(argv: list[str] | None = None) -> int:
         payload = {
             "status": "incomplete",
             "out": str(out),
+            "mcp_profile": arguments.mcp_profile,
             "cases": [],
             "coverage": {
                 "tools_total": 0,
@@ -2004,7 +2078,7 @@ def main(argv: list[str] | None = None) -> int:
                 IRREVERSIBLE_WRITE_BLOCKED,
                 "--allow-irreversible needs --allow-write: authorization is granted in two steps",
             )
-        catalog = load_catalog(repo_root)
+        catalog = load_catalog(repo_root, arguments.mcp_profile)
         if arguments.actors_dir:
             binding["actors_dir"] = str(resolve_outside(Path(arguments.actors_dir), repo_root, "--actors-dir"))
         actors = selected_actors(binding, requested=arguments.actors, every=arguments.all_actors)
@@ -2029,6 +2103,7 @@ def main(argv: list[str] | None = None) -> int:
                     out=out,
                     timeout=arguments.snapshot_timeout,
                     actor=label,
+                    profile=arguments.mcp_profile,
                 )
             return 0
         if arguments.provision:
@@ -2039,6 +2114,7 @@ def main(argv: list[str] | None = None) -> int:
                 launch_mode=arguments.launch_mode,
                 out=out,
                 timeout=arguments.timeout,
+                profile=arguments.mcp_profile,
             )
         if arguments.snapshot:
             if len(actors) > 1:
@@ -2050,6 +2126,7 @@ def main(argv: list[str] | None = None) -> int:
                 out=out,
                 timeout=arguments.snapshot_timeout,
                 actor=actors[0] if actors else None,
+                profile=arguments.mcp_profile,
             )
         cases = load_cases(Path(arguments.cases))
         selected = select_cases(cases, stage=arguments.stage, only=arguments.case, groups=arguments.group)
@@ -2071,6 +2148,7 @@ def main(argv: list[str] | None = None) -> int:
             model=binding.get("model"),
             catalog=catalog,
             declared=load_capabilities(repo_root),
+            profile=arguments.mcp_profile,
         )
         attestations: dict[str, dict[str, Any]] = {}
         declared_labels = sorted((binding.get("actors") or {}).keys())
@@ -2084,6 +2162,7 @@ def main(argv: list[str] | None = None) -> int:
                 out=out / label,
                 timeout=arguments.timeout,
                 distinct=label not in shared_settings,
+                profile=arguments.mcp_profile,
             )
             if attestations[label]["status"] != "verified":
                 raise ReplayError(
@@ -2101,6 +2180,7 @@ def main(argv: list[str] | None = None) -> int:
                     name="sandbox_before",
                     timeout=arguments.snapshot_timeout,
                     actor=key,
+                    profile=arguments.mcp_profile,
                 )
     except ReplayError as error:
         return incomplete(f"{error.code}: {error.message}")
@@ -2156,6 +2236,7 @@ def main(argv: list[str] | None = None) -> int:
                     sandbox_parity=(
                         actor in sandbox_before if case.get("group") == WRITE_GROUP else None
                     ),
+                    profile=arguments.mcp_profile,
                 )
             except ReplayError as error:
                 errors.append(f"{case['id']}: {error.code}: {error.message}")
@@ -2215,6 +2296,7 @@ def main(argv: list[str] | None = None) -> int:
                 name="sandbox_after",
                 timeout=arguments.snapshot_timeout,
                 actor=key,
+                profile=arguments.mcp_profile,
             )
         except ReplayError as error:
             errors.append(f"{error.code}: {error.message}")
@@ -2255,6 +2337,7 @@ def main(argv: list[str] | None = None) -> int:
     payload = {
         "status": status,
         "out": str(out),
+        "mcp_profile": arguments.mcp_profile,
         "launch_mode": arguments.launch_mode,
         "preflight": preflight_result,
         "upstream_drift": list(preflight_result.get("upstream_drift") or []),

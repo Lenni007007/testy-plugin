@@ -3,17 +3,21 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
+import sys
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from importlib.metadata import PackageNotFoundError, version as package_version
+from os import getenv
 from typing import Any
 
 from jsonschema import Draft202012Validator
 from mcp import types
 from mcp.server import Server, stdio
 
+from testy_mcp import _transport as transport
 from testy_mcp._service import CASE_LIST_FIELDS, CASE_MUTABLE_FIELDS, CASE_STATS_GROUPS, TestyService
 from testy_mcp._transport import TestyError, load_project_env
 
@@ -45,6 +49,114 @@ INSTRUCTIONS = (
     "rejected with the list of available project statuses. Unsupported Testy operations are "
     "rejected rather than guessed."
 )
+
+
+PROFILES = ("full", "core")
+DEFAULT_PROFILE = "full"
+PROFILE_ENV_NAME = "TESTY_MCP_PROFILE"
+
+# Core profile: the union of the `tools` field of the 24 read and 20 write cases of
+# ORDINARY_USER_SCOPE_CASES in skills/testy-case-replay/scripts/scenario_report.py, plus the
+# capabilities/config/coverage/review/hierarchy/lifecycle-restore entries and the members,
+# attribute, and additive plan-write operations a consumer skill needs. The literal is pinned by
+# tests/test_server.py against that checkout computation; the package never imports skills/.
+CORE_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "testy_attachment_delete",
+        "testy_attachment_get",
+        "testy_attachment_list",
+        "testy_attachment_upload",
+        "testy_attribute_create",
+        "testy_automation_coverage",
+        "testy_autotest_metadata_sync",
+        "testy_capabilities",
+        "testy_case_add_to_plans",
+        "testy_case_archive",
+        "testy_case_copy",
+        "testy_case_create",
+        "testy_case_delete",
+        "testy_case_get",
+        "testy_case_history",
+        "testy_case_labels_add",
+        "testy_case_labels_remove",
+        "testy_case_list",
+        "testy_case_restore",
+        "testy_case_review_finish",
+        "testy_case_search",
+        "testy_case_snapshot",
+        "testy_case_stats",
+        "testy_case_tests",
+        "testy_case_update",
+        "testy_case_update_batch",
+        "testy_case_version_restore",
+        "testy_comment_create",
+        "testy_comment_delete",
+        "testy_comment_get",
+        "testy_comment_list",
+        "testy_comment_update",
+        "testy_config",
+        "testy_label_get",
+        "testy_label_list",
+        "testy_plan_cases_add",
+        "testy_plan_cases_remove",
+        "testy_plan_cases_replace",
+        "testy_plan_create",
+        "testy_plan_delete",
+        "testy_plan_get",
+        "testy_plan_list",
+        "testy_plan_statuses",
+        "testy_plan_test_get",
+        "testy_plan_test_resolve_case",
+        "testy_plan_test_status_set",
+        "testy_plan_tests_list",
+        "testy_plan_tree",
+        "testy_project_members",
+        "testy_result_create",
+        "testy_result_delete",
+        "testy_result_get",
+        "testy_result_list",
+        "testy_result_update",
+        "testy_review_bundle",
+        "testy_status_list",
+        "testy_suite_create",
+        "testy_suite_delete",
+        "testy_suite_list",
+        "testy_test_results_union",
+        "testy_test_update",
+        "testy_user_list",
+    }
+)
+
+
+def select_tools(profile: str) -> list[types.Tool]:
+    """Строит каталог инструментов выбранного профиля один раз на процесс"""
+
+    if profile not in PROFILES:
+        raise TestyError(
+            "validation_error",
+            f"Unknown Testy MCP profile: {profile}. Use one of: {', '.join(PROFILES)}",
+            operation="profile",
+        )
+    tools = tool_definitions()
+    if profile == DEFAULT_PROFILE:
+        return tools
+    unknown = sorted(CORE_TOOL_NAMES - {tool.name for tool in tools})
+    if unknown:
+        raise TestyError(
+            "configuration_error",
+            f"Core profile names are missing from the catalog: {', '.join(unknown)}",
+            operation="profile",
+        )
+    return [tool for tool in tools if tool.name in CORE_TOOL_NAMES]
+
+
+def resolve_profile(cli_profile: str | None = None) -> str:
+    """Выбирает профиль: явный аргумент, затем непустая переменная окружения, затем full"""
+
+    if cli_profile is not None:
+        return cli_profile
+    value = (getenv(PROFILE_ENV_NAME) or "").strip()
+    return value or DEFAULT_PROFILE
 
 
 def _schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -1732,7 +1844,7 @@ def _success(
             "code": "verification_failed",
             "operation": operation,
             "message": "Testy did not confirm the requested write",
-            "retryable": True,
+            "retryable": False,
             "data": data,
             "meta": meta,
         }
@@ -1765,9 +1877,75 @@ def _server_version() -> str:
         return "0.0.0"
 
 
-def build_server(service_factory: Callable[[], TestyService] = TestyService) -> Server:
-    """Создаёт MCP-сервер с внедряемой фабрикой сервиса"""
+def _write_outcome_error(exc: TestyError, operation: str, recorded: bool) -> TestyError:
+    """Описывает ошибку после состоявшегося изменяющего запроса как неопределённый исход"""
 
+    if not recorded:
+        return exc
+    data = exc.data if isinstance(exc.data, dict) else {}
+    if data.get("partial_mutation") in {"possible", "confirmed"}:
+        if not exc.retryable:
+            return exc
+        message = str(exc.args[0]) if exc.args else exc.code
+        return TestyError(
+            exc.code,
+            message,
+            operation=exc.operation,
+            resource=exc.resource,
+            retryable=False,
+            status_code=exc.status_code,
+            data=dict(data),
+        )
+    observation = {
+        key: data[key]
+        for key in ("upstream_detail", "upstream_detail_truncated")
+        if key in data
+    }
+    payload: dict[str, Any] = {
+        "outcome": "unknown",
+        "partial_mutation": "possible",
+        "stage": "verification",
+        "observed_code": exc.code,
+        **observation,
+    }
+    if exc.operation is not None and exc.operation != operation:
+        payload["observed_operation"] = exc.operation
+    return TestyError(
+        "verification_failed",
+        "Testy did not confirm the write after a successful request",
+        operation=operation,
+        resource=exc.resource,
+        retryable=False,
+        status_code=exc.status_code,
+        data=payload,
+    )
+
+
+def _capabilities(service: TestyService, profile: str, tools: list[types.Tool]) -> dict[str, Any]:
+    """Дополняет матрицу интеграции состоянием профиля, не расширяя сам профиль"""
+
+    payload = service.capabilities()
+    if profile == DEFAULT_PROFILE:
+        return payload
+    return {
+        **payload,
+        "active_profile": profile,
+        "active_tools": [tool.name for tool in tools],
+        "profile_note": (
+            "The capability matrix lists integration operations; only active_tools are callable "
+            "under the active profile, which never widens permissions or confirmations."
+        ),
+    }
+
+
+def build_server(
+    service_factory: Callable[[], TestyService] = TestyService,
+    *,
+    profile: str = DEFAULT_PROFILE,
+) -> Server:
+    """Создаёт MCP-сервер с внедряемой фабрикой сервиса и выбранным профилем каталога"""
+
+    tools = select_tools(profile)
     service = service_factory()
     operation_lock = asyncio.Lock()
 
@@ -1781,23 +1959,23 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
             service.close()
 
     async def list_tools(_: Any, __: Any) -> types.ListToolsResult:
-        """Возвращает доступные MCP-инструменты"""
+        """Возвращает инструменты активного профиля"""
 
-        return types.ListToolsResult(tools=tool_definitions())
+        return types.ListToolsResult(tools=tools)
 
     async def call_tool(_: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         """Проверяет и выполняет один вызов MCP-инструмента"""
 
         arguments = params.arguments or {}
         name = params.name
-        tools = tool_definitions()
         try:
             _validate_arguments(name, arguments, tools)
         except TestyError as exc:
             return _error(exc)
+        recorded = False
         try:
             dispatch = {
-                "testy_capabilities": lambda: service.capabilities(),
+                "testy_capabilities": lambda: _capabilities(service, profile, tools),
                 "testy_role_create": lambda: service.role_create(arguments["name"], arguments["permissions"]),
                 "testy_role_update": lambda: service.role_update(
                     arguments["role_id"], arguments["patch"], expected_name=arguments["expected_name"]
@@ -2117,13 +2295,22 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
             }
             if name not in dispatch:
                 raise TestyError("unsupported", "Tool is not supported by this Testy capability matrix", operation=name)
-            async with operation_lock:
-                data = await asyncio.to_thread(dispatch[name])
+            token = transport.begin_mutation_tracking()
+            try:
+                async with operation_lock:
+                    data = await asyncio.to_thread(dispatch[name])
+            finally:
+                recorded = transport.mutation_recorded()
+                transport.end_mutation_tracking(token)
             return _success(data, service, arguments.get("project_id"), name)
         except TestyError as exc:
-            return _error(exc)
+            return _error(_write_outcome_error(exc, name, recorded))
         except Exception:
-            return _error(TestyError("upstream_error", "Testy operation failed", operation=name))
+            return _error(
+                _write_outcome_error(
+                    TestyError("upstream_error", "Testy operation failed", operation=name), name, recorded
+                )
+            )
 
     return Server(
         "testy-mcp",
@@ -2135,19 +2322,45 @@ def build_server(service_factory: Callable[[], TestyService] = TestyService) -> 
     )
 
 
-async def main() -> None:
+def _cli_profile(argv: list[str]) -> str | None:
+    """Читает явно указанный профиль из аргументов командной строки"""
+
+    parser = argparse.ArgumentParser(prog="testy-mcp-server", description="Serve the Testy MCP catalog over STDIO")
+    parser.add_argument(
+        "--profile",
+        choices=list(PROFILES),
+        default=None,
+        help="Tool catalog to expose: full (default) or core. Overrides TESTY_MCP_PROFILE.",
+    )
+    return parser.parse_args(argv).profile
+
+
+def _entry_profile(cli_profile: str | None) -> str:
+    """Выбирает профиль для процесса и завершает его кодом 2 при неизвестном значении"""
+
+    profile = resolve_profile(cli_profile)
+    if profile not in PROFILES:
+        print(
+            f"testy-mcp-server: unknown profile {profile!r}; use one of: {', '.join(PROFILES)}",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    return profile
+
+
+async def main(profile: str | None = None) -> None:
     """Запускает MCP-сервер поверх стандартных потоков процесса"""
 
-    server = build_server()
+    server = build_server(profile=_entry_profile(profile))
     async with stdio.stdio_server() as (read_stream, write_stream):
         await server.run(read_stream, write_stream, server.create_initialization_options())
 
 
-def main_sync() -> None:
+def main_sync(argv: list[str] | None = None) -> None:
     """Точка входа консольного скрипта testy-mcp-server"""
 
-    asyncio.run(main())
+    asyncio.run(main(_cli_profile(sys.argv[1:] if argv is None else argv)))
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main_sync()
