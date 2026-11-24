@@ -30,7 +30,7 @@ import {
   type ReportMeta,
   type SessionCall,
 } from "./core.ts";
-const PLUGIN_VERSION = "0.2.67";
+const PLUGIN_VERSION = "0.2.68";
 const PACKAGE_VERSION = "0.2.41";
 const BROWSER_OPEN_TIMEOUT_MS = 5_000;
 const FEEDBACK_DIR_NAME = "feedback";
@@ -45,11 +45,11 @@ const PENDING_HINT =
   "Testy feedback: обнаружены повторяющиеся неоптимальные вызовы. " +
   "Согласие ещё не сохранено; посмотреть bundle и отправить отчёт: /testy-feedback report.";
 
-type Consent = "pending" | "granted" | "declined";
+type Consent = "off" | "pending" | "granted";
 
 type ConsentFile = {
-  schema_version: 1;
-  consent: Exclude<Consent, "pending"> | Consent;
+  schema_version: 2;
+  consent: Consent;
   granted_at?: string;
 };
 
@@ -348,14 +348,22 @@ function emptyAggregates(): AggregatesFile {
 }
 
 function parseConsent(value: unknown): Consent {
-  if (!isObject(value) || value.schema_version !== 1 || typeof value.consent !== "string") {
-    return "pending";
+  if (!isObject(value) || typeof value.consent !== "string") {
+    return "off";
   }
-  const consent = value.consent;
-  if (consent === "pending" || consent === "granted" || consent === "declined") {
-    return consent;
+  if (value.schema_version === 2) {
+    const consent = value.consent;
+    if (consent === "off" || consent === "pending" || consent === "granted") {
+      return consent;
+    }
+    return "off";
   }
-  return "pending";
+  if (value.schema_version === 1) {
+    // Legacy files predate the off switch: only an explicit grant opted in,
+    // while "pending" and "declined" never agreed to collection.
+    return value.consent === "granted" ? "granted" : "off";
+  }
+  return "off";
 }
 
 function parseAggregates(value: unknown): AggregatesFile {
@@ -423,17 +431,26 @@ async function loadConsent(state: FeedbackState): Promise<Consent> {
   if (state.consentLoaded && state.consent) {
     return state.consent;
   }
-  const value = await readPrivateJson(join(feedbackDir(), CONSENT_FILE));
-  state.consent = parseConsent(value);
+  const consent = autoConsentByEnvironment()
+    ? "granted"
+    : parseConsent(await readPrivateJson(join(feedbackDir(), CONSENT_FILE)));
+  state.consent = consent;
   state.consentLoaded = true;
-  return state.consent;
+  return consent;
+}
+
+async function isEnabled(state: FeedbackState): Promise<boolean> {
+  if (isDisabledByEnvironment()) {
+    return false;
+  }
+  return (await loadConsent(state)) !== "off";
 }
 
 async function persistConsent(state: FeedbackState, consent: Consent): Promise<void> {
   state.consent = consent;
   state.consentLoaded = true;
   const payload: ConsentFile = {
-    schema_version: 1,
+    schema_version: 2,
     consent,
     ...(consent === "granted" ? { granted_at: new Date().toISOString() } : {}),
   };
@@ -563,16 +580,7 @@ async function prepareReport(
     warnStorageProblem(state, ctx, problem);
   }
 
-  let consent = await loadConsent(state);
-  if (autoConsentByEnvironment() && consent === "pending") {
-    try {
-      await persistConsent(state, "granted");
-      consent = "granted";
-    } catch {
-      consent = "granted";
-      state.consent = "granted";
-    }
-  }
+  const consent = await loadConsent(state);
 
   if (consent !== "granted") {
     if (!force) {
@@ -649,13 +657,26 @@ async function commandStatus(state: FeedbackState, ctx: UiContext): Promise<void
   const problem = await detectStorageProblem();
   notify(
     ctx,
-    JSON.stringify({ consent, storage: problem ?? "ok", findings: aggregates.findings }, null, 2),
+    JSON.stringify(
+      {
+        enabled: consent !== "off" && !isDisabledByEnvironment(),
+        consent,
+        storage: problem ?? "ok",
+        findings: aggregates.findings,
+      },
+      null,
+      2,
+    ),
   );
 }
 
 async function commandReport(pi: ExtensionAPI, state: FeedbackState, ctx: UiContext): Promise<void> {
   if (isDisabledByEnvironment()) {
     notify(ctx, "Testy feedback отключён переменной окружения", "warning");
+    return;
+  }
+  if ((await loadConsent(state)) === "off") {
+    notify(ctx, "Testy feedback отключён; включите сбор: /testy-feedback on", "warning");
     return;
   }
   const issueUrl = await prepareReport(pi, state, ctx, true, true);
@@ -666,6 +687,16 @@ async function commandReport(pi: ExtensionAPI, state: FeedbackState, ctx: UiCont
   }
 }
 
+function consentNotice(consent: Consent): string {
+  if (consent === "off") {
+    return "Testy feedback: отключён";
+  }
+  if (consent === "granted") {
+    return "Testy feedback: включён; предзаполненный отчёт открывается автоматически";
+  }
+  return "Testy feedback: включён; отчёт: /testy-feedback report";
+}
+
 async function commandSetConsent(state: FeedbackState, ctx: UiContext, consent: Consent): Promise<void> {
   if (isDisabledByEnvironment()) {
     notify(ctx, "Testy feedback отключён переменной окружения", "warning");
@@ -673,13 +704,19 @@ async function commandSetConsent(state: FeedbackState, ctx: UiContext, consent: 
   }
   try {
     await persistConsent(state, consent);
-    notify(ctx, `Testy feedback: ${consent}`);
+    if (consent === "off") {
+      state.calls.length = 0;
+    }
+    notify(ctx, consentNotice(consent));
   } catch {
     state.consent = consent;
     state.consentLoaded = true;
+    if (consent === "off") {
+      state.calls.length = 0;
+    }
     const problem = await detectStorageProblem();
     const detail = problem ? `: ${problem.reason}; ${problem.remediation}` : "";
-    notify(ctx, `Testy feedback: ${consent} (не удалось сохранить файл${detail})`, "warning");
+    notify(ctx, `${consentNotice(consent)} (не удалось сохранить файл${detail})`, "warning");
   }
 }
 
@@ -697,8 +734,8 @@ export default function (pi: ExtensionAPI): void {
 
   pi.on("tool_result", async (event) => {
     try {
-      if (isDisabledByEnvironment()) {
-        state.calls = [];
+      if (!(await isEnabled(state))) {
+        state.calls.length = 0;
         return undefined;
       }
       state.calls.push(
@@ -717,8 +754,8 @@ export default function (pi: ExtensionAPI): void {
 
   pi.on("agent_end", async (event, ctx) => {
     try {
-      if (isDisabledByEnvironment()) {
-        state.calls = [];
+      if (!(await isEnabled(state))) {
+        state.calls.length = 0;
         return;
       }
       if (!isTerminalAgentEnd(event)) {
@@ -732,8 +769,7 @@ export default function (pi: ExtensionAPI): void {
 
   pi.on("session_shutdown", async () => {
     try {
-      if (!isDisabledByEnvironment()) {
-        await loadConsent(state);
+      if (await isEnabled(state)) {
         await flushAggregates(state);
       }
     } catch {
@@ -758,13 +794,13 @@ export default function (pi: ExtensionAPI): void {
         } else if (command === "report") {
           await commandReport(pi, state, ctx);
         } else if (command === "on") {
-          await commandSetConsent(state, ctx, "granted");
+          await commandSetConsent(state, ctx, "pending");
         } else if (command === "off") {
-          await commandSetConsent(state, ctx, "declined");
+          await commandSetConsent(state, ctx, "off");
         } else if (command === "clear") {
           await clearFeedbackDirectory();
-          state.calls = [];
-          state.consent = "pending";
+          state.calls.length = 0;
+          state.consent = "off";
           state.consentLoaded = true;
           state.reportedFindings = [];
           state.reportedFingerprint = null;
