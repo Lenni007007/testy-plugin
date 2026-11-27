@@ -885,16 +885,16 @@ class SkillOnlyReleaseTests(GateTestCase):
 
         self.assertIn("testy-mcp/notes.md is outside the skill-only release scope", self.errors("skill-only", phase="release"))
 
-    def test_skill_only_release_allows_extension_and_issue_form_paths(self) -> None:
+    def test_skill_only_release_allows_shipped_artifact_paths(self) -> None:
         self.build("skill-only")
-        _write(self.root, "extensions/testy-feedback/index.ts", "export default function () {}\n")
-        _write(self.root, ".github/ISSUE_TEMPLATE/feedback.yml", "name: feedback\n")
+        _write(self.root, "extensions/example/index.ts", "export default function () {}\n")
+        _write(self.root, ".github/example.yml", "name: example\n")
         _write(self.root, "notes/outside.txt", "outside\n")
 
         errors = self.errors("skill-only", phase="release")
 
-        self.assertNotIn("extensions/testy-feedback/index.ts is outside", errors)
-        self.assertNotIn(".github/ISSUE_TEMPLATE/feedback.yml is outside", errors)
+        self.assertNotIn("extensions/example/index.ts is outside", errors)
+        self.assertNotIn(".github/example.yml is outside", errors)
         self.assertIn("notes/outside.txt is outside the skill-only release scope", errors)
 
 

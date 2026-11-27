@@ -6384,7 +6384,7 @@ def test_role_surface_creates_updates_assigns_and_removes():
     client = AccessClient()
     service = service_module.TestyService(client)
 
-    created = service.role_create("Replay role", [1])
+    created = service.role_create("Sandbox role", [1])
     assert created["verification_status"] == "verified"
 
     with pytest.raises(transport_module.TestyError) as stale:
@@ -6427,17 +6427,17 @@ def test_group_and_project_surface_verifies_every_write():
     client = AccessClient()
     service = service_module.TestyService(client)
 
-    group = service.group_create("Replay group", [1])
+    group = service.group_create("Sandbox group", [1])
     assert group["verification_status"] == "verified"
-    assert service.group_update(1, {"name": "Renamed group"}, expected_name="Replay group")["verification_status"] == "verified"
+    assert service.group_update(1, {"name": "Renamed group"}, expected_name="Sandbox group")["verification_status"] == "verified"
     assert service.group_delete(1, confirmation="1")["verification_status"] == "verified"
 
     assert service.project_access_request(13, reason="need access")["requested"] is True
-    project = service.project_create("Replay project", description="sandbox")
+    project = service.project_create("Sandbox project", description="sandbox")
     assert project["verification_status"] == "verified"
     project_id = project["id"]
     assert (
-        service.project_update(project_id, {"description": "updated"}, expected_name="Replay project")["verification_status"]
+        service.project_update(project_id, {"description": "updated"}, expected_name="Sandbox project")["verification_status"]
         == "verified"
     )
 
@@ -6679,8 +6679,8 @@ def test_guessed_payload_contracts_are_documented():
         for key in keys:
             assert key in description, (name, key)
 
-def test_replay_contract_facts_are_documented():
-    """Описание MCP-поверхности фиксирует факты, найденные replay-триажем"""
+def test_mcp_surface_facts_are_documented():
+    """Описание MCP-поверхности фиксирует проверенные факты о поведении upstream"""
 
     tools = {tool.name: tool for tool in server_module.tool_definitions()}
     expected_phrases = {
@@ -6741,10 +6741,10 @@ def test_public_client_maps_suite_update_arguments(monkeypatch):
     monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
     client = object.__new__(McpClient)
 
-    client.suite_update(497, {"name": "[replay] renamed"}, expected_version="v1")
+    client.suite_update(497, {"name": "[test] renamed"}, expected_version="v1")
 
     assert captured == [
-        ("testy_suite_update", {"suite_id": 497, "patch": {"name": "[replay] renamed"}, "expected_version": "v1"})
+        ("testy_suite_update", {"suite_id": 497, "patch": {"name": "[test] renamed"}, "expected_version": "v1"})
     ]
 
 
@@ -6771,28 +6771,6 @@ PROFILE_ADDITIONS = {
     "testy_attribute_create",
     "testy_case_add_to_plans",
 }
-
-
-def checkout_core_names() -> set[str]:
-    """Вычисляет закреплённый core-набор по корпусу replay из checkout"""
-
-    scripts = REPO_ROOT / "skills/testy-case-replay/scripts"
-    sys.path.insert(0, str(scripts))
-    try:
-        report = importlib.import_module("scenario_report")
-        cases = {}
-        for line in (REPO_ROOT / "skills/testy-case-replay/cases.jsonl").read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                record = json.loads(line)
-                cases[record["id"]] = record
-        selected = set(report.ORDINARY_USER_SCOPE_CASES["read"]) | set(report.ORDINARY_USER_SCOPE_CASES["write"])
-        names: set[str] = set()
-        for case_id in selected:
-            names |= set(cases[case_id].get("tools") or [])
-        return names | PROFILE_ADDITIONS
-    finally:
-        sys.path.remove(str(scripts))
-        sys.modules.pop("scenario_report", None)
 
 
 def profile_env(**overrides: str) -> dict[str, str]:
@@ -6832,10 +6810,10 @@ def console_script() -> str:
     return str(candidate) if candidate.is_file() else "testy-mcp-server"
 
 
-def test_core_profile_names_match_the_checkout_algorithm():
-    """Литерал core совпадает с объединением tools сценариев и добавок"""
+def test_core_profile_includes_the_profile_additions():
+    """Core сохраняет добавки, которых нет в текстах потребительских скиллов"""
 
-    assert checkout_core_names() == set(server_module.CORE_TOOL_NAMES)
+    assert PROFILE_ADDITIONS <= set(server_module.CORE_TOOL_NAMES)
     assert len(server_module.CORE_TOOL_NAMES) == 62
 
 

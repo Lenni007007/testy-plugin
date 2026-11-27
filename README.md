@@ -22,12 +22,11 @@
 | `testy-case-contract` | Канонический контракт кейса Тейсти: поля payload и их авторский смысл, жизненный цикл статусных меток, канонические ссылки, конверт офлайн-снапшота от `testy_case_snapshot`. Нормативный текст — в `references/case_contract.md` |
 | `testy-review-finish` | Завершение ревью кейса: project-scoped переход `manual_unreviewed` → `reviewed` одной проверенной записью (`testy_case_review_finish`), статус записи плана (`testy_plan_test_status_set`) и опциональный комментарий записи плана; при посторонних метках и при нескольких планах скилл спрашивает пользователя |
 | `testy-create-skill` | Инструмент разработчика плагина: authoring-воркфлоу — собрать новую поставляемую возможность из запроса, переиспользуя текущий MCP-каталог или расширяя существующий сервер `api`. Работает только в исходном чекауте `testy-plugin`, скрыт от автовызова (`disable-model-invocation: true`) и запускается явно: `/skill:testy-create-skill <описание возможности>` |
-| `testy-case-replay` | Инструмент разработчика плагина: прогон корпуса юзеркейсов по MCP-поверхности свежими сессиями OMP со структурированным ревью использованной поверхности. Работает только в исходном чекауте `testy-plugin`, скрыт от автовызова (`disable-model-invocation: true`) и запускается явно: `/skill:testy-case-replay <запрос>` |
 
 Потребительские скиллы плагина специфичны для Тейсти и не требуют файлов из
-чужого репозитория. Два скилла-инструмента разработчика оперируют исходником
-самого плагина: они поставляются вместе с ним и самодостаточны внутри него —
-обращаются только к его же `testy-mcp/`, корневому `skills/` и своим
+чужого репозитория. Скилл-инструмент разработчика оперирует исходником
+самого плагина: он поставляется вместе с ним и самодостаточен внутри него —
+обращается только к его же `testy-mcp/`, корневому `skills/` и своим
 `references/`. Каждый скилл самодостаточен вместе со своими `references/`.
 Общие инженерные гайды и процедуры, привязанные к инструментам конкретного
 проекта, плагином не дистрибутируются (см. «Ограничения»).
@@ -169,7 +168,7 @@ uv run --extra dev pytest tests -q
 - Сервер поднимается и отдаёт инструменты даже без кредов Тейсти: handshake проходит,
   `testy_capabilities` и `testy_config` отвечают, а вызовы, которым нужен HTTP,
   возвращают `configuration_error`, пока `TESTY_URL` не задан в файле из шага 4.
-- В автодополнении доступны `$testy-autotest-metadata`, `$testy-manual-review`, `$testy-case-search`, `$testy-case-contract`, `$testy-review-finish`, а также инструменты разработчика плагина `$testy-create-skill` и `$testy-case-replay`.
+- В автодополнении доступны `$testy-autotest-metadata`, `$testy-manual-review`, `$testy-case-search`, `$testy-case-contract`, `$testy-review-finish`, а также инструмент разработчика плагина `$testy-create-skill`.
 - Вызов инструмента `testy_capabilities` отвечает без ошибок, и в `data.case` есть `autotest_metadata_sync`.
 - Инструмент синхронизации метаданных смонтирован как
   `mcp__testy_api_testy_autotest_metadata_sync` и требует все три входа:
@@ -183,60 +182,9 @@ uv run --extra dev pytest tests -q
   читающий `data` ничего не теряет, а Python-клиент `testy_mcp.TestyMcpClient` возвращает
   именно `data`, без конверта и без `meta`.
 
-## Самодиагностика и feedback
-
-Плагин поставляет OMP-расширение `extensions/testy-feedback/index.ts`. По умолчанию
-система выключена: без явного `/testy-feedback on` расширение не собирает вызовы
-инструментов, не пишет файлы feedback и не открывает браузер. После включения оно
-наблюдает только завершённые результаты инструментов и держит агрегат текущей сессии
-в памяти.
-
-Собираются имя Testy-инструмента, имена верхнеуровневых аргументов, закрытый код
-результата, счётчики вызовов и фиксированный класс повторяющегося пути. Значения
-аргументов, содержимое ответов и тексты команд не сохраняются: проверка fallback
-сводится к одному boolean-сигналу.
-
-После первого finding, который требует внимания, интерактивная main-сессия предлагает
-команду `/testy-feedback report`. Если согласие ещё не предоставлено, команда показывает
-точный JSON bundle и спрашивает согласие; после подтверждения расширение сохраняет его,
-сохраняет последний отчёт и открывает предзаполненную GitHub issue form. Submit нажимает
-пользователь: расширение не содержит токен и не отправляет issue само. Завершение хода
-агента не ожидает ответа на диалог.
-
-Локальные данные находятся в `$XDG_CONFIG_HOME/testy/feedback/` или
-`~/.config/testy/feedback/`:
-
-- `consent.json` — `off`, `pending` или `granted` (`schema_version` 2); отсутствие файла
-  равнозначно `off`. Файл `schema_version` 1 читается так: `granted` остаётся
-  включённым, `pending` и `declined` становятся `off`;
-- `aggregates.json` — только счётчики finding, даты и fingerprint последнего отчёта;
-- `last-report.json` — точный bundle и `issue_url`, чтобы скопировать их, если браузер не
-  открылся.
-
-`/testy-feedback report` позволяет просмотреть payload и явно запросить отчёт;
-`/testy-feedback status` показывает согласие, состояние хранилища и счётчики.
-Доступны команды `/testy-feedback <status|report|on|off|clear>`: `on` включает сбор
-в режиме `pending` — отчёт по-прежнему требует подтверждения, `off` полностью
-выключает систему и очищает буфер сессии, `clear` удаляет каталог feedback целиком.
-Небезопасные права каталога или файлов блокируют постоянное хранение; при выключенной
-системе такие файлы не читаются и не изменяются, а `/testy-feedback status` показывает
-причину и команду исправления. Права и ACL плагин не меняет автоматически. Для
-постоянного отключения расширения добавьте
-`disabledExtensions: [extension-module:testy-feedback]` в `~/.omp/agent/config.yml`.
-На уровне окружения `TESTY_FEEDBACK=off` или `DO_NOT_TRACK=1` перекрывают любой файл
-и останавливают сбор, запись и открытие на каждом событии; `TESTY_FEEDBACK=auto`
-включает сбор и автоматический отчёт на эту сессию без диалога и не сохраняется в
-`consent.json`.
-
-Никогда не отправляются значения аргументов, `prompt`, `expect`, тексты сообщений и
-ошибок, идентификаторы и имена кейсов, планов, меток и сьюитов Testy, `base_url`,
-`project_id`, `case_id`, `next_page`, credentials, raw `content`/`details`, пути
-домашнего каталога и журналы сессий. Поля `expected`, `replay` и `regression_case`
-предстоит заполнить maintainer'у в форме.
-
 ## Ограничения
 
-Плагин дистрибутирует скиллы для работы с Тейсти и два скилла-инструмента
+Плагин дистрибутирует скиллы для работы с Тейсти и скилл-инструмент
 разработки самого плагина; ни один из них не зависит от конкретного
 consumer-репозитория. Всё остальное живёт по своим местам:
 
@@ -295,35 +243,6 @@ uv run --project testy-mcp python skills/testy-create-skill/scripts/mcp_smoke.py
 адрес, поэтому облачный раннер до него не доходит, и удалённого запуска у
 плагина нет.
 
-Поверхность плагина глазами потребителя измеряет replay-раннер
-`skills/testy-case-replay/scripts/replay_runner.py`: он прогоняет корпус
-юзеркейсов `skills/testy-case-replay/cases.jsonl` свежими сессиями OMP, где
-каждая сессия получает один пользовательский запрос и заканчивается
-структурированным ревью использованной поверхности. Раннер ничего не пишет в
-репозиторий: binding и артефакты прогона живут вне него, а write-кейсы работают
-только в песочном проекте, трогают лишь то, что создали сами, и возвращают
-песочницу к состоянию до прогона — это проверяют два read-only снимка песочницы,
-снятые до и после записи. Нормативные правила прогона — в
-`skills/testy-case-replay/references/replay_standard.md`, карта поверхности —
-в `skills/testy-case-replay/references/functionality_map.md`.
-Для отдельного ordinary-user среза maintainer передаёт внешний manifest в
-`skills/testy-case-replay/scripts/scenario_report.py` через
-`--scope-manifest <path вне checkout>`. Join-отчёт проверяет фиксированные 24 read и
-20 write case ids для low-level Test Plans & Results content, выбирает последнюю
-complete summary и отдельно печатает functional coverage и formal evidence; excluded
-test-run, permission/admin/dictionary flows и global corpus verdict не понижают functional status среза.
-
-Корпус не должен отставать от каталога: гейт
-`skills/testy-case-replay/scripts/corpus_gate.py` сверяет его с
-`tool_definitions()` checkout и отвергает корпус, в котором появился неизвестный
-инструмент или не покрыт инструмент каталога. Unit-тесты раннера и гейта лежат в
-`skills/testy-case-replay/tests/` и запускаются без живого Тейсти:
-
-```bash
-uv run --project testy-mcp python skills/testy-case-replay/scripts/corpus_gate.py --repo-root .
-uv run --project testy-mcp python -m unittest discover -s skills/testy-case-replay/tests -p 'test_*.py'
-```
-
 Важно про релизный гейт: `skill_gate.py` проверяет **предстоящий** релиз, поэтому
 после релизного коммита и тега он ожидаемо красный — он видит, что патч версии не
 поднят, и что тег уже существует. Так и у всех прошлых релизов: гейт прогоняется
@@ -332,15 +251,15 @@ uv run --project testy-mcp python -m unittest discover -s skills/testy-case-repl
 Выпуск версии:
 
 1. Версии плагина и Python-пакета независимы. Для этого релиза plugin
-   distribution version — `0.2.72` в `.claude-plugin/plugin.json`, `package.json` и в
-   entry `plugins[0].version` каталога; package version — `0.2.42` в
+   distribution version — `0.2.73` в `.claude-plugin/plugin.json`, `package.json` и в
+   entry `plugins[0].version` каталога; package version — `0.2.43` в
    `testy-mcp/pyproject.toml`.
 2. Любое пользовательское изменение плагина — скиллы, документация, манифесты, раскладка — повышает версию плагина. Изменения только в `testy-mcp/tests/**` могут сопровождать skill-only релиз без повышения версии пакета.
    Изменения runtime или конфигурации `testy-mcp/` вне `tests/**`, а также изменения `.mcp.json`, требуют scope `mcp-extension` и повышения версий пакета и плагина.
 3. Версия плагина задаёт identity установки и кэш OMP:
    `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
-   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.42`, а
-   identity установки и каталога — `0.2.72`.
+   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.43`, а
+   identity установки и каталога — `0.2.73`.
 4. Добавить запись о релизе в `CHANGELOG.md` (тем же коммитом, что и повышение
    версий).
 5. Создать annotated tag `v<plugin version>` на коммите релиза. Опубликованный
@@ -367,7 +286,6 @@ uv run --project testy-mcp python -m unittest discover -s skills/testy-case-repl
    package = project["version"]
    package_manifest = json.loads((root / "package.json").read_text(encoding="utf-8"))
    assert package_manifest["version"] == plugin["version"], (package_manifest["version"], plugin["version"])
-   assert "./extensions/testy-feedback/index.ts" in package_manifest["omp"]["extensions"]
    assert entry["name"] == plugin["name"] == "testy"
    assert entry["version"] == plugin["version"], (entry["version"], plugin["version"])
    assert package == metadata.version("testy-mcp"), (package, metadata.version("testy-mcp"))

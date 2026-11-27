@@ -39,7 +39,7 @@ The word "status" is always resolved into exactly one resource before any file i
 - **case lifecycle labels** — project-scoped labels resolved by semantic role. The controlled candidate spellings are `manual_unreviewed` = `new` or `status:new`, `reviewed` = `rev` or `status:rev`, and `automation` = `auto` or `status:auto`; normalize only `str(name).strip().casefold()`, require exactly one match, and fail closed with `not_found` or `ambiguous` otherwise;
 - **plan-test result status** — the project's result statuses, for example `Passed`, `Failed`, `Retest`.
 
-A request that leaves both meanings possible is `ambiguous_request`. Authoring and replay guidance must use the full project label dictionary and actual resolved names; it must not assume a universal prefix or select a first match.
+A request that leaves both meanings possible is `ambiguous_request`. Authoring guidance must use the full project label dictionary and actual resolved names; it must not assume a universal prefix or select a first match.
 
 ## 2. Canon of a shipped skill
 
@@ -213,7 +213,7 @@ The authoring gate is itself covered by `unittest` fixtures in `skills/testy-cre
 
 The allowed diff is checked with rename detection: a relocation inside the allowed paths counts as its new path only, so moving a file into `skills/` never reads as a change outside the scope, while a deletion without a counterpart is still a change and is checked. The draft-phase guard on `testy-mcp/**` keeps the expanded view, so a file moved out of the package cannot hide behind its old path.
 
-The authoring workflow and its gate are themselves shipped contributor skills under `skills/testy-create-skill/**` and `skills/testy-case-replay/**`, so they need no separate allowance: a canon change ships in the same release commit as the skill it governs. A contributor skill still obeys the release rules — a user-visible change raises the plugin patch — and its diffs are ordinary `skills/**` diffs.
+The authoring workflow and its gate are themselves a shipped contributor skill under `skills/testy-create-skill/**`, so they need no separate allowance: a canon change ships in the same release commit as the skill it governs. A contributor skill still obeys the release rules — a user-visible change raises the plugin patch — and its diffs are ordinary `skills/**` diffs.
 
 Test-only changes under `testy-mcp/tests/**` may accompany a `skill-only` release and do not change the package version or `uv.lock`. MCP runtime or package configuration changes remain `mcp-extension` changes and require both version bumps.
 

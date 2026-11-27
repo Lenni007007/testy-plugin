@@ -55,11 +55,10 @@ PROFILES = ("full", "core")
 DEFAULT_PROFILE = "full"
 PROFILE_ENV_NAME = "TESTY_MCP_PROFILE"
 
-# Core profile: the union of the `tools` field of the 24 read and 20 write cases of
-# ORDINARY_USER_SCOPE_CASES in skills/testy-case-replay/scripts/scenario_report.py, plus the
+# Core profile: the tools the five consumer skills need, plus the
 # capabilities/config/coverage/review/hierarchy/lifecycle-restore entries and the members,
-# attribute, and additive plan-write operations a consumer skill needs. The literal is pinned by
-# tests/test_server.py against that checkout computation; the package never imports skills/.
+# attribute, and additive plan-write operations a consumer skill needs. The literal is checked by
+# tests/test_server.py.
 CORE_TOOL_NAMES: frozenset[str] = frozenset(
     {
         "testy_attachment_delete",
