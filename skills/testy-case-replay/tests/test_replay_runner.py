@@ -374,59 +374,8 @@ class SandboxSnapshotTests(unittest.TestCase):
         self.assertNotEqual(rr.strip_volatile(before), rr.strip_volatile(after))
 
 
-class ProvisionAnchorTests(unittest.TestCase):
-    """Проверяет разбор provisioning и машиночитаемые ошибки якорной фикстуры"""
-
-    def setUp(self) -> None:
-        """Готовит внешний binding, пустой репозиторий и каталог артефактов"""
-
-        self.tmp = Path(tempfile.mkdtemp(prefix="replay-provision-"))
-        self.repo = self.tmp / "repo"
-        self.repo.mkdir()
-        self.out = self.tmp / "out"
-        self.out.mkdir()
-        self.binding_path = self.tmp / "binding.json"
-        binding = {"sandbox_project_id": 4242, "project_id": 13}
-        self.binding_path.write_text(json.dumps(binding) + "\n", encoding="utf-8")
-
-    def provision(self, result: dict) -> int:
-        """Готовит якорь по подменённому ответу служебной сессии"""
-
-        binding = json.loads(self.binding_path.read_text(encoding="utf-8"))
-        with mock.patch.object(rr, "run_json_session", return_value=result), mock.patch("sys.stdout", new=io.StringIO()):
-            return rr.provision_anchor(
-                binding_path=self.binding_path,
-                binding=binding,
-                repo_root=self.repo,
-                launch_mode="plugin-dir",
-                out=self.out,
-                timeout=1,
-            )
-
-    def provision_error(self, result: dict) -> str:
-        """Возвращает код ошибки provisioning для подменённого ответа"""
-
-        with self.assertRaises(rr.ReplayError) as raised:
-            self.provision(result)
-        return raised.exception.code
-
-    def valid_result(self, **extra: object) -> dict:
-        """Собирает корректный ответ provisioning"""
-
-        result = {
-            "suite_id": 741,
-            "case_id": 11203,
-            "is_steps": True,
-            "steps_count": 2,
-            "created": True,
-            "review_case_id": 5501,
-            "manual_unreviewed_label": "status:new",
-            "project_labels": [{"id": 9, "name": "status:new"}, {"id": 10, "name": "smoke"}],
-            "review_labels": ["status:new"],
-            "review_created": True,
-        }
-        result.update(extra)
-        return result
+class WriteContractTests(unittest.TestCase):
+    """Проверяет неизменные требования write-хвоста и снимка песочницы"""
 
     def test_write_tail_forbids_creating_what_cannot_be_deleted(self) -> None:
         """Стандартный write-хвост требует сначала проверить право на удаление"""
@@ -446,113 +395,101 @@ class ProvisionAnchorTests(unittest.TestCase):
         self.assertIn("parameters", rr.SANDBOX_PROMPT)
         self.assertIn("group_name", rr.SANDBOX_PROMPT)
 
-    def test_provisioning_seeds_a_missing_role_label(self) -> None:
-        """Промпт provisioning велит завести метку роли, если словарь проекта пуст"""
 
-        self.assertIn("testy_label_create", rr.PROVISION_PROMPT)
+class BindingGateTests(unittest.TestCase):
+    """Проверяет отказ без готовых фикстур и со старым блоком fixtures"""
 
-    def test_label_objects_and_names_are_both_accepted(self) -> None:
-        """Метки ревью принимаются и объектами, и именами"""
+    def binding(self, **extra: object) -> dict:
+        """Собирает готовый binding прогона"""
 
-        self.assertEqual(self.provision(self.valid_result(review_labels=[{"id": 9, "name": "status:new"}])), 0)
-        binding = json.loads(self.binding_path.read_text(encoding="utf-8"))
-        self.assertEqual(binding["review_case_id"], 5501)
+        binding = {
+            "sandbox_project_id": 4242,
+            "project_id": 13,
+            "anchor_case_id": 11203,
+            "review_case_id": 5501,
+        }
+        binding.update(extra)
+        return binding
 
-    def test_usable_provisioning_updates_the_binding(self) -> None:
-        """Корректный provisioning пишет id якоря, ревью и доказательство фикстуры"""
+    def refused(self, binding: dict, *, actors: list[str] | None = None) -> rr.ReplayError:
+        """Возвращает отказ валидации binding"""
 
-        binding_before = json.loads(self.binding_path.read_text(encoding="utf-8"))
-        binding_before["invalidated"] = "irreversible_write"
-        self.binding_path.write_text(json.dumps(binding_before) + "\n", encoding="utf-8")
-        self.assertEqual(self.provision(self.valid_result()), 0)
-        binding = json.loads(self.binding_path.read_text(encoding="utf-8"))
-        self.assertEqual(binding["anchor_case_id"], 11203)
-        self.assertEqual(binding["review_case_id"], 5501)
-        self.assertEqual(binding["sandbox_project_id"], 4242)
-        proof = binding["fixtures"]
-        self.assertEqual(proof["sandbox_project_id"], 4242)
-        self.assertEqual(proof["anchor_case_id"], 11203)
-        self.assertEqual(proof["review_case_id"], 5501)
-        self.assertEqual(proof["review_label"], "status:new")
-        self.assertEqual(proof["review_label_id"], 9)
-        self.assertNotIn("invalidated", binding)
-        self.assertIsNone(rr.missing_review_fixture(binding))
+        with self.assertRaises(rr.ReplayError) as raised:
+            rr.validate_binding(binding, actors=actors or [])
+        return raised.exception
 
-    def test_missing_project_labels_is_a_provision_error(self) -> None:
-        """Отсутствующий project_labels не превращается в NameError"""
+    def test_ready_binding_passes(self) -> None:
+        """Полный binding проходит валидацию"""
 
-        result = self.valid_result()
-        result.pop("project_labels")
-        self.assertEqual(self.provision_error(result), "provision_invalid")
+        self.assertIsNone(rr.validate_binding(self.binding(), actors=[]))
 
-    def test_non_list_project_labels_is_a_provision_error(self) -> None:
-        """Строка или объект вместо списка меток проекта отвергается"""
+    def test_missing_sandbox_project_is_refused(self) -> None:
+        """Без sandbox_project_id прогон не начинается"""
 
-        for value in ("status:new", {"id": 9, "name": "status:new"}):
-            with self.subTest(value=value):
-                self.assertEqual(self.provision_error(self.valid_result(project_labels=value)), "provision_invalid")
+        binding = self.binding()
+        binding.pop("sandbox_project_id")
+        error = self.refused(binding)
+        self.assertEqual(error.code, "binding_incomplete")
+        self.assertIn("sandbox_project_id", error.message)
 
-    def test_label_entries_without_id_and_name_are_a_provision_error(self) -> None:
-        """Записи словаря меток без целого id и непустого name считаются битыми"""
+    def test_missing_anchor_case_is_refused(self) -> None:
+        """Без готового anchor_case_id прогон не начинается"""
 
-        broken = (
-            [{"id": 9}, {"name": "status:new"}],
-            [{"id": True, "name": "status:new"}],
-            [{"id": 9, "name": ""}],
-            [{"id": "9", "name": "status:new"}],
-        )
-        for labels in broken:
-            with self.subTest(labels=labels):
-                result = self.valid_result(project_labels=labels)
-                self.assertEqual(self.provision_error(result), "provision_invalid")
+        binding = self.binding()
+        binding.pop("anchor_case_id")
+        error = self.refused(binding)
+        self.assertEqual(error.code, "binding_incomplete")
+        self.assertIn("anchor_case_id", error.message)
 
-    def test_absent_manual_role_is_a_provision_error(self) -> None:
-        """Словарь без метки роли manual_unreviewed отвергается"""
+    def test_missing_review_case_is_refused(self) -> None:
+        """Без готового review_case_id прогон не начинается"""
 
-        result = self.valid_result(project_labels=[{"id": 9, "name": "smoke"}])
-        self.assertEqual(self.provision_error(result), "provision_invalid")
+        binding = self.binding()
+        binding.pop("review_case_id")
+        error = self.refused(binding)
+        self.assertEqual(error.code, "binding_incomplete")
+        self.assertIn("review_case_id", error.message)
 
-    def test_ambiguous_manual_role_is_a_provision_error(self) -> None:
-        """Две метки одной роли отвергаются без first-wins выбора"""
+    def test_legacy_fixtures_block_is_refused(self) -> None:
+        """Старый блок fixtures больше не читается и останавливает прогон"""
 
-        result = self.valid_result(project_labels=[{"id": 9, "name": "status:new"}, {"id": 10, "name": " new "}])
-        self.assertEqual(self.provision_error(result), "provision_invalid")
+        error = self.refused(self.binding(fixtures={"sandbox_project_id": 4242}))
+        self.assertEqual(error.code, rr.BINDING_LEGACY_FIXTURES)
+        self.assertIn("fixtures", error.message)
 
-    def test_label_outside_the_review_case_is_a_provision_error(self) -> None:
-        """Названная метка обязана быть на ревью-кейсе"""
+    def test_legacy_fixtures_in_an_actor_block_is_refused(self) -> None:
+        """Блок fixtures внутри актёра тоже останавливает прогон"""
 
-        self.assertEqual(self.provision_error(self.valid_result(review_labels=["smoke"])), "provision_invalid")
+        binding = self.binding()
+        binding["actors"] = {
+            "admin": {
+                "sandbox_project_id": 4242,
+                "anchor_case_id": 11203,
+                "review_case_id": 5501,
+                "fixtures": {},
+            }
+        }
+        error = self.refused(binding, actors=["admin"])
+        self.assertEqual(error.code, rr.BINDING_LEGACY_FIXTURES)
+        self.assertIn("actor 'admin'", error.message)
 
-    def test_label_mismatch_with_the_resolved_role_is_a_provision_error(self) -> None:
-        """Имя метки должно совпадать с разрешённой ролью"""
+    def test_actor_scope_needs_its_own_fixture_ids(self) -> None:
+        """Актёр валидируется по своему блоку, а не по верхнему binding"""
 
-        result = self.valid_result(manual_unreviewed_label="new", review_labels=["new"])
-        self.assertEqual(self.provision_error(result), "provision_invalid")
-
-    def test_short_anchor_is_a_provision_error(self) -> None:
-        """Якорь с одним шагом непригоден"""
-
-        self.assertEqual(self.provision_error(self.valid_result(steps_count=1)), "provision_invalid")
-
-    def test_provision_errors_land_in_the_incomplete_summary(self) -> None:
-        """Сбой provisioning попадает в машиночитаемую сводку incomplete"""
-
-        argv = [
-            "--provision",
-            "--binding", str(self.binding_path),
-            "--out", str(self.out),
-            "--repo-root", str(self.repo),
-        ]
-        failure = rr.ReplayError("provision_invalid", "Provisioning returned an unusable review case")
-        with mock.patch.object(rr, "load_catalog", return_value={}), mock.patch.object(
-            rr, "provision_anchor", side_effect=failure
-        ):
-            with mock.patch("sys.stdout", new=io.StringIO()) as stdout:
-                code = rr.main(argv)
-        payload = json.loads(stdout.getvalue())
-        self.assertEqual(code, 1)
-        self.assertEqual(payload["status"], "incomplete")
-        self.assertIn("provision_invalid", payload["errors"][0])
+        binding = self.binding()
+        binding["actors"] = {
+            "admin": {
+                "env_file": "/tmp/admin.env",
+                "sandbox_project_id": 4242,
+                "anchor_case_id": 11203,
+                "review_case_id": 5501,
+            }
+        }
+        rr.validate_binding(binding, actors=["admin"])
+        binding["actors"]["admin"].pop("review_case_id")
+        error = self.refused(binding, actors=["admin"])
+        self.assertEqual(error.code, "binding_incomplete")
+        self.assertIn("actor 'admin'", error.message)
 
 
 class SnapshotGateTests(unittest.TestCase):
@@ -629,21 +566,13 @@ class CaseHandlingTests(unittest.TestCase):
         return case
 
     def review_binding(self) -> dict:
-        """Собирает binding с подтверждённой review-фикстурой"""
+        """Собирает binding с готовой review-фикстурой"""
 
         return {
             "sandbox_project_id": 4242,
             "project_id": 13,
             "anchor_case_id": 11203,
             "review_case_id": 5501,
-            "fixtures": {
-                "sandbox_project_id": 4242,
-                "anchor_case_id": 11203,
-                "review_case_id": 5501,
-                "review_label": "status:new",
-                "review_label_id": 9,
-                "provisioned_at": "2026-09-27T00:00:00+00:00",
-            },
         }
 
     def write_case(self, case_id: str, **extra: object) -> dict:
@@ -883,19 +812,13 @@ class CaseHandlingTests(unittest.TestCase):
             report = self.run_offline_case(case, {"sandbox_project_id": 4242}, catalog=catalog)
         self.assertNotIn("write_outside_sandbox", report["violations"])
 
-    def test_review_fixture_helpers_report_stale_proofs(self) -> None:
-        """Непригодное доказательство ревью-фикстуры называется причиной"""
+    def test_review_fixture_helpers_name_missing_ids(self) -> None:
+        """Непригодная ревью-фикстура называется по отсутствующему id"""
 
         self.assertIsNotNone(rr.missing_review_fixture({}))
-        self.assertIsNotNone(rr.missing_review_fixture({"sandbox_project_id": 4242}))
-        unproven = self.review_binding()
-        unproven.pop("fixtures")
-        self.assertIsNotNone(rr.missing_review_fixture(unproven))
-        for key, value in (("review_case_id", 999), ("sandbox_project_id", 13), ("review_label", "smoke")):
-            with self.subTest(key=key):
-                stale = self.review_binding()
-                stale["fixtures"] = dict(stale["fixtures"], **{key: value})
-                self.assertIsNotNone(rr.missing_review_fixture(stale))
+        self.assertIn("sandbox_project_id", rr.missing_review_fixture({}))
+        self.assertIn("review_case_id", rr.missing_review_fixture({"sandbox_project_id": 4242}))
+        self.assertIn("review_case_id", rr.missing_review_fixture({"sandbox_project_id": 4242, "review_case_id": True}))
         self.assertIsNone(rr.missing_review_fixture(self.review_binding()))
 
     def test_review_need_is_recognized_in_both_forms(self) -> None:
@@ -995,12 +918,12 @@ class CaseHandlingTests(unittest.TestCase):
         )
         self.assertEqual(report["reason"], "needs_manual_unreviewed_case")
 
-    def test_stale_review_fixture_is_skipped_without_a_session(self) -> None:
-        """Ревью-кейс без доказательства project scope не запускает сессию"""
+    def test_missing_review_id_is_skipped_without_a_session(self) -> None:
+        """Ревью-кейс без готового review_case_id не запускает сессию"""
 
         case = self.base_case(id="r", group="write", needs="binding.review_case_id")
-        binding = {"sandbox_project_id": 4242, "review_case_id": 5501}
-        with mock.patch.object(rr, "run_session", side_effect=AssertionError("a stale fixture must not start a session")):
+        binding = {"sandbox_project_id": 4242}
+        with mock.patch.object(rr, "run_session", side_effect=AssertionError("a missing fixture must not start a session")):
             report = rr.case_report(
                 case=case,
                 repo_root=self.tmp,
@@ -1324,7 +1247,9 @@ class PhaseGuardTests(unittest.TestCase):
     def test_collision_with_the_configured_project_blocks_the_phase(self) -> None:
         """Песочница, совпадающая с проектом настроек, запрещает write-фазу"""
 
-        self.write_binding({"sandbox_project_id": 4242, "project_id": 4242})
+        self.write_binding(
+            {"sandbox_project_id": 4242, "project_id": 4242, "anchor_case_id": 11203, "review_case_id": 5501}
+        )
         self.write_cases(self.corpus_case("w"))
         code, payload = self.run_main("--allow-write", configured_project_id=lambda binding: 4242)
         self.assertEqual(code, 1)
@@ -1335,25 +1260,50 @@ class PhaseGuardTests(unittest.TestCase):
     def test_unknown_configured_project_blocks_the_phase(self) -> None:
         """Неизвестный проект настроек не позволяет отнести запись к песочнице"""
 
-        self.write_binding({"sandbox_project_id": 4242})
+        self.write_binding(
+            {"sandbox_project_id": 4242, "anchor_case_id": 11203, "review_case_id": 5501}
+        )
         self.write_cases(self.corpus_case("w"))
         code, payload = self.run_main("--allow-write", configured_project_id=lambda binding: None)
         self.assertEqual(code, 1)
         self.assertTrue(payload["errors"][0].startswith("write_outside_sandbox"))
 
-    def test_unproven_anchor_blocks_the_phase(self) -> None:
-        """Якорная фикстура без доказательства project scope запрещает write-фазу"""
+    def test_missing_anchor_blocks_the_phase(self) -> None:
+        """Отсутствующий anchor_case_id останавливает прогон до write-фазы"""
 
-        self.write_binding({"sandbox_project_id": 4242, "project_id": 13, "anchor_case_id": 11203})
+        self.write_binding({"sandbox_project_id": 4242, "project_id": 13, "review_case_id": 5501})
         self.write_cases(self.corpus_case("w", needs="binding.anchor_case_id"))
         code, payload = self.run_main("--allow-write", configured_project_id=lambda binding: 13)
         self.assertEqual(code, 1)
-        self.assertTrue(payload["errors"][0].startswith("write_outside_sandbox"))
+        self.assertEqual(payload["cases"], [])
+        self.assertTrue(payload["errors"][0].startswith("binding_incomplete"))
+        self.assertIn("anchor_case_id", payload["errors"][0])
+
+    def test_legacy_fixtures_block_stops_the_run(self) -> None:
+        """Старый блок fixtures в binding попадает в машиночитаемую сводку incomplete"""
+
+        self.write_binding(
+            {
+                "sandbox_project_id": 4242,
+                "project_id": 13,
+                "anchor_case_id": 11203,
+                "review_case_id": 5501,
+                "fixtures": {"sandbox_project_id": 4242},
+            }
+        )
+        self.write_cases(self.corpus_case("w"))
+        code, payload = self.run_main("--allow-write", configured_project_id=lambda binding: 13)
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["status"], "incomplete")
+        self.assertEqual(payload["cases"], [])
+        self.assertTrue(payload["errors"][0].startswith(rr.BINDING_LEGACY_FIXTURES))
 
     def test_write_outside_sandbox_stops_the_remaining_write_cases(self) -> None:
         """Кейс с записью вне песочницы останавливает следующие write-кейсы"""
 
-        self.write_binding({"sandbox_project_id": 4242, "project_id": 13})
+        self.write_binding(
+            {"sandbox_project_id": 4242, "project_id": 13, "anchor_case_id": 11203, "review_case_id": 5501}
+        )
         self.write_cases(self.corpus_case("w1"), self.corpus_case("w2"))
         escaped = {
             "case_id": "w1",
@@ -1378,14 +1328,6 @@ class PhaseGuardTests(unittest.TestCase):
                 "project_id": 13,
                 "anchor_case_id": 11203,
                 "review_case_id": 5501,
-                "fixtures": {
-                    "sandbox_project_id": 4242,
-                    "anchor_case_id": 11203,
-                    "review_case_id": 5501,
-                    "review_label": "status:new",
-                    "review_label_id": 9,
-                    "provisioned_at": "2026-09-27T00:00:00+00:00",
-                },
             }
         )
         self.write_cases(self.corpus_case("r1", needs="binding.review_case_id"), self.corpus_case("w2"))
@@ -1403,13 +1345,14 @@ class PhaseGuardTests(unittest.TestCase):
         stored = json.loads(self.binding_path.read_text(encoding="utf-8"))
         self.assertNotIn("review_case_id", stored)
         self.assertNotIn("anchor_case_id", stored)
-        self.assertNotIn("fixtures", stored)
         self.assertEqual(stored["invalidated"], "irreversible_write")
 
     def test_allow_irreversible_without_allow_write_is_rejected(self) -> None:
         """Отдельный irreversible-сценарий требует обычной write-авторизации"""
 
-        self.write_binding({"sandbox_project_id": 4242, "project_id": 13})
+        self.write_binding(
+            {"sandbox_project_id": 4242, "project_id": 13, "anchor_case_id": 11203, "review_case_id": 5501}
+        )
         self.write_cases(self.corpus_case("w"))
         code, payload = self.run_main("--allow-irreversible")
         self.assertEqual(code, 1)
@@ -2045,6 +1988,7 @@ class ActorBindingTests(unittest.TestCase):
                     "env_file": str(self.env_files[label]),
                     "sandbox_project_id": 4200 + index,
                     "anchor_case_id": 100 + index,
+                    "review_case_id": 500 + index,
                 }
                 for index, label in enumerate(rr.ACTOR_LABELS, start=1)
             },
@@ -2147,7 +2091,12 @@ class ActorPhaseTests(unittest.TestCase):
         for index, label in enumerate(rr.ACTOR_LABELS, start=1):
             env_file = self.actors_dir / f"{label}.env"
             env_file.write_text(f"TESTY_PROJECT_ID={4200 + index}\n", encoding="utf-8")
-            actors[label] = {"env_file": str(env_file), "sandbox_project_id": 4200 + index}
+            actors[label] = {
+                "env_file": str(env_file),
+                "sandbox_project_id": 4200 + index,
+                "anchor_case_id": 100 + index,
+                "review_case_id": 500 + index,
+            }
         self.actors = actors
         self.binding_path.write_text(
             json.dumps({"project_id": 13, "actors_dir": str(self.actors_dir), "actors": actors}),
@@ -3109,40 +3058,6 @@ class ProfileEnvironmentTests(unittest.TestCase):
         self.assertEqual(fake.call_args.kwargs["profile"], "core")
         self.assertEqual(fake.call_args.kwargs["env"], {"TESTY_ENV_FILE": str(self.actor_env)})
 
-    def test_provisioning_forwards_the_profile(self) -> None:
-        """Provisioning передаёт профиль в служебную сессию"""
-
-        binding_path = self.tmp / "binding.json"
-        binding = {"sandbox_project_id": 4242}
-        binding_path.write_text(json.dumps(binding), encoding="utf-8")
-        result = {
-            "suite_id": 741,
-            "case_id": 11203,
-            "is_steps": True,
-            "steps_count": 2,
-            "created": True,
-            "review_case_id": 5501,
-            "manual_unreviewed_label": "status:new",
-            "review_labels": ["status:new"],
-            "project_labels": [{"id": 9, "name": "status:new"}],
-            "review_created": True,
-        }
-        with mock.patch.object(rr, "run_json_session", return_value=result) as fake, mock.patch(
-            "sys.stdout", new=io.StringIO()
-        ):
-            code = rr.provision_anchor(
-                binding_path=binding_path,
-                binding=binding,
-                repo_root=self.tmp,
-                launch_mode="plugin-dir",
-                out=self.tmp,
-                timeout=1,
-                profile="core",
-            )
-
-        self.assertEqual(code, 0)
-        self.assertEqual(fake.call_args.kwargs["profile"], "core")
-
     def test_snapshot_forwards_the_profile(self) -> None:
         """Снимок песочницы и его проверка передают профиль"""
 
@@ -3232,7 +3147,15 @@ class ProfileSummaryTests(unittest.TestCase):
         self.out = self.tmp / "out"
         self.binding_path = self.tmp / "binding.json"
         self.binding_path.write_text(
-            json.dumps({"sandbox_project_id": 4242, "project_id": 13}), encoding="utf-8"
+            json.dumps(
+                {
+                    "sandbox_project_id": 4242,
+                    "project_id": 13,
+                    "anchor_case_id": 11203,
+                    "review_case_id": 5501,
+                }
+            ),
+            encoding="utf-8",
         )
         self.cases_path = self.tmp / "cases.jsonl"
         self.cases_path.write_text(
@@ -3349,17 +3272,10 @@ class ProfileSummaryTests(unittest.TestCase):
         self.assertEqual(payload["mcp_profile"], "full")
         self.assertEqual(calls, {"catalog": "full", "preflight": "full", "case_report": "full"})
 
-    def test_provisioning_and_snapshot_phases_get_the_profile(self) -> None:
-        """Служебные фазы provisioning и snapshot получают выбранный профиль"""
+    def test_snapshot_phase_gets_the_profile(self) -> None:
+        """Служебная фаза snapshot получает выбранный профиль"""
 
         seen: dict[str, str] = {}
-
-        def fake_provision(**kwargs: Any) -> int:
-            """Запоминает профиль provisioning и печатает служебный ответ"""
-
-            seen["provision"] = kwargs.get("profile")
-            print(json.dumps({"status": "ready"}))
-            return 0
 
         def fake_snapshot(**kwargs: Any) -> int:
             """Запоминает профиль snapshot и печатает служебный ответ"""
@@ -3369,14 +3285,10 @@ class ProfileSummaryTests(unittest.TestCase):
             return 0
 
         code, _, _ = self.run_main(
-            "--provision", "--mcp-profile", "core", provision_anchor=fake_provision
-        )
-        self.assertEqual(code, 0)
-        code, _, _ = self.run_main(
             "--snapshot", "--mcp-profile", "core", snapshot_check=fake_snapshot
         )
         self.assertEqual(code, 0)
-        self.assertEqual(seen, {"provision": "core", "snapshot": "core"})
+        self.assertEqual(seen, {"snapshot": "core"})
 
     def test_incomplete_summary_names_the_profile(self) -> None:
         """Несостоявшийся прогон тоже сообщает выбранный профиль"""

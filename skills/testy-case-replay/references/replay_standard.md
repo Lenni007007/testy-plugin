@@ -58,7 +58,6 @@ The binding is a JSON file outside the repository, default
   "sandbox_project_id": null,
   "anchor_case_id": null,
   "review_case_id": null,
-  "fixtures": null,
   "label_name": null,
   "suite_name": null,
   "model": null,
@@ -70,20 +69,19 @@ The binding is a JSON file outside the repository, default
 | Field | Meaning |
 | --- | --- |
 | `project_id` | project the read cases ask about; the plugin's configured project |
-| `sandbox_project_id` | project the write cases may mutate; must differ from the configured default project |
-| `anchor_case_id` | the `[replay] anchor case` id, written by `--provision` |
-| `review_case_id` | the one-off `[replay] review case` id, written by `--provision` |
-| `fixtures` | provisioning proof written by `--provision`: sandbox project, anchor and review case ids, and the resolved `manual_unreviewed` label name |
+| `sandbox_project_id` | existing project the write cases may mutate; must differ from the configured default project |
+| `anchor_case_id` | id of the existing `[replay] anchor case` in the sandbox project, prepared by the operator |
+| `review_case_id` | id of the existing review case carrying the project-resolved `manual_unreviewed` role, prepared by the operator |
 | `label_name` | a label that exists in `project_id`, used by name-based lookups |
 | `suite_name` | a suite that exists in `project_id`, used by name-based lookups |
 | `model` | optional `--model` value for the replayed session |
-| `invalidated` / `invalidated_at` | written when an irreversible write ran without an actor; while present the confirmed fixtures are gone and a new `--provision` is required |
+| `invalidated` / `invalidated_at` | written when an irreversible write ran without an actor; while present `anchor_case_id` and `review_case_id` are gone and the operator must restore them |
 | `actors_dir` | directory outside the repository that holds the actor settings files, so an actor may name its file relatively |
-| `actors` | `{admin, editor, read_only, non_member}`, each `{env_file, sandbox_project_id, anchor_case_id, review_case_id, fixtures, invalidated, invalidated_at}` |
+| `actors` | `{admin, editor, read_only, non_member}`, each `{env_file, sandbox_project_id, anchor_case_id, review_case_id, invalidated, invalidated_at}` |
 
-An actor block owns its own sandbox, fixtures, and invalidation: a run under `--as <label>`
-overlays that block on the top-level binding, so `sandbox_project_id`, `anchor_case_id`,
-`review_case_id`, and `fixtures` come from the actor, and an irreversible write invalidates
+An actor block owns its own sandbox, fixture ids, and invalidation: a run under `--as <label>`
+overlays that block on the top-level binding, so `sandbox_project_id`, `anchor_case_id`, and
+`review_case_id` come from the actor, and an irreversible write invalidates
 only that actor. `actors_dir` and every actor `env_file` are resolved outside the repository
 with the same `credential_scope` rule as the binding itself. Each actor file must declare
 `TESTY_PROJECT_ID` equal to that actor's `sandbox_project_id`, otherwise the run stops with
@@ -99,18 +97,23 @@ under `summary.actors.<label>.attestation` — `status`, `actor`, `settings_matc
 `configured`, `project_match`, `account_distinct` — and never a path or a value. An actor
 whose attestation is not `verified` stops the run with `actor_unattested`.
 
-The live actor sequence is: `--provision` (operator, no actor) → `--provision-actors
---all-actors` → the read phase (`--group read`) → a separate sandbox write run
-(`--group write --allow-write`, then `--snapshot` must print `clean`) → the permission phase
+The operator prepares every fixture before the run; the runner never creates, renames, or
+deletes one, and it has no provisioning command. The live actor sequence is: the operator
+fills each actor's `sandbox_project_id`, `anchor_case_id`, and `review_case_id` → the read
+phase (`--group read`) → a separate sandbox write run (`--group write --allow-write`, then
+`--snapshot` must print `clean`) → the permission phase
 (`--group permission --all-actors --allow-write --allow-permission-probe`) → and separately
 `--case write-review-finish-<actor> --as <actor> --allow-write --allow-irreversible`. A
 permission phase without `--as`/`--all-actors` is refused with `actor_required`, and without
 `--allow-permission-probe` its cases are `skipped: permission_probe_blocked`.
 
 A binding file that resolves inside the repository is refused with `credential_scope`. A
-missing `needs` value skips the case with `needs_<field>`; the runner never guesses an id.
-`anchor_case_id` and `review_case_id` are the fields the run fills in itself, at
-provisioning.
+missing `needs` value skips the case with `needs_<field>`; the runner never guesses an id
+and never fills one in. Before a replay run launches any case, the selected scope — the
+top-level binding, or each selected actor overlay — must already name `sandbox_project_id`,
+`anchor_case_id`, and `review_case_id`; otherwise the run stops with `binding_incomplete`.
+A scope that still carries the legacy `fixtures` provisioning block stops with
+`binding_legacy_fixtures`, because that proof is no longer read or verified.
 
 Guards applied before the write phase: `sandbox_project_id` must differ from the project
 `testy_config` reports as the default, otherwise `write_scope_errors` blocks the whole write
@@ -122,12 +125,13 @@ empty payload proves nothing, so a payload-driven call without a project is not 
 an escape, while a project named inside the payload is still compared with the sandbox. A project
 that the case created itself and declared in its `fixture.created` is in scope: the project
 lifecycle case must rename and delete its own project, so the sandbox is its container, not its
-target. The anchor fixture is proven against the same sandbox, and every
+target. The anchor fixture is used as named in the binding, and every
 create payload is checked for project scope; the first mismatch stops the remaining write
 cases. A case that needs `binding.review_case_id` is validated before any write: the id must
-be provisioned, belong to `sandbox_project_id`, and carry the project-scoped
-`manual_unreviewed` role recorded as the proof. A missing or stale review fixture skips the
-case with `needs_manual_unreviewed_case` and no MCP write is issued.
+be present in the binding. The runner cannot re-verify which project that case belongs to,
+so the operator must point it and `anchor_case_id` at objects in `sandbox_project_id`. A
+missing review id skips the case with `needs_manual_unreviewed_case` and no MCP write is
+issued.
 
 Every write case appends a standard tail that pins the write to the sandbox named in the
 case: the project `testy_config` reports must not receive writes even when the configuration
@@ -180,25 +184,24 @@ label "blogratings" was wrong; the id is the one that matters). It carries 241 c
 15 projects are visible, and the plans of project 13 include `UI - Regress [review]` with
 223 records, which is where the plan-test and result cases read from. `label_name` is
 `smoke`, `suite_name` is `Блоги`. Because 13 is the configured default project, it is not a
-valid sandbox: a write run needs a distinct `sandbox_project_id`, and until one is
-provisioned the write phase stays blocked with `write_outside_sandbox`.
+valid sandbox: a write run needs a distinct `sandbox_project_id`, and until the operator
+names one the write phase stays blocked with `write_outside_sandbox`.
 
-`--provision` prepares two fixtures and writes both ids into the binding:
+Fixtures are prepared by the operator, not the runner; there is no provisioning command. In
+the sandbox project the operator creates:
 
-- the **anchor** — suite `[replay] fixtures` and case `[replay] anchor case` with two steps.
-  It is reused by every write case and stays visible in the project;
-- the **review case** — `[replay] review case` in the same suite, carrying the project's resolved
-  `manual_unreviewed` role. Provisioning reads the complete project label dictionary, accepts only one
-  controlled candidate (`new` or `status:new` after strip/casefold), and records the actual project
-  label name in its result. `status:new` is therefore a spelling of one binding project, not a
-  universal lifecycle contract. New cases do not get the role on their own and no shipped owner tool
-  applies it, so the provisioning session sets the resolved name explicitly. Finishing its review is
-  the point of the case, so the case is one-off: the operator deletes it after the run, and no case deletes it.
-  The dictionary is read for `sandbox_project_id` itself, never for the configured project: a fresh
-  sandbox project has an empty dictionary, so a role resolved from another project would record a
-  foreign label id in the proof. When the sandbox dictionary lacks the role label, provisioning
-  creates it (`testy_label_create`) instead of failing with
-  `provision_invalid: lifecycle role 'manual_unreviewed' was not found`.
+- the **anchor** — case `[replay] anchor case` with at least two steps. It is reused by
+  every write case and stays visible in the project;
+- the **review case** — `[replay] review case` carrying the project's resolved
+  `manual_unreviewed` role. The lifecycle role is the controlled spelling `new` or
+  `status:new` after strip/casefold; `status:new` is a spelling of one project, not a
+  universal lifecycle contract. New cases do not get the role on their own and no shipped
+  owner tool applies it, so the operator sets the resolved name explicitly. Finishing its
+  review is the point of the case, so the case is one-off: the operator deletes it after the
+  run, and no case deletes it.
+
+The operator writes both ids and `sandbox_project_id` into the binding; the runner reads
+them and never creates a suite, a case, or a label for the fixtures.
 
 `fixture.reversible` is a strict contract: a missing, `null`, or string value is a malformed
 fixture (`fixture_invalid`) that blocks the case, and `false` is accepted only for a case
@@ -208,9 +211,9 @@ that sets `uses_anchor: false`, creates no fixtures, and needs exactly
 requires `--allow-write`. The one irreversible case is `write-review-finish`: it moves a case
 out of its resolved `manual_unreviewed` role and never puts it back, so the runner does not
 require `restore.verified` there. After it runs, the runner invalidates the binding — it
-drops `anchor_case_id`, `review_case_id`, and `fixtures` and records
+drops `anchor_case_id` and `review_case_id` and records
 `invalidated: "irreversible_write"` with `invalidated_at` — and every later write case is
-`skipped: binding_invalidated` until a fresh `--provision`.
+`skipped: binding_invalidated` until the operator restores both ids.
 
 Every other write case is reversible, and the runner tells two failures apart:
 
@@ -544,10 +547,8 @@ Everything the run produces lives outside the repository, under `--out` (default
 `~/.config/testy/replay/<UTC timestamp>/`):
 
 ```
-<out>/provision/                    anchor and review fixtures (`--provision`)
-<out>/<actor>/provision/            per-actor fixtures (`--provision-actors`)
 <out>/<actor>/attestation.json      boolean per-actor attestation of settings and project
-<out>/provision.json, sandbox_before.json, sandbox_after.json  parsed service answers
+<out>/sandbox_before.json, sandbox_after.json  parsed sandbox answers
 <out>/sandbox_before/, sandbox_after/  read-only sandbox snapshots around a write run
 <out>/<case-id>/sessions/**.jsonl   session journal of the case
 <out>/<actor>/<case-id>/report.json per-actor case report of a permission or actor run

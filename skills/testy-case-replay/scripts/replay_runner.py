@@ -31,31 +31,8 @@ PLACEHOLDERS = (
     "suite_name",
 )
 
-LIFECYCLE_ROLE_CANDIDATES = {"manual_unreviewed": ("new", "status:new")}
-
 SANDBOX_MARKER = "[replay]"
-ANCHOR_SUITE_NAME = "[replay] fixtures"
 ANCHOR_CASE_NAME = "[replay] anchor case"
-REVIEW_CASE_NAME = "[replay] review case"
-
-PROVISION_PROMPT = (
-    "Через инструменты MCP этого плагина подготовь в проекте {sandbox_project_id} фикстуры replay.\n"
-    "1. Найди сьют с именем «" + ANCHOR_SUITE_NAME + "»; если его нет — создай его.\n"
-    "2. Найди в проекте кейс с именем «" + ANCHOR_CASE_NAME + "»; если его нет — создай его в этом сьюте, "
-    "с признаком наличия шагов и двумя шагами: «Открыть раздел» и «Проверить результат».\n"
-    "3. Если кейс не пришёл с двумя шагами — доведи его до двух шагов.\n"
-    "4. Перечитай кейс и убедись, что признак шагов включён и шагов не меньше двух.\n"
-    "5. Найди в проекте кейс с именем «" + REVIEW_CASE_NAME + "»; если его нет — создай его в том же сьюте "
-    "с одним шагом. Прочитай полный project label dictionary проекта {sandbox_project_id} через "
-    "testy_label_list с явным project_id и разреши роль "
-    "manual_unreviewed ровно к одной метке из controlled spellings new или status:new после strip/casefold. "
-    "Если такой метки в словаре проекта нет — создай её через testy_label_create. "
-    "Убедись, что кейс несёт фактическое имя этой метки. Больше ничего не меняй.\n"
-    "Ответь ровно одним JSON-объектом без пояснений: "
-    '{"suite_id":0,"case_id":0,"is_steps":false,"steps_count":0,"created":false,'
-    '"review_case_id":0,"manual_unreviewed_label":"","project_labels":[{"id":0,"name":""}],'
-    '"review_labels":["status:new"],"review_created":false}'
-)
 
 SANDBOX_PROMPT = (
     "Через инструменты MCP этого плагина сними состояние песочницы проекта {sandbox_project_id}. "
@@ -111,6 +88,8 @@ ACTOR_PROMPT = (
 )
 
 REVIEW_NEED = "binding.review_case_id"
+REQUIRED_BINDING_IDS = ("sandbox_project_id", "anchor_case_id", "review_case_id")
+BINDING_LEGACY_FIXTURES = "binding_legacy_fixtures"
 PROJECT_ARGUMENT_KEYS = ("project_id", "project")
 WRITE_OUTSIDE_SANDBOX = "write_outside_sandbox"
 IRREVERSIBLE_WRITE_BLOCKED = "irreversible_write_blocked"
@@ -140,7 +119,6 @@ ACTOR_BINDING_FIELDS = (
     "sandbox_project_id",
     "anchor_case_id",
     "review_case_id",
-    "fixtures",
     "invalidated",
     "invalidated_at",
 )
@@ -180,36 +158,53 @@ class ReplayError(RuntimeError):
         self.message = message
 
 
-def _normalize_label_name(value: object) -> str:
-    """Нормализует имя метки только для controlled role matching"""
+def binding_ids_missing(binding: dict[str, Any]) -> list[str]:
+    """Перечисляет обязательные значения binding, которых в нём нет"""
 
-    return str(value).strip().casefold()
+    missing: list[str] = []
+    for field in REQUIRED_BINDING_IDS:
+        value = binding.get(field)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            missing.append(field)
+    return missing
 
 
-def _resolve_project_role_name(labels: list[dict[str, Any]], role: str) -> str:
-    """Разрешает роль по полному project dictionary без first-wins выбора"""
+def legacy_fixture_scopes(binding: dict[str, Any]) -> list[str]:
+    """Перечисляет области binding, которые всё ещё несут блок fixtures от провижининга"""
 
-    aliases = LIFECYCLE_ROLE_CANDIDATES.get(role)
-    if aliases is None:
-        raise ReplayError("provision_invalid", f"unknown lifecycle role {role!r}")
-    candidates = {_normalize_label_name(alias) for alias in aliases}
-    available = [
-        item
-        for item in labels
-        if isinstance(item, dict) and item.get("id") is not None and item.get("name") is not None
-    ]
-    matches = [item for item in available if _normalize_label_name(item["name"]) in candidates]
-    if len(matches) == 1:
-        return str(matches[0]["name"])
-    code = "not_found" if not matches else "ambiguous"
-    matched_names = ", ".join(str(item["name"]) for item in matches) or "none"
-    available_names = ", ".join(str(item["name"]) for item in available) or "none"
-    qualifier = "was not found" if not matches else "is ambiguous"
-    raise ReplayError(
-        "provision_invalid",
-        f"lifecycle role {role!r} {qualifier}; candidate spellings: {', '.join(aliases)}; "
-        f"matched project labels: {matched_names}; available project labels: {available_names}; code={code}",
+    scopes = ["binding"] if "fixtures" in binding else []
+    actors = binding.get("actors")
+    if isinstance(actors, dict):
+        scopes.extend(
+            f"actor {label!r}"
+            for label, block in sorted(actors.items())
+            if isinstance(block, dict) and "fixtures" in block
+        )
+    return scopes
+
+
+def validate_binding(binding: dict[str, Any], *, actors: list[str]) -> None:
+    """Требует готовые фикстуры в binding и отвергает остатки провижининга"""
+
+    stale = legacy_fixture_scopes(binding)
+    if stale:
+        raise ReplayError(
+            BINDING_LEGACY_FIXTURES,
+            "the binding still carries the provisioning block 'fixtures' in "
+            + ", ".join(stale)
+            + "; remove it: fixtures are prepared by the operator in the sandbox project, the runner only reads them",
+        )
+    scopes = (
+        [("binding", binding)]
+        if not actors
+        else [(f"actor {label!r}", actor_overlay(binding, label)) for label in actors]
     )
+    incomplete = [f"{label} is missing {', '.join(missing)}" for label, scope in scopes if (missing := binding_ids_missing(scope))]
+    if incomplete:
+        raise ReplayError(
+            "binding_incomplete",
+            "fixtures must already exist in Testy and be named in the binding: " + "; ".join(incomplete),
+        )
 
 
 def configured_project_id(binding: dict[str, Any]) -> int | None:
@@ -253,27 +248,14 @@ def needs_review_case(case: dict[str, Any]) -> bool:
 
 
 def missing_review_fixture(binding: dict[str, Any]) -> str | None:
-    """Возвращает причину непригодности ревью-фикстуры или None, если она подтверждена"""
+    """Возвращает причину непригодности готовой ревью-фикстуры или None, если она названа"""
 
     sandbox = binding.get("sandbox_project_id")
-    if sandbox in (None, ""):
-        return "sandbox_project_id is not provisioned"
+    if isinstance(sandbox, bool) or not isinstance(sandbox, int):
+        return "sandbox_project_id is missing from the binding"
     review_case_id = binding.get("review_case_id")
     if isinstance(review_case_id, bool) or not isinstance(review_case_id, int):
-        return "review_case_id is not provisioned"
-    proof = binding.get("fixtures")
-    if not isinstance(proof, dict):
-        return "the binding carries no provisioning proof: run --provision again"
-    if proof.get("sandbox_project_id") != sandbox:
-        return "the provisioning proof belongs to another sandbox project"
-    if proof.get("review_case_id") != review_case_id:
-        return "the provisioning proof names another review case"
-    label = proof.get("review_label")
-    aliases = LIFECYCLE_ROLE_CANDIDATES["manual_unreviewed"]
-    if not isinstance(label, str) or _normalize_label_name(label) not in {
-        _normalize_label_name(alias) for alias in aliases
-    }:
-        return "the provisioning proof does not resolve the project manual_unreviewed role"
+        return "review_case_id is missing from the binding"
     return None
 
 
@@ -381,7 +363,7 @@ def write_scope_errors(*, binding: dict[str, Any], cases: list[dict[str, Any]]) 
         return []
     sandbox = binding.get("sandbox_project_id")
     if sandbox in (None, ""):
-        return ["sandbox_project_id is not provisioned"]
+        return ["sandbox_project_id is missing from the binding"]
     default_project = configured_project_id(binding)
     errors: list[str] = []
     if default_project is None:
@@ -396,25 +378,19 @@ def write_scope_errors(*, binding: dict[str, Any], cases: list[dict[str, Any]]) 
 
 
 def anchor_scope_errors(binding: dict[str, Any]) -> list[str]:
-    """Проверяет, что якорная фикстура подтверждена для этой же песочницы"""
+    """Проверяет, что готовая якорная фикстура названа в binding"""
 
-    sandbox = binding.get("sandbox_project_id")
     anchor_case_id = binding.get("anchor_case_id")
-    proof = binding.get("fixtures")
     if isinstance(anchor_case_id, bool) or not isinstance(anchor_case_id, int):
-        return ["anchor_case_id is not provisioned"]
-    if not isinstance(proof, dict):
-        return ["the binding carries no provisioning proof for the anchor: run --provision again"]
-    if proof.get("sandbox_project_id") != sandbox or proof.get("anchor_case_id") != anchor_case_id:
-        return [f"the anchor fixture is not proven for sandbox_project_id {sandbox}"]
+        return ["anchor_case_id is missing from the binding"]
     return []
 
 
 def invalidate_binding(binding_path: Path, binding: dict[str, Any], actor: str | None = None) -> None:
-    """Снимает подтверждённые фикстуры активного актёра, чтобы потребовался новый provisioning"""
+    """Снимает использованные фикстуры активного актёра после необратимой записи"""
 
     target = actor_binding_owner(binding, actor)
-    for field in ("anchor_case_id", "review_case_id", "fixtures"):
+    for field in ("anchor_case_id", "review_case_id"):
         target.pop(field, None)
     target["invalidated"] = "irreversible_write"
     target["invalidated_at"] = datetime.now(UTC).isoformat()
@@ -429,7 +405,7 @@ def actor_binding_owner(binding: dict[str, Any], actor: str | None) -> dict[str,
         return binding
     actors = binding.get("actors")
     if not isinstance(actors, dict) or not isinstance(actors.get(actor), dict):
-        raise ReplayError("actor_missing", f"the binding declares no actor {actor!r}: run --provision-actors")
+        raise ReplayError("actor_missing", f"the binding declares no actor {actor!r}; add its block to the binding")
     return actors[actor]
 
 
@@ -1433,113 +1409,6 @@ def strip_volatile(snapshot: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
-def provision_anchor(
-    *,
-    binding_path: Path,
-    binding: dict[str, Any],
-    repo_root: Path,
-    launch_mode: str,
-    out: Path,
-    timeout: int,
-    actor: str | None = None,
-    profile: str = DEFAULT_MCP_PROFILE,
-) -> int:
-    """Готовит якорную фикстуру активного актёра, записывает её id в binding и печатает результат"""
-
-    target = actor_binding_owner(binding, actor)
-    overlay = actor_overlay(binding, actor)
-    if not overlay.get("sandbox_project_id"):
-        raise ReplayError("binding_incomplete", "sandbox_project_id is required for provisioning")
-    result = run_json_session(
-        prompt=PROVISION_PROMPT,
-        required="case_id",
-        binding=overlay,
-        repo_root=repo_root,
-        launch_mode=launch_mode,
-        out=out / actor if actor else out,
-        name="provision",
-        timeout=timeout,
-        env=actor_environment(binding, actor) if actor else None,
-        profile=profile,
-    )
-    case_id = result.get("case_id")
-    steps_count = result.get("steps_count")
-    review_case_id = result.get("review_case_id")
-    manual_label = result.get("manual_unreviewed_label")
-    review_labels = result.get("review_labels") or []
-    project_labels = result.get("project_labels")
-    if not isinstance(case_id, int) or isinstance(case_id, bool) or not isinstance(steps_count, int) or steps_count < 2:
-        raise ReplayError("provision_invalid", f"Provisioning returned an unusable anchor: {result}")
-    if not isinstance(project_labels, list) or not all(
-        isinstance(item, dict)
-        and isinstance(item.get("id"), int)
-        and not isinstance(item.get("id"), bool)
-        and isinstance(item.get("name"), str)
-        and item["name"].strip()
-        for item in project_labels
-    ):
-        raise ReplayError("provision_invalid", f"Provisioning returned an unusable project label dictionary: {result}")
-    if (
-        not isinstance(review_case_id, int)
-        or isinstance(review_case_id, bool)
-        or not isinstance(manual_label, str)
-        or not isinstance(review_labels, list)
-    ):
-        raise ReplayError("provision_invalid", f"Provisioning returned an unusable review case: {result}")
-    resolved_manual_label = _resolve_project_role_name(project_labels, "manual_unreviewed")
-    review_label_names = [
-        item.get("name") if isinstance(item, dict) else item for item in review_labels
-    ]
-    if manual_label != resolved_manual_label or manual_label not in review_label_names:
-        raise ReplayError("provision_invalid", f"Provisioning returned an unusable review case: {result}")
-    label_id = next(
-        (item["id"] for item in project_labels if item["name"] == resolved_manual_label),
-        None,
-    )
-    changed = False
-    proof = {
-        "sandbox_project_id": overlay.get("sandbox_project_id"),
-        "anchor_case_id": case_id,
-        "review_case_id": review_case_id,
-        "review_label": resolved_manual_label,
-        "review_label_id": label_id,
-        "provisioned_at": datetime.now(UTC).isoformat(),
-    }
-    for field, value in (("anchor_case_id", case_id), ("review_case_id", review_case_id), ("fixtures", proof)):
-        if target.get(field) != value:
-            target[field] = value
-            changed = True
-    if target.pop("invalidated", None) is not None:
-        changed = True
-    if target.pop("invalidated_at", None) is not None:
-        changed = True
-    if actor is not None:
-        target["env_file"] = str(actor_env_file(binding, actor))
-    if changed:
-        binding_path.write_text(json.dumps(binding, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        binding_path.chmod(0o600)
-    payload = {
-        "status": "ready",
-        "binding": str(binding_path),
-        "actor": actor,
-        "sandbox_project_id": overlay.get("sandbox_project_id"),
-        "suite_id": result.get("suite_id"),
-        "case_id": case_id,
-        "is_steps": result.get("is_steps"),
-        "steps_count": steps_count,
-        "created": result.get("created"),
-        "review_case_id": review_case_id,
-        "manual_unreviewed_label": manual_label,
-        "project_labels": project_labels,
-        "review_labels": review_labels,
-        "review_created": result.get("review_created"),
-        "fixtures": proof,
-        "out": str(out),
-    }
-    print(json.dumps(payload, ensure_ascii=False))
-    return 0
-
-
 def sandbox_snapshot(
     *,
     binding: dict[str, Any],
@@ -2024,8 +1893,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--actors-dir", default=None, help="каталог файлов настроек актёров вне репозитория")
     parser.add_argument("--as", dest="actors", action="append", default=[], help="метка актёра для прогона")
     parser.add_argument("--all-actors", action="store_true", help="прогнать всех объявленных актёров")
-    parser.add_argument("--provision-actors", action="store_true", help="подготовить фикстуры актёров")
-    parser.add_argument("--provision", action="store_true")
     parser.add_argument("--snapshot", action="store_true")
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--snapshot-timeout", type=int, default=900)
@@ -2091,31 +1958,6 @@ def main(argv: list[str] | None = None) -> int:
                 )
             for label in actors:
                 validate_actor_scope(binding, label)
-        if arguments.provision_actors:
-            if not actors:
-                raise ReplayError(ACTOR_REQUIRED, "--provision-actors needs --as or --all-actors")
-            for label in actors:
-                provision_anchor(
-                    binding_path=binding_path,
-                    binding=binding,
-                    repo_root=repo_root,
-                    launch_mode=arguments.launch_mode,
-                    out=out,
-                    timeout=arguments.snapshot_timeout,
-                    actor=label,
-                    profile=arguments.mcp_profile,
-                )
-            return 0
-        if arguments.provision:
-            return provision_anchor(
-                binding_path=binding_path,
-                binding=binding,
-                repo_root=repo_root,
-                launch_mode=arguments.launch_mode,
-                out=out,
-                timeout=arguments.timeout,
-                profile=arguments.mcp_profile,
-            )
         if arguments.snapshot:
             if len(actors) > 1:
                 raise ReplayError("selection_empty", "--snapshot takes at most one actor; pass a single --as")
@@ -2134,6 +1976,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ReplayError("selection_empty", "No case matches the requested selection")
         if any(case.get("group") == PERMISSION_GROUP for case in selected) and not actors:
             raise ReplayError(ACTOR_REQUIRED, "a permission phase needs --as or --all-actors")
+        validate_binding(binding, actors=actors)
         overlays: dict[str | None, dict[str, Any]] = {
             label: actor_overlay(binding, label) for label in (actors or [None])
         }

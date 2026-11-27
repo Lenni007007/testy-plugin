@@ -68,15 +68,17 @@ the binding before launching a session.
    `coverage.scenarios`: the script clusters the catalog, prints a signable worksheet
    outside the repository, and applies only a signed decision file. Never hand-edit a
    status, a `reason`, or an `approved_by`; never sign for the owner.
-4. Provision both fixtures before the first write case with `--provision`: the anchor
-   (suite `[replay] fixtures` and case `[replay] anchor case` with two steps) and the
-   review case carrying the project-resolved `manual_unreviewed` role. Provisioning
-   validates the complete project label dictionary and records the proof — sandbox
-   project, anchor and review case ids, resolved role name — in the binding; an unusable
-   dictionary or fixture is `provision_invalid`, and a missing or stale review fixture
-   skips a dependent case with `needs_manual_unreviewed_case` without any write. The
-   anchor is reused and stays visible; one-off fixtures are created and removed inside the
-   run, and a write case never touches an entity it did not create.
+4. Fixtures are prepared by the operator in the sandbox project before the run; the runner
+   only reads their ids from the binding. It creates no fixture suite, no anchor or review
+   case, and no lifecycle label. The anchor is the existing case `[replay] anchor case` with
+   at least two steps; the review case carries the project-resolved `manual_unreviewed`
+   role. The binding must already name `sandbox_project_id`, `anchor_case_id`, and
+   `review_case_id`: a missing value stops the run with `binding_incomplete` before any
+   case launches, and a binding that still carries the legacy `fixtures` proof block stops
+   with `binding_legacy_fixtures`. A missing review id also skips a dependent case with
+   `needs_manual_unreviewed_case` without any write. The anchor is reused and stays
+   visible; one-off fixtures are created and removed inside the run, and a write case never
+   touches an entity it did not create.
 5. Run the corpus: `uv run --project testy-mcp python
    skills/testy-case-replay/scripts/replay_runner.py --repo-root . --cases
    skills/testy-case-replay/cases.jsonl --binding <file> --out <dir>
@@ -87,9 +89,10 @@ the binding before launching a session.
    alone skips an irreversible case with `irreversible_write_blocked`;
    `--allow-irreversible` requires `--allow-write`, and once an irreversible case runs the
    runner invalidates the binding and every later write case is `binding_invalidated` until
-   a fresh `--provision`.
+   the operator restores `anchor_case_id` and `review_case_id` in the binding.
 5a. Rights are a separate phase with four actors, each bound to its own settings file and
-   sandbox: `--provision-actors --all-actors` prepares their fixtures, then
+   sandbox. The operator prepares each actor's fixtures and names them in its binding
+   block; the runner does not provision them. Then
    `--group permission --all-actors --allow-write --allow-permission-probe` runs the
    permission cases. Every selected actor attests its own settings in a fresh session before
    any case; `actor_collision`, `actor_scope_mismatch`, `actor_unattested`, and
@@ -157,7 +160,7 @@ only `observed` says what the run really exercised.
 - Never run an irreversible case without both `--allow-write` and `--allow-irreversible`;
   `--allow-write` alone skips it with `irreversible_write_blocked`. After such a case runs,
   the binding is invalidated on purpose and the remaining write cases are
-  `binding_invalidated` until a fresh `--provision`.
+  `binding_invalidated` until the operator restores `anchor_case_id` and `review_case_id`.
 - Never change or delete a foreign entity: a write case touches only what it created, and the
   anchor fixture is the one exception that the replay owns and restores.
 - Never trust the agent's restore report alone: the before/after sandbox snapshots are the
