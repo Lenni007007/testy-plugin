@@ -20,6 +20,8 @@ if str(SCRIPTS) not in sys.path:
 
 import replay_runner as rr  # noqa: E402
 
+from testy_mcp.server import CORE_TOOL_NAMES, select_tools  # noqa: E402
+
 
 CATALOG = {
     "testy_case_list": {"read_only": True},
@@ -2738,3 +2740,650 @@ class RouteFingerprintTests(unittest.TestCase):
         """Предполётная сессия обязана прочитать отпечаток инстанса"""
 
         self.assertIn("testy_instance_info", rr.PREFLIGHT_PROMPT)
+
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+class ProfileCatalogTests(unittest.TestCase):
+    """Проверяет чтение каталога выбранного профиля без подмены окружения прогона"""
+
+    def test_core_catalog_is_exactly_the_core_names(self) -> None:
+        """Ядро читается как точный набор CORE_TOOL_NAMES и не трогает окружение прогона"""
+
+        with mock.patch.dict(
+            os.environ,
+            {"TESTY_ENV_FILE": "/tmp/replay-pinned.env", "TESTY_MCP_PROFILE": "full"},
+            clear=False,
+        ):
+            catalog = rr.load_catalog(REPO_ROOT, "core")
+            self.assertEqual(set(catalog), set(CORE_TOOL_NAMES))
+            self.assertEqual(len(catalog), 62)
+            self.assertEqual(os.environ["TESTY_ENV_FILE"], "/tmp/replay-pinned.env")
+            self.assertEqual(os.environ["TESTY_MCP_PROFILE"], "full")
+
+    def test_full_catalog_keeps_every_tool(self) -> None:
+        """Полный профиль сохраняет весь каталог checkout"""
+
+        catalog = rr.load_catalog(REPO_ROOT, "full")
+        self.assertEqual(len(catalog), 137)
+        self.assertLessEqual(set(CORE_TOOL_NAMES), set(catalog))
+
+
+class ProfilePreflightTests(unittest.TestCase):
+    """Проверяет сверку выбранного профиля с runtime-каталогом и его добавочными полями"""
+
+    def setUp(self) -> None:
+        """Готовит журнал preflight-сессии, матрицу интеграции и ожидаемые имена ядра"""
+
+        self.tmp = Path(tempfile.mkdtemp(prefix="replay-profile-preflight-"))
+        self.journal_path = self.tmp / "session.jsonl"
+        self.journal_path.write_text("", encoding="utf-8")
+        self.matrix = {"case": ["get", "list"], "result": ["get", "list"], "unsupported": []}
+        self.core = sorted(CORE_TOOL_NAMES)
+        self.core_catalog = {name: {} for name in self.core}
+        self.fingerprint = {"match": "match", "sha256": "sha256:test", "mismatches": []}
+        self.environments: list[dict[str, str]] = []
+
+    def messages(self, devices: tuple[str, ...], capabilities: dict) -> list[dict]:
+        """Собирает журнал сессии с устройствами, ответом capabilities и отпечатком"""
+
+        return [
+            assistant(call("read", {"path": "xd://"})),
+            result("read", "\n".join(f"xd://mcp__testy_api_{name}" for name in devices)),
+            assistant(device("testy_capabilities", {})),
+            result("write", json.dumps({"ok": True, "data": capabilities})),
+            assistant(device("testy_instance_info", {})),
+            result("write", json.dumps({"ok": True, "data": {"route_fingerprint": self.fingerprint}})),
+        ]
+
+    def core_capabilities(self, **extra: object) -> dict:
+        """Собирает runtime-ответ ядра так, как его отдаёт сервер: в порядке каталога"""
+
+        payload = {
+            **self.matrix,
+            "active_profile": "core",
+            "active_tools": [tool.name for tool in select_tools("core")],
+            "profile_note": "only active_tools are callable",
+        }
+        payload.update(extra)
+        return payload
+
+    def preflight(
+        self,
+        *,
+        profile: str,
+        catalog: dict,
+        devices: tuple[str, ...],
+        capabilities: dict,
+        declared: dict | None = None,
+    ) -> dict:
+        """Прогоняет preflight по подменённому журналу и запоминает окружение сессии"""
+
+        def fake_run(command, prompt, timeout, env=None):
+            """Запоминает окружение дочерней сессии вместо запуска процесса"""
+
+            self.environments.append(env or {})
+            return 0, "", ""
+
+        with mock.patch.object(rr, "run_session", side_effect=fake_run), mock.patch.object(
+            rr, "latest_journal", return_value=self.journal_path
+        ), mock.patch.object(
+            rr, "journal_messages", return_value=self.messages(devices, capabilities)
+        ):
+            return rr.preflight(
+                repo_root=self.tmp,
+                launch_mode="plugin-dir",
+                out=self.tmp,
+                timeout=1,
+                model=None,
+                catalog=catalog,
+                declared=declared if declared is not None else self.matrix,
+                profile=profile,
+            )
+
+    def test_core_parity_verifies_the_exact_subset(self) -> None:
+        """Совпадение с ядром и корректные active_* подтверждают core-прогон"""
+
+        payload = self.preflight(
+            profile="core",
+            catalog=self.core_catalog,
+            devices=tuple(self.core),
+            capabilities=self.core_capabilities(),
+        )
+
+        self.assertEqual(payload["status"], "verified")
+        self.assertEqual(payload["mcp_profile"], "core")
+        self.assertEqual(payload["checkout_tools"], 62)
+        self.assertEqual(payload["runtime_tools"], 62)
+        self.assertEqual(payload["missing_tools"], [])
+        self.assertEqual(payload["extra_tools"], [])
+        self.assertEqual(payload["capability_diff"], [])
+        self.assertEqual(self.environments[0]["TESTY_MCP_PROFILE"], "core")
+
+    def test_core_payload_with_sorted_active_tools_also_passes(self) -> None:
+        """Порядок active_tools не важен: сравнивается точный набор имён"""
+
+        payload = self.preflight(
+            profile="core",
+            catalog=self.core_catalog,
+            devices=tuple(self.core),
+            capabilities=self.core_capabilities(active_tools=self.core),
+        )
+
+        self.assertEqual(payload["status"], "verified")
+
+    def test_core_toolbox_with_a_full_only_tool_is_stale(self) -> None:
+        """Лишний инструмент вне ядра означает устаревшую сборку checkout"""
+
+        with self.assertRaises(rr.ReplayError) as raised:
+            self.preflight(
+                profile="core",
+                catalog=self.core_catalog,
+                devices=(*self.core, "testy_project_delete"),
+                capabilities=self.core_capabilities(),
+            )
+
+        self.assertEqual(raised.exception.code, "stale_plugin")
+        self.assertIn("testy_project_delete", raised.exception.message)
+
+    def test_core_toolbox_missing_a_core_tool_is_stale(self) -> None:
+        """Отсутствующий инструмент ядра означает устаревшую сборку checkout"""
+
+        missing = self.core[0]
+        with self.assertRaises(rr.ReplayError) as raised:
+            self.preflight(
+                profile="core",
+                catalog=self.core_catalog,
+                devices=tuple(self.core[1:]),
+                capabilities=self.core_capabilities(),
+            )
+
+        self.assertEqual(raised.exception.code, "stale_plugin")
+        self.assertIn(missing, raised.exception.message)
+
+    def test_core_wrong_active_tools_names_the_field(self) -> None:
+        """Неполный active_tools отвергается с именем поля"""
+
+        with self.assertRaises(rr.ReplayError) as raised:
+            self.preflight(
+                profile="core",
+                catalog=self.core_catalog,
+                devices=tuple(self.core),
+                capabilities=self.core_capabilities(active_tools=self.core[:-1]),
+            )
+
+        self.assertEqual(raised.exception.code, "stale_plugin")
+        self.assertIn("active_tools", raised.exception.message)
+
+    def test_core_wrong_active_profile_names_the_field(self) -> None:
+        """Чужой active_profile отвергается с именем поля"""
+
+        with self.assertRaises(rr.ReplayError) as raised:
+            self.preflight(
+                profile="core",
+                catalog=self.core_catalog,
+                devices=tuple(self.core),
+                capabilities=self.core_capabilities(active_profile="full"),
+            )
+
+        self.assertEqual(raised.exception.code, "stale_plugin")
+        self.assertIn("active_profile", raised.exception.message)
+
+    def test_full_parity_keeps_the_exact_catalog(self) -> None:
+        """Full-прогон сравнивает ровно весь каталог checkout"""
+
+        catalog = rr.load_catalog(REPO_ROOT, "full")
+        self.assertEqual(len(catalog), 137)
+        payload = self.preflight(
+            profile="full",
+            catalog=catalog,
+            devices=tuple(sorted(catalog)),
+            capabilities=dict(self.matrix),
+        )
+
+        self.assertEqual(payload["status"], "verified")
+        self.assertEqual(payload["mcp_profile"], "full")
+        self.assertEqual(payload["checkout_tools"], 137)
+        self.assertEqual(payload["runtime_tools"], 137)
+        self.assertEqual(payload["capability_diff"], [])
+        self.assertEqual(self.environments[0]["TESTY_MCP_PROFILE"], "full")
+
+    def test_full_rejects_a_payload_with_profile_keys(self) -> None:
+        """Ответ с добавочными полями профиля не проходит full-сверку"""
+
+        with self.assertRaises(rr.ReplayError) as raised:
+            self.preflight(
+                profile="full",
+                catalog={"testy_case_list": {}},
+                devices=("testy_case_list",),
+                capabilities={
+                    **self.matrix,
+                    "active_profile": "core",
+                    "active_tools": self.core,
+                    "profile_note": "note",
+                },
+            )
+
+        self.assertEqual(raised.exception.code, "stale_plugin")
+        self.assertIn("active_profile", raised.exception.message)
+
+
+class ProfileEnvironmentTests(unittest.TestCase):
+    """Проверяет, что выбранный профиль доходит до окружения каждой дочерней сессии"""
+
+    def setUp(self) -> None:
+        """Готовит каталог и файл настроек актёра"""
+
+        self.tmp = Path(tempfile.mkdtemp(prefix="replay-profile-env-"))
+        self.actor_env = self.tmp / "admin.env"
+        self.actor_env.write_text("TESTY_PROJECT_ID=4201\n", encoding="utf-8")
+        self.actor_binding = {
+            "sandbox_project_id": 4242,
+            "actors": {"admin": {"env_file": str(self.actor_env), "sandbox_project_id": 4201}},
+        }
+
+    def journal(self, text: str) -> Path:
+        """Пишет журнал с финальным ответом служебной сессии"""
+
+        path = self.tmp / "journal.jsonl"
+        path.write_text(json.dumps({"message": answer(text)}, ensure_ascii=False) + "\n", encoding="utf-8")
+        return path
+
+    def test_helper_merges_the_profile_over_the_actor_environment(self) -> None:
+        """Профиль добавляется поверх окружения актёра и без него"""
+
+        self.assertEqual(
+            rr.mcp_profile_environment("core", {"TESTY_ENV_FILE": "/tmp/actor.env"}),
+            {"TESTY_ENV_FILE": "/tmp/actor.env", "TESTY_MCP_PROFILE": "core"},
+        )
+        self.assertEqual(rr.mcp_profile_environment("full"), {"TESTY_MCP_PROFILE": "full"})
+
+    def test_ambient_profile_does_not_override_the_chosen_one(self) -> None:
+        """Внешний TESTY_MCP_PROFILE не перекрывает выбранный профиль дочерней сессии"""
+
+        captured: dict[str, Any] = {}
+
+        def fake_run(*args: object, **kwargs: object) -> Any:
+            """Запоминает окружение вместо запуска процесса"""
+
+            captured["env"] = kwargs["env"]
+            return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        with mock.patch.dict(os.environ, {rr.MCP_PROFILE_VARIABLE: "core"}):
+            with mock.patch.object(rr.subprocess, "run", side_effect=fake_run):
+                rr.run_session(
+                    ["omp"],
+                    "p",
+                    1,
+                    rr.mcp_profile_environment("full", {"TESTY_ENV_FILE": "/tmp/actor.env"}),
+                )
+        self.assertEqual(captured["env"]["TESTY_MCP_PROFILE"], "full")
+        self.assertEqual(captured["env"]["TESTY_ENV_FILE"], "/tmp/actor.env")
+        self.assertIn("PATH", captured["env"])
+
+    def test_preflight_session_gets_the_profile(self) -> None:
+        """Предполётная сессия стартует с выбранным профилем в окружении"""
+
+        captured: list[dict[str, str]] = []
+
+        def fake_run(command, prompt, timeout, env=None):
+            """Запоминает окружение вместо запуска процесса"""
+
+            captured.append(env)
+            return 0, "", ""
+
+        journal = self.journal("{}")
+        with mock.patch.object(rr, "run_session", side_effect=fake_run), mock.patch.object(
+            rr, "latest_journal", return_value=journal
+        ):
+            with self.assertRaises(rr.ReplayError) as raised:
+                rr.preflight(
+                    repo_root=self.tmp,
+                    launch_mode="plugin-dir",
+                    out=self.tmp,
+                    timeout=1,
+                    model=None,
+                    catalog={},
+                    declared={},
+                    profile="core",
+                )
+
+        self.assertEqual(raised.exception.code, "stale_plugin")
+        self.assertEqual(captured[0], {"TESTY_MCP_PROFILE": "core"})
+
+    def test_service_session_keeps_the_actor_file_and_adds_the_profile(self) -> None:
+        """Служебная сессия сохраняет файл актёра и получает профиль"""
+
+        captured: list[dict[str, str]] = []
+
+        def fake_run(command, prompt, timeout, env=None):
+            """Запоминает окружение вместо запуска процесса"""
+
+            captured.append(env)
+            return 0, "", ""
+
+        journal = self.journal('{"settings_file": "/tmp/admin.env"}')
+        with mock.patch.object(rr, "run_session", side_effect=fake_run), mock.patch.object(
+            rr, "latest_journal", return_value=journal
+        ):
+            parsed = rr.run_json_session(
+                prompt="p",
+                required="settings_file",
+                binding={},
+                repo_root=self.tmp,
+                launch_mode="plugin-dir",
+                out=self.tmp,
+                name="attestation",
+                timeout=1,
+                env={"TESTY_ENV_FILE": str(self.actor_env)},
+                profile="core",
+            )
+
+        self.assertEqual(parsed["settings_file"], "/tmp/admin.env")
+        self.assertEqual(
+            captured[0], {"TESTY_ENV_FILE": str(self.actor_env), "TESTY_MCP_PROFILE": "core"}
+        )
+
+    def test_attestation_forwards_the_profile(self) -> None:
+        """Аттестация актёра передаёт профиль в служебную сессию"""
+
+        answer_payload = {
+            "settings_file": str(self.actor_env),
+            "configured": True,
+            "project_id": 4201,
+        }
+        with mock.patch.object(rr, "run_json_session", return_value=answer_payload) as fake:
+            attestation = rr.attest_actor(
+                actor="admin",
+                binding=self.actor_binding,
+                repo_root=self.tmp,
+                launch_mode="plugin-dir",
+                out=self.tmp,
+                timeout=1,
+                distinct=True,
+                profile="core",
+            )
+
+        self.assertEqual(attestation["status"], "verified")
+        self.assertEqual(fake.call_args.kwargs["profile"], "core")
+        self.assertEqual(fake.call_args.kwargs["env"], {"TESTY_ENV_FILE": str(self.actor_env)})
+
+    def test_provisioning_forwards_the_profile(self) -> None:
+        """Provisioning передаёт профиль в служебную сессию"""
+
+        binding_path = self.tmp / "binding.json"
+        binding = {"sandbox_project_id": 4242}
+        binding_path.write_text(json.dumps(binding), encoding="utf-8")
+        result = {
+            "suite_id": 741,
+            "case_id": 11203,
+            "is_steps": True,
+            "steps_count": 2,
+            "created": True,
+            "review_case_id": 5501,
+            "manual_unreviewed_label": "status:new",
+            "review_labels": ["status:new"],
+            "project_labels": [{"id": 9, "name": "status:new"}],
+            "review_created": True,
+        }
+        with mock.patch.object(rr, "run_json_session", return_value=result) as fake, mock.patch(
+            "sys.stdout", new=io.StringIO()
+        ):
+            code = rr.provision_anchor(
+                binding_path=binding_path,
+                binding=binding,
+                repo_root=self.tmp,
+                launch_mode="plugin-dir",
+                out=self.tmp,
+                timeout=1,
+                profile="core",
+            )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.call_args.kwargs["profile"], "core")
+
+    def test_snapshot_forwards_the_profile(self) -> None:
+        """Снимок песочницы и его проверка передают профиль"""
+
+        with mock.patch.object(rr, "run_json_session", return_value={"anchor": {"id": 1}}) as fake:
+            snapshot = rr.sandbox_snapshot(
+                binding={"sandbox_project_id": 4242},
+                repo_root=self.tmp,
+                launch_mode="plugin-dir",
+                out=self.tmp,
+                name="sandbox_before",
+                timeout=1,
+                profile="core",
+            )
+        self.assertEqual(snapshot["anchor"]["id"], 1)
+        self.assertEqual(fake.call_args.kwargs["profile"], "core")
+
+        with mock.patch.object(
+            rr, "sandbox_snapshot", return_value={"anchor": {"id": 1}}
+        ) as forwarded, mock.patch("sys.stdout", new=io.StringIO()):
+            code = rr.snapshot_check(
+                binding={"sandbox_project_id": 4242},
+                repo_root=self.tmp,
+                launch_mode="plugin-dir",
+                out=self.tmp,
+                timeout=1,
+                profile="core",
+            )
+        self.assertEqual(code, 1)
+        self.assertEqual(forwarded.call_args.kwargs["profile"], "core")
+
+    def test_case_session_gets_the_profile_with_the_actor_environment(self) -> None:
+        """Кейс-сессия актёра получает и файл настроек, и профиль"""
+
+        case = {
+            "id": "c",
+            "group": "read",
+            "stage": 1,
+            "prompt": "p",
+            "expect": "e",
+            "budget": 1,
+            "tools": [],
+            "scenarios": ["test"],
+        }
+        sessions = self.tmp / "c" / "sessions"
+        sessions.mkdir(parents=True, exist_ok=True)
+        (sessions / "session.jsonl").write_text(
+            json.dumps({"message": answer(review_block("sufficient"))}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        captured: list[dict[str, str]] = []
+
+        def fake_run(command, prompt, timeout, env=None):
+            """Запоминает окружение вместо запуска процесса"""
+
+            captured.append(env)
+            return 0, "", ""
+
+        with mock.patch.object(rr, "run_session", side_effect=fake_run):
+            report = rr.case_report(
+                case=case,
+                repo_root=self.tmp,
+                launch_mode="plugin-dir",
+                binding=self.actor_binding,
+                catalog={"testy_case_list": {"read_only": True}},
+                out=self.tmp,
+                timeout=1,
+                allow_write=False,
+                actor="admin",
+                profile="core",
+            )
+
+        self.assertEqual(report["status"], "ran")
+        self.assertEqual(
+            captured[0], {"TESTY_ENV_FILE": str(self.actor_env), "TESTY_MCP_PROFILE": "core"}
+        )
+
+
+class ProfileSummaryTests(unittest.TestCase):
+    """Проверяет выбор профиля раннером и его запись в сводку без живого Testy"""
+
+    def setUp(self) -> None:
+        """Готовит внешние binding, корпус и каталог вывода"""
+
+        self.tmp = Path(tempfile.mkdtemp(prefix="replay-profile-main-"))
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        self.out = self.tmp / "out"
+        self.binding_path = self.tmp / "binding.json"
+        self.binding_path.write_text(
+            json.dumps({"sandbox_project_id": 4242, "project_id": 13}), encoding="utf-8"
+        )
+        self.cases_path = self.tmp / "cases.jsonl"
+        self.cases_path.write_text(
+            json.dumps(
+                {
+                    "id": "read_case",
+                    "group": "read",
+                    "stage": 1,
+                    "prompt": "p",
+                    "expect": "e",
+                    "budget": 4,
+                    "tools": ["testy_case_list"],
+                    "scenarios": ["test"],
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    def run_main(
+        self,
+        *extra: str,
+        ambient: dict[str, str] | None = None,
+        load_cases_error: bool = False,
+        **patches: object,
+    ) -> tuple[int, dict, dict]:
+        """Прогоняет main офлайн и запоминает профиль, полученный каждой фазой"""
+
+        calls: dict[str, Any] = {}
+        catalog = {"testy_case_list": {"read_only": True, "properties": []}}
+
+        def fake_load_catalog(repo_root: Path, profile: str = "full") -> dict:
+            """Запоминает профиль каталога"""
+
+            calls["catalog"] = profile
+            return dict(catalog)
+
+        def fake_preflight(**kwargs: Any) -> dict:
+            """Запоминает профиль preflight и возвращает успешный результат"""
+
+            calls["preflight"] = kwargs.get("profile")
+            return {
+                "status": "verified",
+                "mode": "plugin-dir",
+                "mcp_profile": kwargs.get("profile"),
+                "upstream_drift": [],
+            }
+
+        def fake_case_report(**kwargs: Any) -> dict:
+            """Запоминает профиль кейс-сессии и возвращает успешный отчёт"""
+
+            calls["case_report"] = kwargs.get("profile")
+            return {
+                "case_id": "read_case",
+                "status": "ran",
+                "violations": [],
+                "tools_used": [],
+                "tool_calls": [],
+                "argument_signatures": [],
+                "outcomes": [],
+            }
+
+        argv = [
+            "--repo-root", str(self.repo),
+            "--binding", str(self.binding_path),
+            "--out", str(self.out),
+            "--cases", str(self.cases_path),
+            *extra,
+        ]
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(rr, "load_catalog", side_effect=fake_load_catalog))
+            stack.enter_context(
+                mock.patch.object(rr, "load_capabilities", return_value={"case": [], "unsupported": []})
+            )
+            stack.enter_context(mock.patch.object(rr, "preflight", side_effect=fake_preflight))
+            stack.enter_context(mock.patch.object(rr, "case_report", side_effect=fake_case_report))
+            if load_cases_error:
+                stack.enter_context(
+                    mock.patch.object(rr, "load_cases", side_effect=rr.ReplayError("cases_invalid", "boom"))
+                )
+            if ambient:
+                stack.enter_context(mock.patch.dict(os.environ, ambient))
+            for name, value in patches.items():
+                stack.enter_context(mock.patch.object(rr, name, value))
+            stdout = stack.enter_context(mock.patch("sys.stdout", new=io.StringIO()))
+            code = rr.main(argv)
+        return code, json.loads(stdout.getvalue()), calls
+
+    def test_default_profile_is_full_everywhere(self) -> None:
+        """Без флага и переменной каталог, preflight и кейсы получают full"""
+
+        code, payload, calls = self.run_main()
+
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["mcp_profile"], "full")
+        self.assertEqual(calls, {"catalog": "full", "preflight": "full", "case_report": "full"})
+
+    def test_explicit_core_reaches_the_summary(self) -> None:
+        """Явный --mcp-profile core доходит до каждой фазы и сводки"""
+
+        code, payload, calls = self.run_main("--mcp-profile", "core")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["mcp_profile"], "core")
+        self.assertEqual(payload["preflight"]["mcp_profile"], "core")
+        self.assertEqual(calls, {"catalog": "core", "preflight": "core", "case_report": "core"})
+
+    def test_ambient_profile_does_not_choose_the_catalog(self) -> None:
+        """Внешний TESTY_MCP_PROFILE не меняет выбор профиля раннера"""
+
+        code, payload, calls = self.run_main(ambient={rr.MCP_PROFILE_VARIABLE: "core"})
+
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["mcp_profile"], "full")
+        self.assertEqual(calls, {"catalog": "full", "preflight": "full", "case_report": "full"})
+
+    def test_provisioning_and_snapshot_phases_get_the_profile(self) -> None:
+        """Служебные фазы provisioning и snapshot получают выбранный профиль"""
+
+        seen: dict[str, str] = {}
+
+        def fake_provision(**kwargs: Any) -> int:
+            """Запоминает профиль provisioning и печатает служебный ответ"""
+
+            seen["provision"] = kwargs.get("profile")
+            print(json.dumps({"status": "ready"}))
+            return 0
+
+        def fake_snapshot(**kwargs: Any) -> int:
+            """Запоминает профиль snapshot и печатает служебный ответ"""
+
+            seen["snapshot"] = kwargs.get("profile")
+            print(json.dumps({"status": "clean"}))
+            return 0
+
+        code, _, _ = self.run_main(
+            "--provision", "--mcp-profile", "core", provision_anchor=fake_provision
+        )
+        self.assertEqual(code, 0)
+        code, _, _ = self.run_main(
+            "--snapshot", "--mcp-profile", "core", snapshot_check=fake_snapshot
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(seen, {"provision": "core", "snapshot": "core"})
+
+    def test_incomplete_summary_names_the_profile(self) -> None:
+        """Несостоявшийся прогон тоже сообщает выбранный профиль"""
+
+        code, payload, calls = self.run_main("--mcp-profile", "core", load_cases_error=True)
+
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["status"], "incomplete")
+        self.assertEqual(payload["mcp_profile"], "core")
+        self.assertEqual(calls["catalog"], "core")

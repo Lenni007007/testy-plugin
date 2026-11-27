@@ -10,11 +10,13 @@ import importlib
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import ClassVar
 
 import pytest
+import requests
 from mcp import types
 from mcp.client import Client
 from mcp.client.session import ClientSession
@@ -714,7 +716,7 @@ def test_plan_cases_add_on_parent_uses_direct_membership_only():
 
         def request(self, method, path, *, json=None, operation, params=None):
             self.calls.append((method, path, json, operation, params))
-            if operation == "plan_cases_add":
+            if operation == "case_add_to_plans":
                 self.added = True
             if operation == "plan_get":
                 return {"id": 5, "project": 13}
@@ -752,8 +754,14 @@ def test_plan_cases_add_on_parent_uses_direct_membership_only():
     assert result["verification_status"] == "verified"
     assert result["before_case_ids"] == [51]
     assert result["after_case_ids"] == [51, 61]
-    patch = next(call for call in client.calls if call[0] == "PATCH")
-    assert patch[2] == {"test_cases": [51, 61]}
+    assert not any(call[0] == "PATCH" for call in client.calls)
+    post = next(call for call in client.calls if call[0] == "POST")
+    assert post[1:] == (
+        "/api/v2/cases/add-to-testplans/",
+        {"project": 13, "included_cases": [61], "test_plans": [5]},
+        "case_add_to_plans",
+        None,
+    )
     assert {int(record["case"]) for record in service._plan_test_records(5, 13)} == {51, 61, 71}
 
 
@@ -877,7 +885,7 @@ def test_attachment_list_slices_full_upstream_response_and_reports_total():
 
         def paginate(self, path, *, params, page, page_size, operation):
             self.calls.append((path, params, page, page_size, operation))
-            return {"results": [{"id": index} for index in range(1, 6)], "next_page": "ignored"}
+            return {"results": [{"id": index} for index in range(1, 6)], "next_page": None}
 
     client = AttachmentClient()
     service = service_module.TestyService(client)
@@ -4686,8 +4694,21 @@ def test_plan_test_status_set_reports_a_verification_mismatch():
     with pytest.raises(service_module.TestyError) as error:
         service.plan_test_status_set(9, "Passed")
 
-    assert error.value.code == "upstream_error"
-    assert "Status verification mismatch" in str(error.value)
+    assert error.value.code == "verification_failed"
+    assert error.value.retryable is False
+    assert str(error.value) == (
+        "[verification_failed/plan_test_status_set] Testy did not confirm the requested result status"
+    )
+    assert error.value.data == {
+        "verification_status": "mismatch",
+        "result_id": 1,
+        "expected_status": 1,
+        "observed_status": 2,
+        "expected_comment": False,
+        "observed_comment": None,
+        "stage": "verification",
+        "partial_mutation": "possible",
+    }
 
 def test_result_read_publishes_version_for_safe_delete():
     class VersionedResultClient:
@@ -6725,3 +6746,1089 @@ def test_public_client_maps_suite_update_arguments(monkeypatch):
     assert captured == [
         ("testy_suite_update", {"suite_id": 497, "patch": {"name": "[replay] renamed"}, "expected_version": "v1"})
     ]
+
+
+# --- Профили каталога и безопасный исход записи ---------------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CONSUMER_SKILLS = (
+    "testy-autotest-metadata",
+    "testy-case-contract",
+    "testy-case-search",
+    "testy-manual-review",
+    "testy-review-finish",
+)
+PROFILE_ADDITIONS = {
+    "testy_capabilities",
+    "testy_config",
+    "testy_automation_coverage",
+    "testy_review_bundle",
+    "testy_plan_tree",
+    "testy_case_review_finish",
+    "testy_autotest_metadata_sync",
+    "testy_case_version_restore",
+    "testy_project_members",
+    "testy_attribute_create",
+    "testy_case_add_to_plans",
+}
+
+
+def checkout_core_names() -> set[str]:
+    """Вычисляет закреплённый core-набор по корпусу replay из checkout"""
+
+    scripts = REPO_ROOT / "skills/testy-case-replay/scripts"
+    sys.path.insert(0, str(scripts))
+    try:
+        report = importlib.import_module("scenario_report")
+        cases = {}
+        for line in (REPO_ROOT / "skills/testy-case-replay/cases.jsonl").read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                record = json.loads(line)
+                cases[record["id"]] = record
+        selected = set(report.ORDINARY_USER_SCOPE_CASES["read"]) | set(report.ORDINARY_USER_SCOPE_CASES["write"])
+        names: set[str] = set()
+        for case_id in selected:
+            names |= set(cases[case_id].get("tools") or [])
+        return names | PROFILE_ADDITIONS
+    finally:
+        sys.path.remove(str(scripts))
+        sys.modules.pop("scenario_report", None)
+
+
+def profile_env(**overrides: str) -> dict[str, str]:
+    """Собирает окружение без настроек Testy и без сети"""
+
+    env = {name: value for name, value in os.environ.items() if not name.startswith("TESTY_")}
+    env["TESTY_ENV_FILE"] = "/nonexistent/testy-profiles-missing.env"
+    env.update(overrides)
+    return env
+
+
+def stdio_probe(env: dict[str, str], args: list[str] | None = None, call: tuple[str, dict] | None = None):
+    """Запускает STDIO-сервер и возвращает каталог и результат вызова"""
+
+    async def run_check():
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=args or ["-m", "testy_mcp.server"],
+            env=env,
+        )
+        async with (
+            stdio_client(params) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            await session.initialize()
+            listed = await session.list_tools()
+            result = await session.call_tool(*call) if call else None
+            return listed, result
+
+    return asyncio.run(run_check())
+
+
+def console_script() -> str:
+    """Возвращает путь к установленной точке входа testy-mcp-server"""
+
+    candidate = Path(sys.executable).with_name("testy-mcp-server")
+    return str(candidate) if candidate.is_file() else "testy-mcp-server"
+
+
+def test_core_profile_names_match_the_checkout_algorithm():
+    """Литерал core совпадает с объединением tools сценариев и добавок"""
+
+    assert checkout_core_names() == set(server_module.CORE_TOOL_NAMES)
+    assert len(server_module.CORE_TOOL_NAMES) == 62
+
+
+def test_core_profile_is_a_subset_of_the_full_catalog():
+    """Core не переименовывает и не дополняет полный каталог"""
+
+    full = {tool.name for tool in server_module.tool_definitions()}
+    assert set(server_module.CORE_TOOL_NAMES) <= full
+
+
+def test_consumer_skills_use_only_core_tools():
+    """Пять потребительских скиллов вызывают только инструменты профиля core"""
+
+    mentioned: set[str] = set()
+    for skill in CONSUMER_SKILLS:
+        for path in (REPO_ROOT / "skills" / skill).rglob("*.md"):
+            mentioned |= set(re.findall(r"testy_[a-z][a-z_]+", path.read_text(encoding="utf-8")))
+    assert {"testy_review_bundle", "testy_case_review_finish"} <= mentioned
+    assert sorted(mentioned - set(server_module.CORE_TOOL_NAMES)) == []
+
+
+def test_full_profile_handshake_lists_every_tool():
+    """Без профиля сервер отдаёт полный каталог"""
+
+    listed, _ = stdio_probe(profile_env())
+    assert len(listed.tools) == 137
+    assert "testy_project_delete" in {tool.name for tool in listed.tools}
+
+
+def test_core_profile_handshake_lists_only_the_core_catalog():
+    """TESTY_MCP_PROFILE=core отдаёт ровно 62 инструмента и валидирует аргументы"""
+
+    listed, result = stdio_probe(profile_env(TESTY_MCP_PROFILE="core"), call=("testy_case_get", {}))
+    assert {tool.name for tool in listed.tools} == set(server_module.CORE_TOOL_NAMES)
+    assert len(listed.tools) == 62
+    assert result.structured_content["code"] == "validation_error"
+
+
+def test_core_profile_refuses_a_tool_outside_the_profile_without_reaching_the_service():
+    """Инструмент вне профиля получает unsupported до обращения к сервису"""
+
+    class StrictService:
+        def __init__(self) -> None:
+            pass
+
+        def project_delete(self, **_arguments):
+            raise AssertionError("a tool outside the profile must not reach the service")
+
+        def close(self) -> None:
+            pass
+
+    server = server_module.build_server(StrictService, profile="core")
+    result = invoke(server, "testy_project_delete", {"project_id": 5, "confirmation": "5"})
+
+    assert result.is_error
+    assert result.structured_content["code"] == "unsupported"
+
+
+def test_invalid_profile_exits_with_code_two_before_the_handshake(tmp_path):
+    """Неизвестный профиль завершает обе точки входа кодом 2 до STDIO"""
+
+    attempts = [
+        [sys.executable, "-m", "testy_mcp.server", "--profile", "bogus"],
+        [sys.executable, "-m", "testy_mcp.server"],
+        [console_script(), "--profile", "bogus"],
+        [console_script()],
+    ]
+    environments = [
+        profile_env(),
+        profile_env(TESTY_MCP_PROFILE="everything"),
+        profile_env(),
+        profile_env(TESTY_MCP_PROFILE="everything"),
+    ]
+    for command, environment in zip(attempts, environments):
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=environment,
+            input="",
+            cwd=tmp_path,
+        )
+        assert completed.returncode == 2, (command, completed.stderr)
+        assert "profile" in completed.stderr.lower()
+
+
+def test_cli_profile_wins_over_the_environment():
+    """Аргумент --profile перекрывает TESTY_MCP_PROFILE"""
+
+    listed, _ = stdio_probe(
+        profile_env(TESTY_MCP_PROFILE="full"), ["-m", "testy_mcp.server", "--profile", "core"]
+    )
+    assert len(listed.tools) == 62
+
+
+def test_public_client_runs_the_core_profile_and_the_default_full_profile():
+    """Python-клиент передаёт профиль серверу и получает его возможности"""
+
+    with McpClient(env={"TESTY_ENV_FILE": "/nonexistent/testy-missing.env", "TESTY_MCP_PROFILE": "core"}) as client:
+        core = client.call_tool("testy_capabilities")
+        with pytest.raises(McpError) as refused:
+            client.call_tool("testy_project_delete", {"project_id": 5, "confirmation": "5"})
+    assert core["active_profile"] == "core"
+    assert sorted(core["active_tools"]) == sorted(server_module.CORE_TOOL_NAMES)
+    assert refused.value.code == "unsupported"
+
+    with McpClient(env={"TESTY_ENV_FILE": "/nonexistent/testy-missing.env", "TESTY_MCP_PROFILE": ""}) as client:
+        full = client.call_tool("testy_capabilities")
+    assert "active_profile" not in full
+    assert "active_tools" not in full
+
+
+class ProbeResponse:
+    def __init__(self, *, ok: bool = True, status_code: int = 200, payload=None) -> None:
+        self.ok = ok
+        self.status_code = status_code
+        self._payload = payload
+        self.content = b"{}"
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("no payload")
+        return self._payload
+
+
+class ProbeSession:
+    cookies: ClassVar[dict] = {}
+
+    def __init__(self, responses=None) -> None:
+        self.responses = list(responses or [])
+        self.calls: list[tuple[str, str]] = []
+
+    def request(self, method, url, **kwargs):
+        self.calls.append((method, url))
+        outcome = self.responses.pop(0) if self.responses else ProbeResponse(payload={"id": 1})
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    def close(self) -> None:
+        pass
+
+
+def probe_client(session) -> transport_module.TestyClient:
+    """Собирает транспортный клиент на заданной сессии"""
+
+    config = transport_module.TestyConfig("https://testy", 13, "token", "Bearer", None, None, True, 1, 100)
+    return transport_module.TestyClient(config, session)
+
+
+def test_mutating_timeout_has_an_unknown_outcome_and_is_not_retryable():
+    """Таймаут записи не предлагается повторять и не гарантирует отсутствие изменений"""
+
+    session = ProbeSession([requests.Timeout("slow")])
+    with pytest.raises(transport_module.TestyError) as caught:
+        probe_client(session).request("POST", "/api/v2/results/", operation="result_create")
+
+    assert caught.value.retryable is False
+    assert caught.value.data == {"outcome": "unknown", "partial_mutation": "possible", "method": "POST"}
+    assert session.calls == [("POST", "https://testy/api/v2/results/")]
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS"])
+def test_read_timeout_stays_retryable(method):
+    """Чтение сохраняет прежнюю повторяемость и не несёт исхода записи"""
+
+    session = ProbeSession([requests.Timeout("slow")])
+    with pytest.raises(transport_module.TestyError) as caught:
+        probe_client(session).request(method, "/api/v2/results/", operation="result_list")
+
+    assert caught.value.retryable is True
+    assert caught.value.data is None
+
+
+def test_mutating_server_error_is_not_retryable_and_stays_redacted():
+    """5xx на записи даёт неопределённый исход с очищенной деталью"""
+
+    session = ProbeSession([ProbeResponse(ok=False, status_code=502, payload={"password": "hunter2"})])
+    with pytest.raises(transport_module.TestyError) as caught:
+        probe_client(session).request("PATCH", "/api/v2/testcases/1/", json={}, operation="case_update")
+
+    assert caught.value.retryable is False
+    assert caught.value.data["outcome"] == "unknown"
+    assert caught.value.data["partial_mutation"] == "possible"
+    assert "hunter2" not in json.dumps(caught.value.data)
+
+
+def test_mutating_non_json_success_has_an_unknown_outcome():
+    """Успешный не-JSON ответ на запись тоже не является доказательством"""
+
+    session = ProbeSession([ProbeResponse(payload=None)])
+    with pytest.raises(transport_module.TestyError) as caught:
+        probe_client(session).request("POST", "/api/v2/results/", json={}, operation="result_create")
+
+    assert caught.value.retryable is False
+    assert caught.value.data["outcome"] == "unknown"
+    assert caught.value.data["method"] == "POST"
+
+
+def test_preview_post_is_not_recorded_as_a_mutation():
+    """Превью-запросы не помечают вызов как запись"""
+
+    session = ProbeSession()
+    client = probe_client(session)
+    token = transport_module.begin_mutation_tracking()
+    try:
+        assert transport_module.mutation_recorded() is False
+        client.request("POST", "/api/v2/testrun/1/remove-tests-preview/", json={}, operation="test_run_remove_preview")
+        assert transport_module.mutation_recorded() is False
+        client.request("POST", "/api/v2/results/", json={}, operation="result_create")
+        assert transport_module.mutation_recorded() is True
+    finally:
+        transport_module.end_mutation_tracking(token)
+    assert transport_module.mutation_recorded() is False
+
+
+class PreviewService:
+    """Имитирует превью-запрос, после которого операция падает"""
+
+    def __init__(self) -> None:
+        self.client = probe_client(ProbeSession())
+
+    def result_get(self, result_id):
+        self.client.request("POST", "/api/v2/results/", json={}, operation="result_create")
+        raise transport_module.TestyError("not_found", "Testy resource was not found", operation="result_get")
+
+    def close(self) -> None:
+        pass
+
+
+def test_error_after_a_recorded_write_becomes_a_non_retryable_verification_failure():
+    """Ошибка чтения после успешной записи описывает неопределённый исход"""
+
+    body = invoke(server_module.build_server(PreviewService), "testy_result_get", {"result_id": 1}).structured_content
+
+    assert body["code"] == "verification_failed"
+    assert body["retryable"] is False
+    assert body["data"]["outcome"] == "unknown"
+    assert body["data"]["partial_mutation"] == "possible"
+    assert body["data"]["stage"] == "verification"
+    assert body["data"]["observed_code"] == "not_found"
+
+
+class PreviewThenFailService:
+    """Падает после превью-запроса, который не является записью"""
+
+    def __init__(self) -> None:
+        self.client = probe_client(ProbeSession())
+
+    def result_get(self, result_id):
+        self.client.request(
+            "POST", "/api/v2/testrun/1/remove-tests-preview/", json={}, operation="test_run_remove_preview"
+        )
+        raise transport_module.TestyError("not_found", "Testy resource was not found", operation="result_get")
+
+    def close(self) -> None:
+        pass
+
+
+def test_error_after_a_preview_post_keeps_the_original_error():
+    """Успешное превью не превращает последующую ошибку в ошибку проверки записи"""
+
+    body = invoke(
+        server_module.build_server(PreviewThenFailService), "testy_result_get", {"result_id": 1}
+    ).structured_content
+
+    assert body["code"] == "not_found"
+    assert "partial_mutation" not in (body.get("data") or {})
+
+
+class OneWriteService:
+    """Пишет один раз за всё время жизни сервиса"""
+
+    def __init__(self) -> None:
+        self.client = probe_client(ProbeSession())
+        self.written = False
+
+    def result_get(self, result_id):
+        if not self.written:
+            self.written = True
+            self.client.request("POST", "/api/v2/results/", json={}, operation="result_create")
+        raise transport_module.TestyError("upstream_error", "Testy returned an unexpected error", operation="result_get")
+
+    def close(self) -> None:
+        pass
+
+
+def test_write_markers_do_not_leak_between_tool_calls():
+    """Маркер записи живёт в пределах одного вызова инструмента"""
+
+    server = server_module.build_server(OneWriteService)
+    first = invoke(server, "testy_result_get", {"result_id": 1}).structured_content
+    second = invoke(server, "testy_result_get", {"result_id": 1}).structured_content
+
+    assert first["code"] == "verification_failed"
+    assert first["data"]["partial_mutation"] == "possible"
+    assert second["code"] == "upstream_error"
+    assert "data" not in second
+
+
+# --- Верификация записей, аддитивное добавление в план и полная пагинация ---
+
+
+class ResultCreateClient:
+    """Имитирует создание результата, словарь статусов и чтение канонической записи"""
+
+    config = type("Config", (), {"project_id": 13})()
+
+    def __init__(self, created=None):
+        self.created = {"id": 501} if created is None else created
+        self.read_back = None
+        self.applied = None
+        self.calls = []
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        self.calls.append((method, path, json, operation, params))
+        if operation == "plan_test_get":
+            return {"id": 9, "project": 13}
+        if operation == "result_create":
+            record = {"id": 501, "test": json["test"], "status": json["status"]}
+            record.update({key: json[key] for key in ("comment", "steps_results") if key in json})
+            self.applied = record
+            return self.created
+        if operation == "result_get":
+            return dict(self.read_back if self.read_back is not None else self.applied)
+        raise AssertionError(f"unexpected operation {operation}")
+
+    def paginate(self, path, *, params=None, page=1, page_size=None, operation=None):
+        assert path == endpoints_module.TestyApiEndpoints.statuses
+        assert params == {"project": 13}
+        assert operation == "status_list"
+        return {"results": [{"id": 1, "name": "Passed"}, {"id": 2, "name": "Failed"}], "next_page": None}
+
+
+def test_result_create_verifies_every_requested_field():
+    """Создание результата сверяет с канонической записью только запрошенные поля"""
+
+    steps = [{"step": 1, "status": 1}, {"step": 2, "status": 2}]
+    canonical = {
+        "id": 501,
+        "test": 9,
+        "status": 1,
+        "comment": "checked",
+        "steps_results": [{"step": 1, "status": 1}, {"step": 2, "status": 2}],
+    }
+
+    matching_client = ResultCreateClient()
+    matching_client.read_back = dict(canonical)
+    matching = service_module.TestyService(matching_client).result_create(
+        9, "Passed", comment="checked", steps_results=steps
+    )
+    assert matching["verification_status"] == "verified"
+    assert matching["id"] == 501
+    assert matching["after"] == canonical
+    assert [call for call in matching_client.calls if call[0] == "POST"] == [
+        (
+            "POST",
+            endpoints_module.TestyApiEndpoints.results,
+            {"status": 1, "test": 9, "comment": "checked", "steps_results": steps},
+            "result_create",
+            None,
+        )
+    ]
+    detail_reads = [
+        call
+        for call in matching_client.calls
+        if call[0] == "GET"
+        and call[1] == endpoints_module.TestyApiEndpoints.results_detail.format(result_id=501)
+    ]
+    assert len(detail_reads) == 1
+
+    mismatched_read_backs = {
+        "missing status": {key: value for key, value in canonical.items() if key != "status"},
+        "other plan test": {**canonical, "test": 10},
+        "changed comment": {**canonical, "comment": "other"},
+        "changed steps": {
+            **canonical,
+            "steps_results": [{"step": 1, "status": 2}, {"step": 2, "status": 2}],
+        },
+        "missing id": {key: value for key, value in canonical.items() if key != "id"},
+    }
+    for label, read_back in mismatched_read_backs.items():
+        client = ResultCreateClient()
+        client.read_back = read_back
+        result = service_module.TestyService(client).result_create(
+            9, "Passed", comment="checked", steps_results=steps
+        )
+        assert result["verification_status"] == "mismatch", label
+
+    unrequested_client = ResultCreateClient()
+    unrequested_client.read_back = {"id": 501, "test": 9, "status": 1}
+    unrequested = service_module.TestyService(unrequested_client).result_create(9, "Passed")
+    assert unrequested["verification_status"] == "verified"
+    post = next(call for call in unrequested_client.calls if call[0] == "POST")
+    assert post[2] == {"status": 1, "test": 9}
+
+
+@pytest.mark.parametrize(
+    "created",
+    [{}, {"id": 0}, {"id": -3}, {"id": True}],
+    ids=["empty", "zero", "negative", "boolean"],
+)
+def test_result_create_rejects_a_missing_or_non_positive_id(created):
+    """Создание результата без положительного идентификатора не читает запись"""
+
+    client = ResultCreateClient(created=created)
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.result_create(9, "Passed")
+
+    assert exc_info.value.code == "upstream_error"
+    assert exc_info.value.operation == "result_create"
+    assert [call[1] for call in client.calls if call[0] == "POST"] == [
+        endpoints_module.TestyApiEndpoints.results
+    ]
+    assert all(call[3] != "result_get" for call in client.calls)
+
+
+class AdditivePlanClient:
+    """Имитирует прямую членскую запись плана и аддитивное добавление кейсов"""
+
+    config = type("Config", (), {"project_id": 13})()
+
+    def __init__(self, *, case_ids=(51,), apply=True, fail=False, concurrent=()):
+        self.case_ids = list(case_ids)
+        self.apply = apply
+        self.fail = fail
+        self.concurrent = list(concurrent)
+        self.calls = []
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        self.calls.append((method, path, json, operation, params))
+        if operation == "plan_get":
+            return {"id": 5, "project": 13}
+        if operation == "case_add_to_plans":
+            if self.fail:
+                raise service_module.TestyError(
+                    "validation_error",
+                    "Testy rejected the additive selection",
+                    operation="case_add_to_plans",
+                )
+            if self.apply:
+                self.case_ids.extend(json["included_cases"])
+                self.case_ids.extend(self.concurrent)
+            return {"id": 5}
+        raise AssertionError(f"unexpected operation {operation}")
+
+    def paginate(self, path, *, params=None, page=1, page_size=None, operation=None):
+        assert path == endpoints_module.TestyApiEndpoints.testplans_union
+        assert params == {"project": 13, "parent": 5}
+        assert operation == "plan_tests_list"
+        self.calls.append(("PAGINATE", path, params, page))
+        records = [{"id": 10, "plan": 5, "name": "Plan child"}]
+        records.extend({"id": 5000 + case_id, "plan": 5, "case": case_id} for case_id in self.case_ids)
+        return {"results": records, "next_page": None}
+
+
+def test_plan_add_sends_only_missing_ids_and_keeps_a_concurrent_addition():
+    """Аддитивное добавление отправляет только недостающие кейсы и сохраняет чужую вставку"""
+
+    client = AdditivePlanClient(case_ids=[51], concurrent=[99])
+    service = service_module.TestyService(client)
+
+    result = service.plan_cases_add(5, [61], expected_case_ids=[51], confirmation="5")
+
+    assert result == {
+        "id": 5,
+        "before_case_ids": [51],
+        "after_case_ids": [51, 61, 99],
+        "verification_status": "verified",
+    }
+    posts = [call for call in client.calls if call[0] == "POST"]
+    assert posts == [
+        (
+            "POST",
+            endpoints_module.TestyApiEndpoints.cases_add_to_testplans,
+            {"project": 13, "included_cases": [61], "test_plans": [5]},
+            "case_add_to_plans",
+            None,
+        )
+    ]
+    assert all(call[0] != "PATCH" for call in client.calls)
+
+
+def test_plan_add_reports_a_mismatch_when_the_case_did_not_join():
+    """Не появившийся после POST кейс даёт mismatch без замены состава"""
+
+    client = AdditivePlanClient(case_ids=[51], apply=False)
+    service = service_module.TestyService(client)
+
+    result = service.plan_cases_add(5, [61], expected_case_ids=[51], confirmation="5")
+
+    assert result["before_case_ids"] == [51]
+    assert result["after_case_ids"] == [51]
+    assert result["verification_status"] == "mismatch"
+    assert len([call for call in client.calls if call[0] == "POST"]) == 1
+    assert all(call[0] != "PATCH" for call in client.calls)
+
+
+def test_plan_add_skips_the_write_for_an_idempotent_no_op():
+    """Уже присутствующий кейс не вызывает ни POST, ни PATCH"""
+
+    client = AdditivePlanClient(case_ids=[51, 61])
+    service = service_module.TestyService(client)
+
+    result = service.plan_cases_add(5, [61], expected_case_ids=[51, 61], confirmation="5")
+
+    assert result == {
+        "id": 5,
+        "before_case_ids": [51, 61],
+        "after_case_ids": [51, 61],
+        "verification_status": "verified",
+    }
+    assert all(call[0] not in {"POST", "PUT", "PATCH", "DELETE"} for call in client.calls)
+    assert [call[3] for call in client.calls if call[0] != "PAGINATE"] == ["plan_get"]
+
+
+def test_plan_add_refuses_confirmation_and_snapshot_drift_before_any_write():
+    """Неверное подтверждение и устаревший снимок состава исключают запись"""
+
+    client = AdditivePlanClient(case_ids=[51])
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as confirmation_error:
+        service.plan_cases_add(5, [61], expected_case_ids=[51], confirmation="999")
+    assert confirmation_error.value.code == "validation_error"
+
+    with pytest.raises(service_module.TestyError) as snapshot_error:
+        service.plan_cases_add(5, [61], expected_case_ids=[99], confirmation="5")
+    assert snapshot_error.value.code == "conflict"
+
+    assert all(call[0] not in {"POST", "PATCH"} for call in client.calls)
+
+
+def test_plan_add_does_not_fall_back_to_membership_replacement():
+    """Отказ аддитивного маршрута не заменяется полной перезаписью состава"""
+
+    client = AdditivePlanClient(case_ids=[51], fail=True)
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.plan_cases_add(5, [61], expected_case_ids=[51], confirmation="5")
+
+    assert exc_info.value.code == "validation_error"
+    assert "additive selection" in str(exc_info.value)
+    assert all(call[0] != "PATCH" for call in client.calls)
+
+
+class FullCollectionClient:
+    """Отдаёт коллекции Testy страницами по 200 записей с DRF-ссылкой next"""
+
+    config = type("Config", (), {"project_id": 13, "page_size": 100})()
+
+    def __init__(self, results, attachments):
+        self.sources = {
+            endpoints_module.TestyApiEndpoints.results: results,
+            endpoints_module.TestyApiEndpoints.attachments: attachments,
+        }
+        self.calls = []
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        self.calls.append((method, path, json, operation, params))
+        if operation == "plan_test_get":
+            return {"id": 9, "project": 13}
+        raise AssertionError(f"unexpected operation {operation}")
+
+    def paginate(self, path, *, params=None, page=1, page_size=None, operation=None):
+        params = dict(params or {})
+        self.calls.append(("PAGINATE", path, params, page, page_size, operation))
+        source = self.sources[path]
+        start = (page - 1) * 200
+        chunk = source[start : start + 200]
+        next_page = (
+            f"https://<internal host>test{path}?page={page + 1}" if start + 200 < len(source) else None
+        )
+        return {"results": [dict(item) for item in chunk], "next_page": next_page}
+
+
+def test_result_and_attachment_lists_expose_every_upstream_page():
+    """Локальные страницы списков собираются из всех upstream-страниц"""
+
+    results = [{"id": number, "status": 1, "current_version": number} for number in range(1, 206)]
+    attachments = [{"id": number, "name": f"file-{number}"} for number in range(1, 206)]
+    client = FullCollectionClient(results, attachments)
+    service = service_module.TestyService(client)
+
+    first = service.result_list(9, page=1, page_size=200)
+    assert [item["id"] for item in first["results"]] == list(range(1, 201))
+    assert first["total"] == 205
+    assert isinstance(first["next_page"], int)
+    assert first["next_page"] == 2
+    assert [item["version"] for item in first["results"]] == list(range(1, 201))
+
+    second_100 = service.result_list(9, page=2, page_size=100)
+    assert [item["id"] for item in second_100["results"]] == list(range(101, 201))
+    assert second_100["total"] == 205
+    assert isinstance(second_100["next_page"], int)
+    assert second_100["next_page"] == 3
+
+    second_200 = service.result_list(9, page=2, page_size=200)
+    assert [item["id"] for item in second_200["results"]] == list(range(201, 206))
+    assert second_200["total"] == 205
+    assert second_200["next_page"] is None
+
+    beyond = service.result_list(9, page=3, page_size=200)
+    assert beyond == {"results": [], "total": 205, "next_page": None}
+
+    offset = len(client.calls)
+    filtered = service.result_list(9, test_run_id=77, page=1, page_size=200)
+    assert [item["id"] for item in filtered["results"]] == list(range(1, 201))
+    filtered_calls = [
+        call
+        for call in client.calls[offset:]
+        if call[0] == "PAGINATE" and call[1] == endpoints_module.TestyApiEndpoints.results
+    ]
+    assert [call[3] for call in filtered_calls] == [1, 2]
+    assert all(call[2] == {"project": 13, "test": 9, "test_runs": 77} for call in filtered_calls)
+    assert all(call[4] == 200 for call in filtered_calls)
+
+    first_attachments = service.attachment_list(project_id=13, page=1, page_size=100)
+    assert [item["id"] for item in first_attachments["results"]] == list(range(1, 101))
+    assert first_attachments["total"] == 205
+    assert isinstance(first_attachments["next_page"], int)
+    assert first_attachments["next_page"] == 2
+
+    second_attachments = service.attachment_list(project_id=13, page=2, page_size=100)
+    assert [item["id"] for item in second_attachments["results"]] == list(range(101, 201))
+    assert second_attachments["total"] == 205
+    assert isinstance(second_attachments["next_page"], int)
+    assert second_attachments["next_page"] == 3
+
+    last_attachments = service.attachment_list(project_id=13, page=2, page_size=200)
+    assert [item["id"] for item in last_attachments["results"]] == list(range(201, 206))
+    assert last_attachments["next_page"] is None
+
+    beyond_attachments = service.attachment_list(project_id=13, page=3, page_size=200)
+    assert beyond_attachments == {"results": [], "total": 205, "next_page": None}
+
+    attachment_calls = [
+        call
+        for call in client.calls
+        if call[0] == "PAGINATE" and call[1] == endpoints_module.TestyApiEndpoints.attachments
+    ]
+    assert attachment_calls
+    assert all(call[2] == {"project": 13} for call in attachment_calls)
+    assert all(call[4] == 200 for call in attachment_calls)
+
+
+class PagingBoundaryClient:
+    """Имитирует повторяющиеся и продолжающиеся дольше лимита next-страницы"""
+
+    config = type("Config", (), {"project_id": 13})()
+
+    def __init__(self, next_pages):
+        self.next_pages = next_pages
+        self.pages = []
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        if operation == "plan_test_get":
+            return {"id": 9, "project": 13}
+        raise AssertionError(f"unexpected operation {operation}")
+
+    def paginate(self, path, *, params=None, page=1, page_size=None, operation=None):
+        self.pages.append(page)
+        return {"results": [{"id": page}], "next_page": self.next_pages.get(page)}
+
+
+def test_pagination_cycles_and_page_caps_never_return_a_partial_list(monkeypatch):
+    """Цикл next или превышение лимита страниц дают ошибку вместо усечённого списка"""
+
+    cycle = PagingBoundaryClient(
+        {
+            1: "https://<internal host>test/api/v2/results/?page=2",
+            2: "https://<internal host>test/api/v2/results/?page=2",
+        }
+    )
+    with pytest.raises(service_module.TestyError) as cycle_error:
+        service_module.TestyService(cycle).result_list(9)
+    assert cycle_error.value.code == "upstream_error"
+    assert "did not advance" in str(cycle_error.value)
+    assert cycle.pages == [1, 2]
+
+    monkeypatch.setattr(service_module, "MAX_PAGINATION_PAGES", 2)
+    capped = PagingBoundaryClient(
+        {
+            1: "https://<internal host>test/api/v2/results/?page=2",
+            2: "https://<internal host>test/api/v2/results/?page=3",
+        }
+    )
+    with pytest.raises(service_module.TestyError) as cap_error:
+        service_module.TestyService(capped).result_list(9)
+    assert cap_error.value.code == "upstream_error"
+    assert "safety limit" in str(cap_error.value)
+    assert capped.pages == [1, 2]
+
+
+class SingleScanStatusClient:
+    """Имитирует запись плана с 205 результатами на двух upstream-страницах"""
+
+    config = type("Config", (), {"project_id": 13})()
+
+    def __init__(self):
+        self.result_pages = []
+        self.served = []
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        if operation == "plan_test_get":
+            return {"id": 9, "project": 13}
+        raise AssertionError(f"unexpected operation {operation}")
+
+    def paginate(self, path, *, params=None, page=1, page_size=None, operation=None):
+        if path == endpoints_module.TestyApiEndpoints.statuses:
+            return {"results": [{"id": 1, "name": "Passed"}], "next_page": None}
+        assert path == endpoints_module.TestyApiEndpoints.results
+        assert params == {"project": 13, "test": 9}
+        assert page_size == 200
+        self.result_pages.append(page)
+        if page == 1:
+            records = [{"id": number, "test": 9, "project": 13, "status": 1} for number in range(1, 200)]
+            records.append({"id": 500, "test": 9, "project": 13, "status": 1})
+            next_page = "https://<internal host>test/api/v2/results/?page=2"
+        else:
+            records = [{"id": number, "test": 9, "project": 13, "status": 1} for number in range(200, 205)]
+            next_page = None
+        self.served.append(len(records))
+        return {"results": records, "next_page": next_page}
+
+
+def test_plan_test_status_set_scans_the_result_collection_once():
+    """Смена статуса читает все результаты записи плана одним проходом"""
+
+    client = SingleScanStatusClient()
+    service = service_module.TestyService(client)
+
+    result = service.plan_test_status_set(9, "Passed")
+
+    assert result["status"] == "no_change"
+    assert result["result_id"] == 500
+    assert client.served == [200, 5]
+    assert client.result_pages == [1, 2]
+
+
+class ReviewBundleContextClient:
+    """Считает повторные чтения плана, иерархии и состава для review_bundle"""
+
+    config = type("Config", (), {"project_id": 13})()
+
+    def __init__(self):
+        self.plan_get_calls = 0
+        self.hierarchy_calls = 0
+        self.union_pages = []
+        self.history_calls = []
+        self.comment_calls = []
+        self.case_ids = []
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        if operation == "plan_test_get":
+            return {"id": 1001, "plan": 7, "project": 13, "case": 2}
+        if operation == "plan_get":
+            self.plan_get_calls += 1
+            return {"id": 7, "project": 13}
+        if operation == "plan_tree":
+            self.hierarchy_calls += 1
+            return {
+                "data": [
+                    {
+                        "id": 7,
+                        "tests": [{"id": 1001}, {"id": 2003}, {"id": 2004}, {"id": 2005}],
+                    }
+                ]
+            }
+        if operation == "case_get":
+            case_id = int(path.rstrip("/").rsplit("/", 1)[-1])
+            self.case_ids.append(case_id)
+            return {"id": case_id, "name": f"case-{case_id}"}
+        raise AssertionError(f"unexpected operation {operation}")
+
+    def paginate(self, path, *, params=None, page=1, page_size=None, operation=None):
+        if operation == "plan_tests_list":
+            self.union_pages.append(page)
+            assert params == {"project": 13, "parent": 7}
+            if page == 1:
+                return {
+                    "results": [
+                        {"id": 1001, "plan": 7, "case": 2},
+                        {"id": 2002, "plan": 7, "case": 2},
+                        {"id": 2003, "plan": 7, "case": 1},
+                    ],
+                    "next_page": "https://<internal host>test/api/v2/testplans/union?page=2",
+                }
+            return {
+                "results": [
+                    {"id": 2004, "plan": 7, "case": 3},
+                    {"id": 2005, "plan": 7, "case": 4},
+                ],
+                "next_page": None,
+            }
+        if operation == "case_history":
+            self.history_calls.append((path, page, page_size))
+            return {"results": [], "next_page": None}
+        if operation == "comment_list":
+            self.comment_calls.append((path, params, page, page_size))
+            return {"results": [], "next_page": None}
+        raise AssertionError(f"unexpected paginate {operation}")
+
+
+def test_review_bundle_bounds_unique_cases_and_loads_context_once():
+    """review_bundle ограничивает уникальные кейсы и не перечитывает план и иерархию"""
+
+    bounded_client = ReviewBundleContextClient()
+    bounded = service_module.TestyService(bounded_client).review_bundle(plan_test_id=1001, max_cases=2)
+
+    assert len(bounded["tests"]) == 2
+    assert {int(item["case"]["id"]) for item in bounded["tests"]} == {1, 2}
+    assert 1001 in {int(item["plan_test"]["id"]) for item in bounded["tests"]}
+    assert bounded["truncated"]["cases"] is True
+    assert bounded_client.plan_get_calls == 1
+    assert bounded_client.hierarchy_calls == 1
+    assert bounded_client.union_pages == [1]
+    assert len(bounded_client.history_calls) == 2
+    assert all(call[2] == 200 for call in bounded_client.history_calls)
+    assert bounded["truncated"]["history"] is False
+    assert len(bounded_client.comment_calls) == 2
+    assert all(call[3] == 200 for call in bounded_client.comment_calls)
+    assert bounded["truncated"]["comments"] is False
+
+    full_client = ReviewBundleContextClient()
+    full = service_module.TestyService(full_client).review_bundle(plan_test_id=1001, max_cases=None)
+
+    assert len(full["tests"]) == 4
+    assert {int(item["case"]["id"]) for item in full["tests"]} == {1, 2, 3, 4}
+    assert full["truncated"] == {"cases": False, "history": False, "comments": False}
+    assert full_client.plan_get_calls == 1
+    assert full_client.hierarchy_calls == 1
+    assert full_client.union_pages == [1, 2]
+    assert len(full_client.history_calls) == 4
+    assert all(call[2] == 200 for call in full_client.history_calls)
+    assert len(full_client.comment_calls) == 4
+    assert all(call[3] == 200 for call in full_client.comment_calls)
+
+
+class ResolveCaseClient:
+    """Имитирует поиск записи кейса в своём и чужом проекте"""
+
+    config = type("Config", (), {"project_id": 13})()
+
+    def __init__(self, *, project, plan_test_id):
+        self.project = project
+        self.plan_test_id = plan_test_id
+        self.request_calls = []
+        self.paginate_calls = []
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        self.request_calls.append((method, path, operation))
+        if operation == "case_get":
+            return {"id": 555, "project": self.project}
+        if operation == "plan_get":
+            return {"id": 5, "project": self.project}
+        if operation == "plan_tree":
+            return {"data": [{"id": 5, "tests": []}]}
+        raise AssertionError(f"unexpected operation {operation}")
+
+    def paginate(self, path, *, params=None, page=1, page_size=None, operation=None):
+        self.paginate_calls.append((path, params, page, page_size, operation))
+        if operation == "case_tests":
+            return {"results": [{"id": self.plan_test_id, "case": 555}], "next_page": None}
+        if operation == "plan_list":
+            return {"results": [{"id": 5, "project": self.project}], "next_page": None}
+        if operation == "plan_tests_list":
+            return {"results": [{"id": self.plan_test_id, "plan": 5, "case": 555}], "next_page": None}
+        raise AssertionError(f"unexpected paginate {operation}")
+
+
+def test_review_bundle_resolves_a_configured_project_case_through_case_tests():
+    """Кейс настроенного проекта разрешается одним case_tests без обхода планов"""
+
+    configured = ResolveCaseClient(project=13, plan_test_id=4242)
+    resolved = service_module.TestyService(configured).resolve_case_to_any_plan_test(555)
+
+    assert resolved == 4242
+    assert [call[4] for call in configured.paginate_calls] == ["case_tests"]
+    case_tests_call = configured.paginate_calls[0]
+    assert case_tests_call[0] == endpoints_module.TestyApiEndpoints.test_case_tests.format(case_id=555)
+    assert case_tests_call[2:4] == (1, 200)
+
+    foreign = ResolveCaseClient(project=77, plan_test_id=5151)
+    resolved = service_module.TestyService(foreign).resolve_case_to_any_plan_test(555)
+
+    assert resolved == 5151
+    operations = [call[4] for call in foreign.paginate_calls]
+    assert "case_tests" not in operations
+    assert operations.count("plan_list") == 1
+    assert operations.count("plan_tests_list") == 1
+    plan_list_call = next(call for call in foreign.paginate_calls if call[4] == "plan_list")
+    assert plan_list_call[0] == endpoints_module.TestyApiEndpoints.testplans
+    assert plan_list_call[1] == {"project": 77}
+    union_call = next(call for call in foreign.paginate_calls if call[4] == "plan_tests_list")
+    assert union_call[0] == endpoints_module.TestyApiEndpoints.testplans_union
+    assert union_call[1] == {"project": 77, "parent": 5}
+    assert any(operation == "plan_tree" for _, _, operation in foreign.request_calls)
+
+
+class BatchUpdateClient:
+    """Имитирует пакетные обновления кейсов с ошибками на выбранных идентификаторах"""
+
+    config = type("Config", (), {"project_id": 13})()
+
+    def __init__(self, errors=None):
+        self.errors = dict(errors or {})
+        self.names = {}
+        self.calls = []
+
+    def request(self, method, path, *, json=None, operation, params=None):
+        self.calls.append((method, path, json, operation, params))
+        case_id = int(path.rstrip("/").rsplit("/", 1)[-1])
+        if operation == "case_get":
+            if case_id in self.errors:
+                raise self.errors[case_id]
+            return {
+                "id": case_id,
+                "project": 13,
+                "version": 4,
+                "name": self.names.get(case_id, f"case-{case_id}"),
+                "steps": [],
+            }
+        if operation == "case_update":
+            self.names[case_id] = json["name"]
+            return {"id": case_id}
+        raise AssertionError(f"unexpected operation {operation}")
+
+    def close(self):
+        pass
+
+
+def _batch_updates():
+    return [
+        {"case_id": 5, "patch": {"name": "first"}, "expected_version": 4},
+        {"case_id": 6, "patch": {"name": "second"}, "expected_version": 4},
+    ]
+
+
+def test_case_update_batch_is_not_retryable_after_a_partial_success():
+    """Частично выполненный batch не предлагается повторять целиком"""
+
+    client = BatchUpdateClient(
+        {
+            6: service_module.TestyError(
+                "upstream_error",
+                "Testy read timed out",
+                operation="case_get",
+                retryable=True,
+            )
+        }
+    )
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.case_update_batch(_batch_updates())
+
+    error = exc_info.value
+    assert error.code == "upstream_error"
+    assert error.retryable is False
+    assert error.data["completed_case_ids"] == [5]
+    assert error.data["failed_case_ids"] == [6]
+    assert [item["verification_status"] for item in error.data["results"]] == ["verified", "failed"]
+
+    first_case_error = BatchUpdateClient(
+        {5: service_module.TestyError("validation_error", "bad patch", operation="case_get")}
+    )
+    with pytest.raises(service_module.TestyError) as first_error_info:
+        service_module.TestyService(first_case_error).case_update_batch(_batch_updates())
+
+    first_error = first_error_info.value
+    assert first_error.retryable is False
+    assert first_error.data["completed_case_ids"] == []
+    assert first_error.data["failed_case_ids"] == [5]
+    assert all(call[3] != "case_update" for call in first_case_error.calls)
+
+    uncertain_error = BatchUpdateClient(
+        {
+            5: service_module.TestyError(
+                "upstream_error",
+                "Testy outcome is unknown",
+                operation="case_get",
+                retryable=True,
+                data={"partial_mutation": "possible"},
+            )
+        }
+    )
+    with pytest.raises(service_module.TestyError) as uncertain_info:
+        service_module.TestyService(uncertain_error).case_update_batch(_batch_updates())
+
+    assert uncertain_info.value.retryable is False
+    assert uncertain_info.value.data["completed_case_ids"] == []

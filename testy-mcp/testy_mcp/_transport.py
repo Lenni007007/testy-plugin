@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from os import environ, getenv
 from pathlib import Path
@@ -32,8 +33,12 @@ TESTY_PASSWORD=
 # TESTY_ENV_FILE=
 """
 EMPTY_BODY_OPERATIONS = {"case_archive", "case_restore"}
+READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+NON_MUTATING_POST_OPERATIONS = frozenset({"login", "test_run_remove_preview", "plan_test_bulk_update_preview"})
 SENSITIVE_KEY_MARKERS = ("password", "token", "authorization", "cookie", "csrf", "secret")
 ERROR_DETAIL_LIMIT = 2_000
+MutationState = dict[str, bool]
+_MUTATION_STATE: ContextVar[MutationState | None] = ContextVar("testy_mcp_mutation_state", default=None)
 ENV_SETTING_NAMES = (
     "TESTY_URL",
     "TESTY_PROJECT_ID",
@@ -281,6 +286,48 @@ def _counted(total: Any, include_total: bool) -> dict[str, Any]:
     return {"total": total if isinstance(total, int) else None}
 
 
+def _is_mutation(method: str, operation: str | None) -> bool:
+    """Сообщает, может ли запрос изменить состояние Testy"""
+
+    upper = method.upper()
+    if upper in READ_METHODS:
+        return False
+    return not (upper == "POST" and operation in NON_MUTATING_POST_OPERATIONS)
+
+
+def begin_mutation_tracking() -> Token[MutationState | None]:
+    """Открывает область вызова, в которой фиксируется состоявшаяся запись"""
+
+    return _MUTATION_STATE.set({"written": False})
+
+
+def end_mutation_tracking(token: Token[MutationState | None]) -> None:
+    """Закрывает область вызова и возвращает предыдущее состояние контекста"""
+
+    _MUTATION_STATE.reset(token)
+
+
+def mutation_recorded() -> bool:
+    """Сообщает, вернул ли Testy успешный ответ на изменяющий запрос текущего вызова"""
+
+    state = _MUTATION_STATE.get()
+    return bool(state and state.get("written"))
+
+
+def _record_mutation() -> None:
+    """Отмечает успешный HTTP-ответ изменяющего запроса в текущей области вызова"""
+
+    state = _MUTATION_STATE.get()
+    if state is not None:
+        state["written"] = True
+
+
+def unknown_write_outcome(method: str) -> dict[str, Any]:
+    """Описывает неопределённый исход изменяющего запроса без вымышленных гарантий"""
+
+    return {"outcome": "unknown", "partial_mutation": "possible", "method": method.upper()}
+
+
 class TestyClient:
     """Управляет HTTP-сессией, авторизацией и обработкой ответов Testy"""
 
@@ -366,6 +413,7 @@ class TestyClient:
         """Выполняет HTTP-запрос и нормализует транспортные ошибки"""
 
         headers = self.headers if include_auth else {}
+        mutating = _is_mutation(method, operation)
         try:
             response = self.session.request(
                 method,
@@ -379,9 +427,21 @@ class TestyClient:
                 verify=self.config.verify_ssl,
             )
         except requests.Timeout as exc:
-            raise TestyError("upstream_error", "Testy request timed out", operation=operation, retryable=True) from exc
+            raise TestyError(
+                "upstream_error",
+                "Testy request timed out",
+                operation=operation,
+                retryable=not mutating,
+                data=unknown_write_outcome(method) if mutating else None,
+            ) from exc
         except requests.RequestException as exc:
-            raise TestyError("upstream_error", "Testy request failed", operation=operation, retryable=True) from exc
+            raise TestyError(
+                "upstream_error",
+                "Testy request failed",
+                operation=operation,
+                retryable=not mutating,
+                data=unknown_write_outcome(method) if mutating else None,
+            ) from exc
         if not response.ok:
             status = response.status_code
             if status in {400, 422}:
@@ -400,14 +460,20 @@ class TestyClient:
                 code, message, retryable = "rate_limited", "Testy rate limit reached", True
             else:
                 code, message, retryable = "upstream_error", "Testy returned an unexpected error", status >= 500
+            data_detail = self._error_detail(response)
+            if mutating and status >= 500:
+                retryable = False
+                data_detail = {**(data_detail or {}), **unknown_write_outcome(method)}
             raise TestyError(
                 code,
                 message,
                 operation=operation,
                 retryable=retryable,
                 status_code=status,
-                data=self._error_detail(response),
+                data=data_detail,
             )
+        if mutating:
+            _record_mutation()
         if response.status_code == 204:
             return None
         try:
@@ -419,7 +485,9 @@ class TestyClient:
                 "upstream_error",
                 "Testy returned a successful non-JSON response",
                 operation=operation,
+                retryable=not mutating,
                 status_code=response.status_code,
+                data=unknown_write_outcome(method) if mutating else None,
             ) from exc
 
     @staticmethod

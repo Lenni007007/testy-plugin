@@ -686,5 +686,49 @@ class StepsRoundTripTests(unittest.TestCase):
         self.assertEqual(session.steps(), [(1, 11), (2, 12)])
 
 
+class SmokeProfileTests(unittest.TestCase):
+    """Проверяет, что релизный gate всегда запускает полный профиль MCP"""
+
+    def test_full_profile_is_pinned_for_the_server_environment(self) -> None:
+        """Окружение дочернего сервера явно получает full"""
+
+        environment = mcp_smoke.smoke_environment({"TESTY_ENV_FILE": "/tmp/settings.env"})
+
+        self.assertEqual(environment["TESTY_ENV_FILE"], "/tmp/settings.env")
+        self.assertEqual(environment["TESTY_MCP_PROFILE"], "full")
+        self.assertEqual(mcp_smoke.SMOKE_MCP_PROFILE, "full")
+
+    def test_ambient_core_does_not_change_the_server_environment(self) -> None:
+        """Внешний TESTY_MCP_PROFILE=core не меняет окружение сервера gate"""
+
+        with mock.patch.dict(os.environ, {mcp_smoke.MCP_PROFILE_VARIABLE: "core"}):
+            environment = mcp_smoke.smoke_environment(dict(os.environ))
+
+        self.assertEqual(environment["TESTY_MCP_PROFILE"], "full")
+
+    def test_run_smoke_starts_the_server_with_the_full_profile(self) -> None:
+        """Боевой путь run_smoke передаёт серверу full при внешнем core"""
+
+        captured: dict[str, dict[str, str]] = {}
+
+        def fake_parameters(**kwargs: Any) -> object:
+            """Запоминает окружение STDIO-параметров дочернего сервера"""
+
+            captured["env"] = kwargs["env"]
+            return object()
+
+        options = SimpleNamespace(repo_root=REPO_ROOT, env_file=None, home_config=None, timeout=1)
+        with mock.patch.object(mcp_smoke.skill_gate, "collect_tool_catalog", return_value=[]), mock.patch.object(
+            mcp_smoke, "resolve_credential_source", return_value=(Path("/tmp/settings.env"), "environment")
+        ), mock.patch.object(mcp_smoke, "StdioServerParameters", side_effect=fake_parameters), mock.patch.object(
+            mcp_smoke, "stdio_client", side_effect=mcp_smoke.SmokeError("configuration_error", "stop")
+        ), mock.patch.dict(os.environ, {mcp_smoke.MCP_PROFILE_VARIABLE: "core"}):
+            result = asyncio.run(mcp_smoke.run_smoke(options))
+
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(captured["env"]["TESTY_MCP_PROFILE"], "full")
+        self.assertEqual(captured["env"]["TESTY_ENV_FILE"], "/tmp/settings.env")
+
+
 if __name__ == "__main__":
     unittest.main()

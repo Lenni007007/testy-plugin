@@ -667,10 +667,11 @@ class TestyService:
             page += 1
         raise TestyError("upstream_error", "Testy pagination exceeded the safety limit", operation="pagination")
 
-    def _subtree_plan_ids(self, plan_id: int) -> list[int]:
+    def _subtree_plan_ids(self, plan_id: int, *, hierarchy: dict[str, Any] | None = None) -> list[int]:
         """Возвращает идентификаторы всех планов поддерева, включая сам план"""
 
-        hierarchy = self.plan_tree(plan_id)
+        if hierarchy is None:
+            hierarchy = self.plan_tree(plan_id)
         data = hierarchy.get("data", []) if isinstance(hierarchy, dict) else hierarchy or []
         plan_ids: list[int] = [plan_id]
 
@@ -686,22 +687,39 @@ class TestyService:
 
     @staticmethod
     def _collect_results(load_page: Callable[[int], dict[str, Any]], *, limit: int | None) -> list[dict[str, Any]]:
+        """Собирает страницы списка до границы записей, не выдавая усечение за полноту"""
+
         if limit is None:
             return TestyService._all_results(load_page)
         records: list[dict[str, Any]] = []
+        seen_next_pages: set[str] = set()
         page = 1
         for _ in range(MAX_PAGINATION_PAGES):
             payload = load_page(page)
             records.extend(payload["results"])
-            if not payload["next_page"] or len(records) >= limit:
-                break
+            if len(records) >= limit:
+                return records
+            next_page = payload["next_page"]
+            if not next_page:
+                return records
+            marker = str(next_page)
+            if marker in seen_next_pages:
+                raise TestyError("upstream_error", "Testy pagination did not advance", operation="pagination")
+            seen_next_pages.add(marker)
             page += 1
-        return records
+        raise TestyError("upstream_error", "Testy pagination exceeded the safety limit", operation="pagination")
 
-    def _plan_test_records(self, plan_id: int, project_id: int, *, limit: int | None = None) -> list[dict[str, Any]]:
+    def _plan_test_records(
+        self,
+        plan_id: int,
+        project_id: int,
+        *,
+        limit: int | None = None,
+        hierarchy: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
         """Возвращает записи кейсов всего поддерева без служебных записей дочерних планов"""
 
-        plan_ids = self._subtree_plan_ids(plan_id)
+        plan_ids = self._subtree_plan_ids(plan_id, hierarchy=hierarchy)
         records: list[dict[str, Any]] = []
         for pid in plan_ids:
             records.extend(
@@ -1745,7 +1763,7 @@ class TestyService:
                         f"Testy did not confirm case update for case {case_id}",
                         operation="case_update",
                         resource=f"case:{case_id}",
-                        retryable=True,
+                        retryable=False,
                         data={"result": result},
                     )
             except (KeyError, TestyError) as exc:
@@ -1759,12 +1777,19 @@ class TestyService:
                     )
                 )
                 results.append({"id": case_id, "verification_status": "failed", "error": error.as_dict()})
+                # Частично применённый batch нельзя повторять целиком.
+                error_data = error.data if isinstance(error.data, dict) else {}
+                retryable = (
+                    error.retryable
+                    and not completed_case_ids
+                    and error_data.get("partial_mutation") not in {"possible", "confirmed"}
+                )
                 raise TestyError(
                     error.code,
                     f"Case update batch stopped at case {case_id}: {error}",
                     operation="case_update_batch",
                     resource=f"case:{case_id}",
-                    retryable=error.retryable,
+                    retryable=retryable,
                     status_code=error.status_code,
                     data={
                         "results": results,
@@ -2218,6 +2243,11 @@ class TestyService:
         """Возвращает иерархию тест-плана, подтверждая существование плана"""
 
         self.plan_get(plan_id)
+        return self._plan_hierarchy(plan_id)
+
+    def _plan_hierarchy(self, plan_id: int) -> dict[str, Any]:
+        """Читает иерархию плана без повторного подтверждения его существования"""
+
         return self.client.request("GET", EPs.plan_hierarchy.format(plan_id=plan_id), operation="plan_tree")
 
     def _ordered_plan_tests(self, records: list[dict[str, Any]], ordering: str) -> list[dict[str, Any]]:
@@ -2422,6 +2452,18 @@ class TestyService:
 
         case = self.case_get(case_id)
         project_id = int(case["project"])
+        configured_project_id = self.client.config.project_id
+        if configured_project_id is not None and int(configured_project_id) == project_id:
+            page = self.case_tests(case_id, page=1, page_size=200)
+            for record in page.get("results") or []:
+                if record.get("case") is None or int(record["case"]) == case_id:
+                    return int(record["id"])
+            raise TestyError(
+                "not_found",
+                "Case is not present in any test plan",
+                operation="resolve_case_to_any_plan_test",
+                resource=f"case:{case_id}",
+            )
         plans = self._all_results(lambda page: self.plan_list(project_id=project_id, page=page, page_size=200))
         for plan in plans:
             current_plan_id = int(plan["id"])
@@ -2482,14 +2524,33 @@ class TestyService:
         if mode == "add":
             self._confirm(plan_id, confirmation or "")
             self._assert_expected_cases(current, expected_case_ids, plan_id)
-            target = current | requested
-        elif mode == "remove":
-            self._confirm(plan_id, confirmation or "")
-            self._assert_expected_cases(current, expected_case_ids, plan_id)
+            missing = requested - current
+            if not missing:
+                return {
+                    "id": plan_id,
+                    "before_case_ids": sorted(current),
+                    "after_case_ids": sorted(current),
+                    "verification_status": "verified",
+                }
+            self.client.request(
+                "POST",
+                EPs.cases_add_to_testplans,
+                json={"project": project_id, "included_cases": sorted(missing), "test_plans": [plan_id]},
+                operation="case_add_to_plans",
+            )
+            after = self._plan_direct_case_ids(plan_id, project_id)
+            return {
+                "id": plan_id,
+                "before_case_ids": sorted(current),
+                "after_case_ids": sorted(after),
+                "verification_status": "verified" if current <= after and requested <= after else "mismatch",
+            }
+        self._confirm(plan_id, confirmation or "")
+        self._assert_expected_cases(current, expected_case_ids, plan_id)
+        # Снимок и PATCH не атомарны: внешний писатель может вмешаться между ними.
+        if mode == "remove":
             target = current - requested
         else:
-            self._confirm(plan_id, confirmation or "")
-            self._assert_expected_cases(current, expected_case_ids, plan_id)
             target = requested
         self.client.request(
             "PATCH",
@@ -2609,13 +2670,20 @@ class TestyService:
         if isinstance(created, list) and len(created) == 1 and isinstance(created[0], dict):
             created = created[0]
         result_id = created.get("id") if isinstance(created, dict) else None
-        if result_id is None:
+        if not isinstance(result_id, int) or isinstance(result_id, bool) or result_id < 1:
             raise TestyError("upstream_error", "Testy returned an invalid result", operation="result_create")
-        after = self.result_get(int(result_id))
-        verification = {"id": int(result_id)}
-        verified = self._matches_fields(verification, after, {"id"}) if "id" in after else True
+        requested: dict[str, Any] = {"id": result_id, "test": plan_test_id, "status": status_id}
+        if comment:
+            requested["comment"] = comment[:10_000]
+        if steps_results is not None:
+            requested["steps_results"] = normalized_steps
+        after = self.result_get(result_id)
+        verified = all(
+            field in after and self._same_result_field(field, expected, _field_value(after, field))
+            for field, expected in requested.items()
+        )
         return {
-            "id": int(result_id),
+            "id": result_id,
             "version": _version(after),
             "after": after,
             "verification_status": "verified" if verified else "mismatch",
@@ -2707,7 +2775,7 @@ class TestyService:
 
         target = self.plan_test_get(plan_test_id)
         status_id, status_name = self._resolve_status_id(int(target["project"]), status)
-        results = self._all_results(lambda page: self.result_list(plan_test_id, page=page, page_size=200))
+        results = self._result_records(plan_test_id, project_id=int(target["project"]))
         latest = max(results, key=lambda item: int(item["id"])) if results else None
         result_id = int(latest["id"]) if latest is not None else None
         previous_status = int(latest["status"]) if latest is not None else None
@@ -2740,7 +2808,25 @@ class TestyService:
             result_id = int(self.result_create(plan_test_id, status_id, comment=comment)["id"])
         after = self.result_get(result_id)
         if int(after["status"]) != status_id or (comment is not None and after.get("comment") != comment[:10_000]):
-            raise TestyError("upstream_error", "Status verification mismatch", operation="plan_test_status_set")
+            observed_comment = after.get("comment")
+            if isinstance(observed_comment, str):
+                observed_comment = observed_comment[:10_000]
+            raise TestyError(
+                "verification_failed",
+                "Testy did not confirm the requested result status",
+                operation="plan_test_status_set",
+                retryable=False,
+                data={
+                    "verification_status": "mismatch",
+                    "result_id": result_id,
+                    "expected_status": status_id,
+                    "observed_status": after.get("status"),
+                    "expected_comment": comment is not None,
+                    "observed_comment": observed_comment,
+                    "stage": "verification",
+                    "partial_mutation": "possible",
+                },
+            )
         changed_fields = [field for field, changed in (("status", previous_status != status_id), ("comment", comment is not None)) if changed]
         return {
             "status": "verified",
@@ -3108,7 +3194,7 @@ class TestyService:
         confirmation: str,
         include_suite_tree: bool = False,
     ) -> dict[str, Any]:
-        """Добавляет выбранные кейсы в план, не заменяя его состав и не трогая архивные кейсы"""
+        """Добавляет выбранные кейсы в план, не заменяя состав; для tree-выбора подтверждает лишь отсутствие потерь"""
 
         if str(confirmation) != str(plan_id):
             raise TestyError(
@@ -3138,12 +3224,17 @@ class TestyService:
         )
         after = self._plan_direct_case_ids(plan_id, project_id)
         added = sorted(after - current)
+        # Для tree/неявного выбора доказывается только отсутствие потерь, а не полнота наборов.
+        verified = current <= after
+        selected_cases = payload.get("included_cases")
+        if not include_suite_tree and isinstance(selected_cases, list) and selected_cases:
+            verified = verified and {int(case_id) for case_id in selected_cases} <= after
         return {
             "id": plan_id,
             "before_case_ids": sorted(current),
             "after_case_ids": sorted(after),
             "added_case_ids": added,
-            "verification_status": "verified" if current <= after else "mismatch",
+            "verification_status": "verified" if verified else "mismatch",
         }
 
     def case_bulk_copy(self, payload: dict[str, Any], *, include_suite_tree: bool = False) -> dict[str, Any]:
@@ -4541,14 +4632,15 @@ class TestyService:
     ) -> dict[str, Any]:
         """Возвращает страницу вложений проекта"""
 
-        payload = self.client.paginate(
-            EPs.attachments,
-            params={"project": self._project(project_id)},
-            page=1,
-            page_size=200,
-            operation="attachment_list",
+        records = self._all_results(
+            lambda current_page: self.client.paginate(
+                EPs.attachments,
+                params={"project": self._project(project_id)},
+                page=current_page,
+                page_size=200,
+                operation="attachment_list",
+            )
         )
-        records = payload.get("results", [])
         size = min(page_size or self.client.config.page_size, 200)
         current_page = max(1, page)
         start = (current_page - 1) * size
@@ -4662,6 +4754,25 @@ class TestyService:
             operation="case_tests",
         )
 
+    def _result_records(
+        self, test_id: int, *, test_run_id: int | None = None, project_id: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Собирает все результаты записи тест-плана одним полным проходом"""
+
+        resolved_project_id = int(self.plan_test_get(test_id)["project"]) if project_id is None else int(project_id)
+        params: dict[str, Any] = {"project": resolved_project_id, "test": test_id}
+        if test_run_id is not None:
+            params["test_runs"] = test_run_id
+        return self._all_results(
+            lambda page: self.client.paginate(
+                EPs.results,
+                params=params,
+                page=page,
+                page_size=200,
+                operation="result_list",
+            )
+        )
+
     def result_list(
         self,
         test_id: int,
@@ -4673,17 +4784,7 @@ class TestyService:
         """Возвращает страницу результатов выполнения записи тест-плана"""
 
         target = self.plan_test_get(test_id)
-        params: dict[str, Any] = {"project": int(target["project"]), "test": test_id}
-        if test_run_id is not None:
-            params["test_runs"] = test_run_id
-        payload = self.client.paginate(
-            EPs.results,
-            params=params,
-            page=1,
-            page_size=200,
-            operation="result_list",
-        )
-        records = payload.get("results", [])
+        records = self._result_records(test_id, test_run_id=test_run_id, project_id=int(target["project"]))
         size = min(page_size or self.client.config.page_size, 200)
         current_page = max(1, page)
         start = (current_page - 1) * size
@@ -4773,6 +4874,80 @@ class TestyService:
         ]
         return {"results": matches, "total": len(matches), "next_page": None}
 
+    def _plan_and_hierarchy(self, plan_id: int) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Читает план и его иерархию по одному разу за операцию"""
+
+        plan = self.plan_get(plan_id)
+        return plan, self._plan_hierarchy(plan_id)
+
+    def _review_records(
+        self,
+        plan_id: int,
+        project_id: int,
+        *,
+        max_cases: int | None,
+        hierarchy: dict[str, Any],
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Отбирает первые уникальные кейсы поддерева и признак пропущенных записей"""
+
+        if max_cases is None:
+            unique: list[dict[str, Any]] = []
+            seen_cases: set[int] = set()
+            for record in self._plan_test_records(plan_id, project_id, hierarchy=hierarchy):
+                if record.get("case") is None:
+                    continue
+                case_id = int(record["case"])
+                if case_id in seen_cases:
+                    continue
+                seen_cases.add(case_id)
+                unique.append(record)
+            return unique, False
+        records: list[dict[str, Any]] = []
+        seen_record_ids: set[int] = set()
+        seen_case_ids: set[int] = set()
+        plan_ids = self._subtree_plan_ids(plan_id, hierarchy=hierarchy)
+        for position, current_plan_id in enumerate(plan_ids):
+            page = 1
+            pages = 0
+            seen_next_pages: set[str] = set()
+            while True:
+                payload = self.client.paginate(
+                    EPs.testplans_union,
+                    params={"project": project_id, "parent": current_plan_id},
+                    page=page,
+                    page_size=200,
+                    operation="plan_tests_list",
+                )
+                pages += 1
+                for record in payload.get("results") or []:
+                    if record.get("case") is None:
+                        continue
+                    record_id = int(record["id"])
+                    if record_id in seen_record_ids:
+                        continue
+                    seen_record_ids.add(record_id)
+                    resolved_case_id = int(record["case"])
+                    if resolved_case_id in seen_case_ids:
+                        continue
+                    if len(seen_case_ids) >= max_cases:
+                        return records, True
+                    seen_case_ids.add(resolved_case_id)
+                    records.append(record)
+                if len(seen_case_ids) >= max_cases:
+                    skipped = bool(payload.get("next_page")) or position + 1 < len(plan_ids)
+                    return records, skipped
+                next_page = payload.get("next_page")
+                if not next_page:
+                    break
+                marker = str(next_page)
+                if marker in seen_next_pages:
+                    raise TestyError("upstream_error", "Testy pagination did not advance", operation="pagination")
+                seen_next_pages.add(marker)
+                if pages >= MAX_PAGINATION_PAGES:
+                    raise TestyError("upstream_error", "Testy pagination exceeded the safety limit", operation="pagination")
+                page += 1
+        return records, False
+
     def review_bundle(
         self,
         *,
@@ -4792,24 +4967,10 @@ class TestyService:
         target = self.plan_test_get(plan_test_id)
         plan_id = int(target["plan"])
         project_id = int(target["project"])
-        hierarchy = self.plan_tree(plan_id)
-        records = self._plan_test_records(plan_id, project_id, limit=max_cases)
-        unique_records: list[dict[str, Any]] = []
-        seen_cases: set[int] = set()
-        for record in records:
-            case = record.get("case")
-            if case is None:
-                continue
-            case_id = int(case)
-            if case_id in seen_cases:
-                continue
-            seen_cases.add(case_id)
-            unique_records.append(record)
-        records = unique_records
-        cases_truncated = False
-        if max_cases is not None and len(records) > max_cases:
-            records = records[:max_cases]
-            cases_truncated = True
+        plan, hierarchy = self._plan_and_hierarchy(plan_id)
+        records, cases_truncated = self._review_records(
+            plan_id, project_id, max_cases=max_cases, hierarchy=hierarchy
+        )
         target_id = int(target["id"])
         target_in_page = any(int(record["id"]) == target_id for record in records)
         if not target_in_page:
@@ -4864,7 +5025,7 @@ class TestyService:
         return {
             "generated_at": datetime.now(UTC).isoformat(),
             "project_id": project_id,
-            "plan": self.plan_get(plan_id),
+            "plan": plan,
             "target_plan_test": target,
             "target_case_id": int(target["case"]) if target.get("case") is not None else None,
             "hierarchy": hierarchy,
