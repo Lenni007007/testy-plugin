@@ -75,6 +75,12 @@ MCP_SOURCES = {
     "client": "testy-mcp/testy_mcp/client.py",
 }
 MCP_CONFIG_PATH = ".mcp.json"
+AGENT_PLUGIN_MANIFEST_PATH = "plugin.json"
+AGENT_PLUGIN_MCP_PATH = "mcp.json"
+AGENT_PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+AGENT_PLUGIN_MCP_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
+AGENT_PLUGIN_LAUNCHER = "bin/testy-mcp-server"
+GEMINI_MANIFEST_PATH = "gemini-extension.json"
 PACKAGE_TESTS_PATH = "testy-mcp/tests/test_server.py"
 ALIAS_MARKERS = ("deprecated", "alias", "legacy")
 COMMON_RELEASE_PATHS = (
@@ -88,10 +94,15 @@ COMMON_RELEASE_PATHS = (
     "package.json",
     "extensions/",
     ".github/",
+    # Version-bearing manifests: every release rewrites their `version`.
+    AGENT_PLUGIN_MANIFEST_PATH,
+    GEMINI_MANIFEST_PATH,
 )
+SKILL_ONLY_FORBIDDEN_PATHS = (MCP_CONFIG_PATH, AGENT_PLUGIN_MCP_PATH, "bin/")
 ALLOWED_RELEASE_PATHS = {
     "skill-only": COMMON_RELEASE_PATHS + ("testy-mcp/tests/",),
     "mcp-extension": COMMON_RELEASE_PATHS
+    + ("mcp.json", "bin/")
     + (".mcp.json", "testy-mcp/pyproject.toml", "testy-mcp/uv.lock", "testy-mcp/testy_mcp/", "testy-mcp/tests/"),
 }
 
@@ -656,7 +667,11 @@ def _validate_changed_paths(
             path
             for path in changed_paths(repo_root, base_ref)
             if (path.startswith("testy-mcp/") and not path.startswith("testy-mcp/tests/"))
-            or path == MCP_CONFIG_PATH
+            or any(path == entry or path.startswith(entry) for entry in SKILL_ONLY_FORBIDDEN_PATHS)
+            or (
+                path in (AGENT_PLUGIN_MANIFEST_PATH, GEMINI_MANIFEST_PATH)
+                and not _version_only_change(repo_root, base_ref, path)
+            )
         )
         if forbidden:
             report.fail("changed-paths", f"skill-only must not change the MCP package: {', '.join(forbidden)}")
@@ -668,22 +683,114 @@ def _validate_changed_paths(
             report.fail("changed-paths", f"{path} is outside the {scope} release scope")
 
 
-def _validate_mcp_config(report: Report, repo_root: Path, base_ref: str) -> None:
-    path = repo_root / MCP_CONFIG_PATH
-    current = path.read_text(encoding="utf-8") if path.is_file() else ""
-    if _git_show(repo_root, base_ref, MCP_CONFIG_PATH) == current:
-        return
+def _version_only_change(repo_root: Path, base_ref: str, relative: str) -> bool:
+    """Сообщает, что манифест изменился только в поле version"""
+
+    base = _git_show(repo_root, base_ref, relative)
+    if base is None:
+        return False
+    path = repo_root / relative
+    if not path.is_file():
+        return False
     try:
-        config = json.loads(current)
+        before = json.loads(base)
+        after = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return False
+    before.pop("version", None)
+    after.pop("version", None)
+    return before == after
+
+
+def _load_manifest(report: Report, repo_root: Path, relative: str) -> dict[str, Any] | None:
+    path = repo_root / relative
+    if not path.is_file():
+        report.fail("mcp-surfaces", f"{relative} is missing")
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
-        report.fail("mcp-surfaces", f"{MCP_CONFIG_PATH} is not valid JSON: {error}")
+        report.fail("mcp-surfaces", f"{relative} is not valid JSON: {error}")
+        return None
+
+
+def _reference(report: Report, relative: str, servers: dict[str, Any], needle: str) -> None:
+    if sorted(servers) != ["api"]:
+        report.fail("mcp-surfaces", f"{relative} must declare the single server key 'api', found {sorted(servers)}")
         return
-    servers = config.get("mcpServers", {})
-    if list(servers) != ["api"]:
-        report.fail("mcp-surfaces", f"{MCP_CONFIG_PATH} must declare the single server key 'api', found {sorted(servers)}")
-    args = servers.get("api", {}).get("args", [])
-    if not any("${OMP_PLUGIN_ROOT}/testy-mcp" in str(item) for item in args):
-        report.fail("mcp-surfaces", f"{MCP_CONFIG_PATH} must keep the ${{OMP_PLUGIN_ROOT}}/testy-mcp package path")
+    server = servers["api"]
+    if not isinstance(server, dict):
+        report.fail("mcp-surfaces", f"{relative} server 'api' must be an object")
+        return
+    haystack = [server.get("command", ""), *(server.get("args") or [])]
+    if not any(needle in str(item) for item in haystack):
+        report.fail("mcp-surfaces", f"{relative} must reference the package as {needle}")
+
+
+def _validate_portable_mcp(report: Report, repo_root: Path) -> None:
+    config = _load_manifest(report, repo_root, AGENT_PLUGIN_MCP_PATH)
+    if config is None:
+        return
+    if config.get("$schema") != AGENT_PLUGIN_MCP_SCHEMA:
+        report.fail("mcp-surfaces", f"{AGENT_PLUGIN_MCP_PATH} must declare the Agent Plugins schema {AGENT_PLUGIN_MCP_SCHEMA}")
+    servers = config.get("mcpServers")
+    if not isinstance(servers, dict):
+        report.fail("mcp-surfaces", f"{AGENT_PLUGIN_MCP_PATH} must declare an mcpServers object")
+        return
+    if sorted(servers) != ["api"]:
+        report.fail("mcp-surfaces", f"{AGENT_PLUGIN_MCP_PATH} must declare the single server key 'api', found {sorted(servers)}")
+        return
+    server = servers["api"]
+    if not isinstance(server, dict) or server.get("type") != "stdio":
+        report.fail("mcp-surfaces", f"{AGENT_PLUGIN_MCP_PATH} server 'api' must be a stdio entry")
+        return
+    if server.get("command") != f"./{AGENT_PLUGIN_LAUNCHER}":
+        report.fail(
+            "mcp-surfaces",
+            f"{AGENT_PLUGIN_MCP_PATH} must launch the plugin-relative ./{AGENT_PLUGIN_LAUNCHER}: "
+            "the spec never expands placeholders in command, and Cursor expands none at all",
+        )
+    for name, value in (server.get("env") or {}).items():
+        if name in {"PLUGIN_ROOT", "PLUGIN_DATA"}:
+            report.fail("mcp-surfaces", f"{AGENT_PLUGIN_MCP_PATH} must not set the reserved variable {name}")
+        elif "${" in str(value):
+            report.fail(
+                "mcp-surfaces",
+                f"{AGENT_PLUGIN_MCP_PATH} env {name} must not use a placeholder: portable clients pass it literally",
+            )
+    launcher = repo_root / AGENT_PLUGIN_LAUNCHER
+    if not launcher.is_file() or not launcher.stat().st_mode & 0o111:
+        report.fail("mcp-surfaces", f"{AGENT_PLUGIN_LAUNCHER} must exist and be executable")
+
+
+def _validate_portable_manifest(report: Report, repo_root: Path) -> None:
+    manifest = _load_manifest(report, repo_root, AGENT_PLUGIN_MANIFEST_PATH)
+    if manifest is None:
+        return
+    if manifest.get("$schema") != AGENT_PLUGIN_SCHEMA:
+        report.fail("mcp-surfaces", f"{AGENT_PLUGIN_MANIFEST_PATH} must declare the Agent Plugins schema {AGENT_PLUGIN_SCHEMA}")
+    if manifest.get("name") != "testy":
+        report.fail("mcp-surfaces", f"{AGENT_PLUGIN_MANIFEST_PATH} name must be 'testy', found {manifest.get('name')!r}")
+    claude = _load_manifest(report, repo_root, ".claude-plugin/plugin.json")
+    if claude is not None and manifest.get("version") != claude.get("version"):
+        report.fail(
+            "mcp-surfaces",
+            f"{AGENT_PLUGIN_MANIFEST_PATH} version {manifest.get('version')} differs from "
+            f".claude-plugin/plugin.json {claude.get('version')}",
+        )
+
+
+def _validate_mcp_config(report: Report, repo_root: Path) -> None:
+    config = _load_manifest(report, repo_root, MCP_CONFIG_PATH)
+    if config is not None:
+        _reference(report, MCP_CONFIG_PATH, config.get("mcpServers") or {}, "${CLAUDE_PLUGIN_ROOT}/testy-mcp")
+    _validate_portable_mcp(report, repo_root)
+    _validate_portable_manifest(report, repo_root)
+    gemini = _load_manifest(report, repo_root, GEMINI_MANIFEST_PATH)
+    if gemini is not None:
+        if gemini.get("name") != "testy":
+            report.fail("mcp-surfaces", f"{GEMINI_MANIFEST_PATH} name must be 'testy', found {gemini.get('name')!r}")
+        _reference(report, GEMINI_MANIFEST_PATH, gemini.get("mcpServers") or {}, "${extensionPath}/testy-mcp")
 
 
 def _validate_tool_tests(report: Report, repo_root: Path, tool: str, base_ref: str, changed: bool) -> None:
@@ -759,7 +866,7 @@ def _validate_mcp_surfaces(
         description = current.tools[name]["description"].lower()
         if any(marker in description for marker in ALIAS_MARKERS):
             report.fail("mcp-surfaces", f"{name} is marked as an alias or deprecated surface")
-    _validate_mcp_config(report, repo_root, base_ref)
+    _validate_mcp_config(report, repo_root)
     for index, tool in enumerate(tools):
         capability = capabilities[index] if index < len(capabilities) else ""
         _validate_tool_surface(report, repo_root, tool, capability, catalog_index, current, base, base_ref)

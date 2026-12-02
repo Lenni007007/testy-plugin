@@ -104,19 +104,39 @@ Unicode-регистронезависимое сопоставление име
 
 #### Профиль каталога инструментов
 
-По умолчанию сервер объявляет модели все 137 инструментов (`TESTY_MCP_PROFILE=full`). Значение `core` сужает видимый каталог до 62 инструментов, которых достаточно потребительским скиллам: кейсы, планы и их состав, записи плана, результаты, комментарии, вложения, метки, статусы, обзор и ревью. Инструменты вне профиля не объявляются, а вызов отвечает `unsupported` до обращения к Testy. Профиль выбирается аргументом `testy-mcp-server --profile core` (он перекрывает переменную) или переменной окружения `TESTY_MCP_PROFILE`; `.mcp.json` передаёт серверу `${TESTY_MCP_PROFILE:-}`, поэтому достаточно задать её в окружении сессии, а пустое значение означает профиль по умолчанию. В профиле `core` ответ `testy_capabilities` — прежняя матрица интеграции плюс `active_profile`, `active_tools` и `profile_note`. Профиль не заменяет права Testy и не отменяет подтверждения записей: он только сокращает каталог.
+По умолчанию сервер объявляет модели все 137 инструментов (`TESTY_MCP_PROFILE=full`). Значение `core` сужает видимый каталог до 62 инструментов, которых достаточно потребительским скиллам: кейсы, планы и их состав, записи плана, результаты, комментарии, вложения, метки, статусы, обзор и ревью. Инструменты вне профиля не объявляются, а вызов отвечает `unsupported` до обращения к Testy. Профиль выбирается аргументом `testy-mcp-server --profile core` (он перекрывает переменную) или переменной окружения `TESTY_MCP_PROFILE`. Claude Code получает её через `.mcp.json` (`${TESTY_MCP_PROFILE:-}`), переносимые хосты — из унаследованного окружения или из файла настроек: `testy-mcp-server` импортирует `load_project_env()` до выбора профиля, поэтому `TESTY_MCP_PROFILE=core` в `~/.config/testy/plugin.env` тоже работает. Пустое значение означает профиль по умолчанию. В профиле `core` ответ `testy_capabilities` — прежняя матрица интеграции плюс `active_profile`, `active_tools` и `profile_note`. Профиль не заменяет права Testy и не отменяет подтверждения записей: он только сокращает каталог.
 
-## Установка (OMP)
+## Установка
+
+Репозиторий — одновременно Agent Plugins 1.0.0 пакет (`plugin.json` + `mcp.json`)
+и каталог маркетплейса (`.claude-plugin/marketplace.json`). Хосты читают то, что
+понимают, и одно и то же содержимое — `skills/`, `testy-mcp/` и MCP-сервер `api`:
+
+| Хост | Манифест | Подстановка корня плагина |
+|---|---|---|
+| OMP | `plugin.json` + `mcp.json` (каталог установки — `.claude-plugin/marketplace.json`) | `${PLUGIN_ROOT}`; `command` — `./bin/testy-mcp-server` |
+| Claude Code | `.claude-plugin/plugin.json` + `.mcp.json` | `${CLAUDE_PLUGIN_ROOT}` |
+| Codex, Cursor, VS Code / GitHub Copilot, Hermes, ChatGPT | `plugin.json` + `mcp.json` (Agent Plugins 1.0.0) | `${PLUGIN_ROOT}` / `${PLUGIN_DATA}`, а `command` — `./bin/testy-mcp-server` |
+| Gemini CLI | `gemini-extension.json` | `${extensionPath}` |
+
+`mcp.json` намеренно не задаёт `command` через `${PLUGIN_ROOT}`: стандарт не
+раскрывает плейсхолдеры в `command`, а Cursor не раскрывает их вовсе, поэтому
+лаунчер `bin/testy-mcp-server` сам находит корень checkout и вызывает `uvx`.
+Блок `env` в `mcp.json` пуст: стандарт подставляет `${...}` в `env` буквально, а
+переменные наследуются процессом сервера. Настройки Testy подставляет сам сервер
+из `~/.config/testy/plugin.env` либо из переменных окружения — см. «Настройки».
+`.mcp.json` — нативный манифест Claude Code; OMP читает его только у пакетов без
+`plugin.json` (старые релизы). Для этого пакета OMP монтирует сервер из `mcp.json`.
+
+### OMP и Claude Code
 
 1. Добавить маркетплейс — этим репозиторием. OMP принимает две формы источника:
    `owner/repo` (GitHub) и путь к локальному клону; каталог лежит в корне
    репозитория, поэтому добавлять нужно именно корень:
    `/marketplace add Lenni007007/testy-plugin` (или
    `/marketplace add /путь/к/клону/testy-plugin` для локального клона).
-Имя `.claude-plugin` — конвенция каталога OMP (OMP ищет манифест только в
-`.claude-plugin/` или `.omp-plugin/`; переименовывать нельзя). Производственный
-runtime этого релиза — OMP; запуск MCP под Claude Code здесь не заявляется без
-отдельной проверки совместимости.
+Имя `.claude-plugin` — конвенция экосистемы: OMP ищет каталог только в
+`.claude-plugin/` или `.omp-plugin/`, поэтому переименовывать нельзя.
 2. Установить плагин: `/marketplace install testy@mlg-qa`.
 3. MCP-сервер устанавливается автоматически: при старте сессии OMP
    запускает его через `uvx --from <кеш плагина>/testy-mcp
@@ -125,10 +145,37 @@ runtime этого релиза — OMP; запуск MCP под Claude Code з�
    при последующих запусках старт ~1 сек). Ручной `pip install` не нужен.
    Альтернатива для машин без uv: `pip install <путь к кешу
    плагина>/testy-mcp` (или `pip install ./testy-mcp` из клона этого
-   репозитория) — тогда OMP найдёт бинарь `testy-mcp-server` в PATH
-   только если вернуть в `.mcp.json` простую команду; по умолчанию
-   используется uvx-вариант.
+   репозитория). Agent Plugins-хосты используют тот же `uvx`, но через
+   лаунчер `bin/testy-mcp-server`.
 4. Заполнить настройки Testy — см. раздел «Настройки».
+
+### Agent Plugins-хосты
+
+Пакет ставится как обычный Agent Plugins пакет своего хоста:
+
+- Codex — `codex plugin marketplace add Lenni007007/testy-plugin`, затем
+  установка `testy` из каталога (Codex читает `.claude-plugin/marketplace.json`
+  как Claude-совместимый каталог), либо `codex plugin install` из локального клона.
+- Cursor — скопировать/склонировать репозиторий в `~/.cursor/plugins/local/testy`
+  и перезагрузить окно.
+- VS Code / GitHub Copilot — добавить маркетплейс `.github/plugin/marketplace.json`
+  (для этого репозитория он не поставляется; Copilot-специфичных компонентов нет)
+  либо указать локальный каталог.
+- Hermes — `hermes plugins install Lenni007007/testy-plugin --no-enable`, затем
+  `hermes plugins enable testy`.
+
+Пакет поставляет только переносимые компоненты: `skills/` и `mcp.json`. Агенты,
+хуки, команды и LSP-серверы хост-специфичны и не заявляются.
+
+### Gemini CLI
+
+```bash
+gemini extensions install https://github.com/Lenni007007/testy-plugin
+```
+
+Расширение берёт `gemini-extension.json`: тот же сервер `api` и скиллы из
+`skills/`. Настройки Testy объявлены в `settings` расширения, и только они
+попадают в окружение MCP-сервера.
 
 ### Команды для установки и обновления
 
@@ -162,7 +209,7 @@ uv run --extra dev pytest tests -q
 ## Проверка
 
 - `/mcp` показывает сервер `testy:api` (плагин `testy`, ключ сервера `api` в
-  `.mcp.json`).
+  `.mcp.json` / `mcp.json`).
 - Инструменты монтируются как `mcp__testy_api_testy_<имя>`, например
   `mcp__testy_api_testy_case_get`: префикс `mcp__<плагин>_<ключ сервера>_`, затем
   имя инструмента.
@@ -252,15 +299,18 @@ uv run --project testy-mcp python skills/testy-create-skill/scripts/mcp_smoke.py
 Выпуск версии:
 
 1. Версии плагина и Python-пакета независимы. Для этого релиза plugin
-   distribution version — `0.2.74` в `.claude-plugin/plugin.json`, `package.json` и в
-   entry `plugins[0].version` каталога; package version — `0.2.43` в
-   `testy-mcp/pyproject.toml`.
+   distribution version — `0.2.75` в `.claude-plugin/plugin.json`, `package.json`,
+   `plugin.json`, `gemini-extension.json` и в entry `plugins[0].version` каталога;
+   package version — `0.2.44` в `testy-mcp/pyproject.toml`.
 2. Любое пользовательское изменение плагина — скиллы, документация, манифесты, раскладка — повышает версию плагина. Изменения только в `testy-mcp/tests/**` могут сопровождать skill-only релиз без повышения версии пакета.
-   Изменения runtime или конфигурации `testy-mcp/` вне `tests/**`, а также изменения `.mcp.json`, требуют scope `mcp-extension` и повышения версий пакета и плагина.
+   Изменения runtime или конфигурации `testy-mcp/` вне `tests/**`, а также изменения
+   `.mcp.json`, `mcp.json` и `bin/testy-mcp-server` требуют scope `mcp-extension` и
+   повышения версий пакета и плагина. В `plugin.json` и `gemini-extension.json` при
+   skill-only релизе меняется только `version`.
 3. Версия плагина задаёт identity установки и кэш OMP:
    `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
-   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.43`, а
-   identity установки и каталога — `0.2.74`.
+   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.44`, а
+   identity установки и каталога — `0.2.75`.
 4. Добавить запись о релизе в `CHANGELOG.md` (тем же коммитом, что и повышение
    версий).
 5. Создать annotated tag `v<plugin version>` на коммите релиза. Опубликованный
@@ -290,6 +340,22 @@ uv run --project testy-mcp python skills/testy-create-skill/scripts/mcp_smoke.py
    assert entry["name"] == plugin["name"] == "testy"
    assert entry["version"] == plugin["version"], (entry["version"], plugin["version"])
    assert package == metadata.version("testy-mcp"), (package, metadata.version("testy-mcp"))
+
+   portable = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
+   assert portable["$schema"] == "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+   assert portable["name"] == plugin["name"] == "testy"
+   assert portable["version"] == plugin["version"], (portable["version"], plugin["version"])
+   portable_mcp = json.loads((root / "mcp.json").read_text(encoding="utf-8"))
+   assert portable_mcp["$schema"] == "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
+   assert sorted(portable_mcp["mcpServers"]) == ["api"], sorted(portable_mcp["mcpServers"])
+   assert portable_mcp["mcpServers"]["api"]["command"] == "./bin/testy-mcp-server"
+   assert (root / "bin/testy-mcp-server").stat().st_mode & 0o111
+   gemini = json.loads((root / "gemini-extension.json").read_text(encoding="utf-8"))
+   assert gemini["name"] == "testy"
+   assert gemini["version"] == plugin["version"], (gemini["version"], plugin["version"])
+   assert sorted(gemini["mcpServers"]) == ["api"], sorted(gemini["mcpServers"])
+   claude_mcp = json.loads((root / ".mcp.json").read_text(encoding="utf-8"))
+   assert sorted(claude_mcp["mcpServers"]) == ["api"], sorted(claude_mcp["mcpServers"])
 
    lock = tomllib.loads((root / "testy-mcp/uv.lock").read_text(encoding="utf-8"))
    locked = next(item["version"] for item in lock["package"] if item["name"] == "testy-mcp")

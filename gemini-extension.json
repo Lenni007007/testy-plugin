@@ -1,0 +1,46 @@
+{
+  "name": "testy",
+  "version": "0.2.75",
+  "description": "Testy MCP server + Testy-specific autonomous skills",
+  "mcpServers": {
+    "api": {
+      "command": "uvx",
+      "args": ["--from", "${extensionPath}/testy-mcp", "testy-mcp-server"],
+      "cwd": "${extensionPath}"
+    }
+  },
+  "settings": [
+    {
+      "name": "Testy URL",
+      "description": "Base URL of the Testy instance.",
+      "envVar": "TESTY_URL"
+    },
+    {
+      "name": "Testy project id",
+      "description": "Default project id for Testy tools.",
+      "envVar": "TESTY_PROJECT_ID"
+    },
+    {
+      "name": "Testy username",
+      "description": "Testy account login.",
+      "envVar": "TESTY_USERNAME"
+    },
+    {
+      "name": "Testy password",
+      "description": "Testy account password.",
+      "envVar": "TESTY_PASSWORD",
+      "sensitive": true
+    },
+    {
+      "name": "Testy API token",
+      "description": "Optional API token instead of a login and password.",
+      "envVar": "TESTY_API_TOKEN",
+      "sensitive": true
+    },
+    {
+      "name": "Testy MCP profile",
+      "description": "Tool catalog to expose: full (default) or core.",
+      "envVar": "TESTY_MCP_PROFILE"
+    }
+  ]
+}

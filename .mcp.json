@@ -3,7 +3,7 @@
     "api": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["--from", "${OMP_PLUGIN_ROOT}/testy-mcp", "testy-mcp-server"],
+      "args": ["--from", "${CLAUDE_PLUGIN_ROOT}/testy-mcp", "testy-mcp-server"],
       "env": {
         "TESTY_URL": "${TESTY_URL:-}",
         "TESTY_PROJECT_ID": "${TESTY_PROJECT_ID:-}",

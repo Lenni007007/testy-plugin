@@ -257,7 +257,41 @@ MCP_CONFIG = """{
     "api": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["--from", "${OMP_PLUGIN_ROOT}/testy-mcp", "testy-mcp-server"]
+      "args": ["--from", "${CLAUDE_PLUGIN_ROOT}/testy-mcp", "testy-mcp-server"]
+    }
+  }
+}
+"""
+
+AGENT_PLUGIN_MANIFEST = """{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "testy",
+  "version": "@PLUGIN_VERSION@"
+}
+"""
+
+AGENT_PLUGIN_MCP = """{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "api": {
+      "type": "stdio",
+      "command": "./bin/testy-mcp-server",
+      "args": []
+    }
+  }
+}
+"""
+
+AGENT_PLUGIN_LAUNCHER = "#!/bin/sh\nexit 0\n"
+
+GEMINI_MANIFEST = """{
+  "name": "testy",
+  "version": "@PLUGIN_VERSION@",
+  "mcpServers": {
+    "api": {
+      "command": "uvx",
+      "args": ["--from", "${extensionPath}/testy-mcp", "testy-mcp-server"],
+      "cwd": "${extensionPath}"
     }
   }
 }
@@ -519,6 +553,11 @@ def build_repo(
         '{"plugins": [{"name": "testy", "version": "0.2.24", "source": "./"}]}\n',
     )
     _write(root, ".mcp.json", MCP_CONFIG)
+    _write(root, "plugin.json", AGENT_PLUGIN_MANIFEST.replace("@PLUGIN_VERSION@", "0.2.24"))
+    _write(root, "mcp.json", AGENT_PLUGIN_MCP)
+    _write(root, "bin/testy-mcp-server", AGENT_PLUGIN_LAUNCHER)
+    os.chmod(root / "bin/testy-mcp-server", 0o755)
+    _write(root, "gemini-extension.json", GEMINI_MANIFEST.replace("@PLUGIN_VERSION@", "0.2.24"))
     _write(root, ".gitignore", "__pycache__/\n*.py[cod]\n")
     _write(root, "README.md", base_readme)
     _write(root, "CHANGELOG.md", _changelog("0.2.24", "0.2.18"))
@@ -546,6 +585,8 @@ def build_repo(
         skill_body = READ_ONLY_SKILL
     tool_count = len(current_tools) if scope == "mcp-extension" else len(base_tools)
     _write(root, ".claude-plugin/plugin.json", f'{{"name": "testy", "version": "{resolved_plugin}"}}\n')
+    _write(root, "plugin.json", AGENT_PLUGIN_MANIFEST.replace("@PLUGIN_VERSION@", resolved_plugin))
+    _write(root, "gemini-extension.json", GEMINI_MANIFEST.replace("@PLUGIN_VERSION@", resolved_plugin))
     _write(
         root,
         ".claude-plugin/marketplace.json",
@@ -1013,11 +1054,39 @@ class McpExtensionReleaseTests(GateTestCase):
         _write(
             self.root,
             ".mcp.json",
-            '{"mcpServers": {"api": {"command": "uvx", "args": ["--from", "${OMP_PLUGIN_ROOT}/testy-mcp", "x"]},'
+            '{"mcpServers": {"api": {"command": "uvx", "args": ["--from", "${CLAUDE_PLUGIN_ROOT}/testy-mcp", "x"]},'
             ' "jira": {"command": "uvx", "args": ["jira-mcp"]}}}\n',
         )
 
         self.assertIn("must declare the single server key 'api'", self.errors("mcp-extension"))
+
+    def test_mcp_extension_blocks_a_portable_placeholder_in_env(self) -> None:
+        self.build("mcp-extension")
+        _write(
+            self.root,
+            "mcp.json",
+            '{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"api": '
+            '{"type": "stdio", "command": "./bin/testy-mcp-server", "env": {"TESTY_MCP_PROFILE": "${TESTY_MCP_PROFILE:-}"}}}}\n',
+        )
+
+        self.assertIn("env TESTY_MCP_PROFILE must not use a placeholder", self.errors("mcp-extension"))
+
+    def test_mcp_extension_blocks_a_portable_absolute_command(self) -> None:
+        self.build("mcp-extension")
+        _write(
+            self.root,
+            "mcp.json",
+            '{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"api": '
+            '{"type": "stdio", "command": "uvx", "args": ["--from", "${PLUGIN_ROOT}/testy-mcp", "testy-mcp-server"]}}}\n',
+        )
+
+        self.assertIn("must launch the plugin-relative ./bin/testy-mcp-server", self.errors("mcp-extension"))
+
+    def test_mcp_extension_blocks_a_stale_portable_version(self) -> None:
+        self.build("mcp-extension")
+        _write(self.root, "plugin.json", AGENT_PLUGIN_MANIFEST.replace("@PLUGIN_VERSION@", "0.2.26"))
+
+        self.assertIn("plugin.json version 0.2.26 differs from .claude-plugin/plugin.json 0.2.25", self.errors("mcp-extension"))
 
     def test_mcp_extension_blocks_a_removed_tool_still_referenced(self) -> None:
         self.build("mcp-extension", legacy_at_base=True)

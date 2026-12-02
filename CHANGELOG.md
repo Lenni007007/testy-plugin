@@ -15,6 +15,32 @@
   tag `v<версия плагина>`;
 - опубликованный тег не переиспользуется и не переставляется: новая правка — новая версия.
 
+## 0.2.75 — 2026-12-02
+
+Плагин 0.2.75, пакет `testy-mcp` 0.2.44.
+
+- Корень репозитория стал пакетом Agent Plugins 1.0.0: `plugin.json` (закрытая схема,
+  `name` `testy`) и `mcp.json` с единственным сервером `api`. Тот же пакет читают
+  OMP, Claude Code, Codex, Cursor, VS Code / GitHub Copilot, Hermes, ChatGPT и Gemini CLI.
+- `mcp.json` запускает сервер через `./bin/testy-mcp-server`: стандарт не раскрывает
+  `${PLUGIN_ROOT}` в `command`, а Cursor не раскрывает плейсхолдеры вовсе, поэтому
+  лаунчер сам находит корень пакета и вызывает `uvx --from <root>/testy-mcp`.
+- `mcp.json` не задаёт `env`: по стандарту `${...}` в `env` передаётся буквально, и
+  `${TESTY_MCP_PROFILE:-}` пришёл бы серверу как есть. Настройки сервер берёт из
+  `~/.config/testy/plugin.env` и наследуемого окружения.
+- `.mcp.json` стал манифестом Claude Code: `${CLAUDE_PLUGIN_ROOT}` вместо
+  `${OMP_PLUGIN_ROOT}`. OMP читает его только у пакетов без `plugin.json`; этот
+  пакет OMP монтирует из `mcp.json`. Блок `env` с `${TESTY_*:-}` сохранён —
+  Claude Code раскрывает плейсхолдеры в `env`.
+- Добавлен `gemini-extension.json` для Gemini CLI: сервер `api` через
+  `${extensionPath}/testy-mcp` и `settings` со всеми переменными Testy, потому что
+  Gemini фильтрует окружение до объявленных переменных.
+- Машинные гейты `skill_gate.py` проверяют все четыре манифеста: схему Agent Plugins,
+  совпадение версии с `.claude-plugin/plugin.json`, единственный ключ `api`,
+  плагин-относительный `command`, исполняемый лаунчер, запрет `PLUGIN_ROOT` и
+  `${...}` в `env`, а `skill-only` не может их менять.
+- Каталог MCP не изменился — 137 инструментов; профиль `core` не затронут.
+
 ## 0.2.74 — 2026-11-30
 
 Плагин 0.2.74, пакет `testy-mcp` 0.2.43.
