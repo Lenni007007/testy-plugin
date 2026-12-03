@@ -11,6 +11,7 @@ from typing import Any
 
 from testy_mcp import _transport as transport
 from testy_mcp._endpoints import TestyApiEndpoints as EPs
+from testy_mcp._overview import OVERVIEW
 from testy_mcp._transport import TestyClient, TestyError
 
 
@@ -768,11 +769,21 @@ class TestyService:
 
         return {int(record["case"]) for record in self._plan_direct_records(plan_id, project_id)}
 
+    def overview(self) -> dict[str, Any]:
+        """Возвращает заранее написанный обзор интеграции для человека
+
+        Ответ стабилен между прогонами и не требует сети: модель не синтезирует
+        группы возможностей заново из 137 описаний инструментов.
+        """
+
+        return dict(OVERVIEW)
+
     def capabilities(self) -> dict[str, Any]:
         """Возвращает подтверждённые и явно неподдерживаемые возможности сервиса"""
 
         return {
             "config": ["get"],
+            "overview": ["get"],
             "case": [
                 "list",
                 "stats",

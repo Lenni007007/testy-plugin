@@ -69,6 +69,7 @@ P=$(ls -d ~/.omp/plugins/cache/plugins/mlg-qa___testy___* | sort -V | tail -1)
 | `testy-autotest-metadata` | Привязка кейса к автотесту: `auto_name` и project-scoped lifecycle-метки, разрешённые по полному словарю; по явному запросу `manual_unreviewed` → `reviewed`. Одна проверенная запись через `testy_autotest_metadata_sync` |
 | `testy-manual-review` | Ревью ручных записей плана и кейсов: полнота, дизайн-техники, дубли, аналоги, интерактивный список правок. Проектную калибровку даёт внешний каталог правил, без релиза. Метки кейса выводятся как есть, кодовая база не затрагивается |
 | `testy-case-search` | Поиск кейсов по режиму (`manual`/`auto`) или по метке проекта; необязательная сверка привязок кода через `scripts/case_bindings.py` при подтверждённом имени маркера |
+| `testy-capabilities` | Ответ на вопрос «что умеет плагин и его MCP-сервер»: одно чтение фиксированного обзора через `testy_overview`, по группам, с гарантиями записи, границами, активным профилем и списком потребительских скиллов. Только чтение |
 | `testy-case-contract` | Канонический контракт кейса: поля payload и их смысл, lifecycle-метки, канонические ссылки, офлайн-конверт `testy_case_snapshot`. Нормативный текст — в `references/case_contract.md` |
 | `testy-review-finish` | Завершение ревью: `manual_unreviewed` → `reviewed` через `testy_case_review_finish`, статус записи плана и необязательный комментарий. При посторонних метках или нескольких планах спрашивает пользователя |
 | `testy-create-skill` | Инструмент разработчика плагина: собрать одну поставляемую возможность из запроса, переиспользуя каталог или расширяя единственный сервер `api`. Скрыт от автовызова |
@@ -78,9 +79,13 @@ P=$(ls -d ~/.omp/plugins/cache/plugins/mlg-qa___testy___* | sort -V | tail -1)
 чекаутом и не выходят за него. Общие инженерные гайды и процедуры конкретного
 проекта здесь не поставляются.
 
+Скиллы также вызываются по имени: `$testy-capabilities`, `$testy-autotest-metadata`,
+`$testy-manual-review`, `$testy-case-search`, `$testy-case-contract`,
+`$testy-review-finish`, `$testy-create-skill`, `$testy-plugin-analysis`.
+
 ## MCP-сервер
 
-`testy-mcp-server` — stdio-сервер с 137 инструментами над REST API Тейсти: кейсы,
+`testy-mcp-server` — stdio-сервер с 138 инструментами над REST API Тейсти: кейсы,
 планы и их состав, результаты, комментарии, статусы, сьюты, метки, параметры,
 пользователи, вложения, обзоры ревью и метаданные автотестов. Списки поддерживают
 серверную и локальную пагинацию; записи идут по схеме read-modify-write со свежим
@@ -155,7 +160,7 @@ omp -p --auto-approve --cwd . '/skill:testy-create-skill <описание во�
 нормативные правила — в
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Текущий релиз: plugin version — `0.2.81`, package version — `0.2.48`.
+Текущий релиз: plugin version — `0.2.82`, package version — `0.2.49`.
 
 Выпуск: поднять патч плагина (и патч пакета с `uv.lock` для любых изменений в
 `testy-mcp/` вне тестов), добавить запись в `CHANGELOG.md`, пройти

@@ -99,6 +99,7 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset(
         "testy_comment_list",
         "testy_comment_update",
         "testy_config",
+        "testy_overview",
         "testy_label_get",
         "testy_label_list",
         "testy_plan_cases_add",
@@ -936,6 +937,20 @@ def tool_definitions() -> list[types.Tool]:
             'Search Testy cases on the server: the upstream route returns a nested tree of suites and cases and the tree is returned as it arrives, without local flattening.',
             _schema({"search": {"type": "string", "minLength": 1}, "project_id": ID}, ["search"]),
             read_only=True,
+        ),
+        _tool(
+            "testy_overview",
+            (
+                "Describe everything the testy integration can do, grouped by area in fixed prose: cases, plans and "
+                "their records, results and review, suites and dictionaries, comments and attachments, projects and "
+                "access, plus the write-safety guarantees, the boundaries, the profiles, and the consumer skills. Call "
+                "this before answering any question about what the plugin or the server can do; do not inspect the "
+                "repository or walk tools/list for that. It needs no credentials and makes no HTTP call. Use "
+                "testy_capabilities instead only when exact operation names are required."
+            ),
+            _schema({}),
+            read_only=True,
+            idempotent=True,
         ),
         _tool(
             "testy_config",
@@ -1930,6 +1945,22 @@ def _write_outcome_error(exc: TestyError, operation: str, recorded: bool) -> Tes
     )
 
 
+def _with_profile(payload: dict[str, Any], profile: str, tools: list[types.Tool]) -> dict[str, Any]:
+    """Добавляет к обзору активный профиль, когда он сужен относительно полного"""
+
+    if profile == DEFAULT_PROFILE:
+        return payload
+    return {
+        **payload,
+        "active_profile": profile,
+        "profile_note": (
+            "The overview describes the whole integration; only active_tools are callable under "
+            "the active profile."
+        ),
+        "active_tools": [tool.name for tool in tools],
+    }
+
+
 def _capabilities(service: TestyService, profile: str, tools: list[types.Tool]) -> dict[str, Any]:
     """Дополняет матрицу интеграции состоянием профиля, не расширяя сам профиль"""
 
@@ -2127,6 +2158,7 @@ def build_server(
                 "testy_suite_union": lambda: service.suite_union(project_id=arguments.get("project_id"), count_only=arguments.get("count_only", False)),
                 "testy_instance_info": lambda: service.instance_info(),
                 "testy_config": lambda: service.config(),
+                "testy_overview": lambda: _with_profile(service.overview(), profile, tools),
                 "testy_case_list": lambda: service.case_list(**arguments),
                 "testy_case_stats": lambda: service.case_stats(**arguments),
                 "testy_automation_coverage": lambda: service.automation_coverage(

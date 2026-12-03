@@ -41,6 +41,9 @@ class FakeService:
     def capabilities(self):
         return {"case": ["get"]}
 
+    def overview(self):
+        return {"kind": "testy-integration-overview"}
+
     def case_get(self, case_id, *, version=None):
         return {"id": case_id, "name": "case", "version": version or 3}
 
@@ -271,6 +274,86 @@ def test_capabilities_list_every_exposed_operation():
     } <= set(capabilities["plan"])
     assert {"breadcrumbs", "ancestors", "subtree", "plans", "union"} <= set(capabilities["suite"])
     assert "info" in capabilities["instance"]
+
+
+def settings_without_credentials():
+    """Возвращает настройки без кредов: обзор не должен зависеть от подключения"""
+
+    return transport_module.TestyConfig(None, None, None, "Bearer", None, None, True, 1.0, 100)
+
+
+def test_overview_describes_the_integration_without_credentials():
+    """Обзор — фиксированная проза по группам, без сети и без кредов"""
+
+    service = service_module.TestyService(transport_module.TestyClient(settings_without_credentials()))
+    assert service.client.config.configured is False
+
+    payload = service.overview()
+
+    assert payload["kind"] == "testy-integration-overview"
+    areas = [group["area"] for group in payload["groups"]]
+    assert len(areas) == len(set(areas)) >= 7
+    assert all(group["can"] for group in payload["groups"])
+    assert payload["write_safety"] and payload["boundaries"]
+    assert payload["profiles"]["core"]
+    # The overview names the shipped consumer skills, not the contributor tooling.
+    skills = {entry["name"] for entry in payload["skills"]}
+    assert "testy-case-search" in skills
+    assert "testy-create-skill" not in skills and "testy-plugin-analysis" not in skills
+
+
+def test_overview_is_identical_between_calls_and_profiles():
+    """Одинаковый ответ: модель не синтезирует группы заново"""
+
+    service = service_module.TestyService(transport_module.TestyClient(settings_without_credentials()))
+    full = server_module.build_server(lambda: service)
+    core = server_module.build_server(lambda: service, profile="core")
+
+    first = invoke(full, "testy_overview", {}).structured_content["data"]
+    second = invoke(full, "testy_overview", {}).structured_content["data"]
+    narrowed = invoke(core, "testy_overview", {}).structured_content["data"]
+
+    assert first == second
+    assert narrowed["groups"] == first["groups"]
+    assert narrowed["active_profile"] == "core"
+    assert "testy_overview" in narrowed["active_tools"]
+    assert "active_profile" not in first
+
+
+def test_overview_annotations_and_closed_schema():
+    """Инструмент только читает, идемпотентен, без открытого мира и без аргументов"""
+
+    server = server_module.build_server(FakeService)
+    tools = asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools
+    tool = next(item for item in tools if item.name == "testy_overview")
+
+    assert tool.annotations.read_only_hint is True
+    assert tool.annotations.idempotent_hint is True
+    assert tool.annotations.destructive_hint is False
+    assert tool.annotations.open_world_hint is False
+    assert tool.input_schema["additionalProperties"] is False
+    assert tool.input_schema.get("required", []) == []
+
+
+def test_overview_capability_and_public_client_mapping(monkeypatch):
+    """config:get-соседний домен overview и один публичный клиентский метод"""
+
+    capabilities = service_module.TestyService(
+        type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
+    ).capabilities()
+    assert capabilities["overview"] == ["get"]
+
+    captured = {}
+
+    def fake_call_tool(_self, name, arguments):
+        captured.update(name=name, arguments=arguments)
+        return {"kind": "testy-integration-overview"}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    assert client.overview() == {"kind": "testy-integration-overview"}
+    assert captured == {"name": "testy_overview", "arguments": {}}
 
 
 def test_capabilities_meta_reports_the_configured_project_id():
@@ -6971,7 +7054,7 @@ def test_core_profile_includes_the_profile_additions():
     """Core сохраняет добавки, которых нет в текстах потребительских скиллов"""
 
     assert PROFILE_ADDITIONS <= set(server_module.CORE_TOOL_NAMES)
-    assert len(server_module.CORE_TOOL_NAMES) == 62
+    assert len(server_module.CORE_TOOL_NAMES) == 63
 
 
 def test_core_profile_is_a_subset_of_the_full_catalog():
@@ -6996,16 +7079,16 @@ def test_full_profile_handshake_lists_every_tool():
     """Без профиля сервер отдаёт полный каталог"""
 
     listed, _ = stdio_probe(profile_env())
-    assert len(listed.tools) == 137
+    assert len(listed.tools) == 138
     assert "testy_project_delete" in {tool.name for tool in listed.tools}
 
 
 def test_core_profile_handshake_lists_only_the_core_catalog():
-    """TESTY_MCP_PROFILE=core отдаёт ровно 62 инструмента и валидирует аргументы"""
+    """TESTY_MCP_PROFILE=core отдаёт ровно 63 инструмента и валидирует аргументы"""
 
     listed, result = stdio_probe(profile_env(TESTY_MCP_PROFILE="core"), call=("testy_case_get", {}))
     assert {tool.name for tool in listed.tools} == set(server_module.CORE_TOOL_NAMES)
-    assert len(listed.tools) == 62
+    assert len(listed.tools) == 63
     assert result.structured_content["code"] == "validation_error"
 
 
@@ -7064,7 +7147,7 @@ def test_cli_profile_wins_over_the_environment():
     listed, _ = stdio_probe(
         profile_env(TESTY_MCP_PROFILE="full"), ["-m", "testy_mcp.server", "--profile", "core"]
     )
-    assert len(listed.tools) == 62
+    assert len(listed.tools) == 63
 
 
 def test_public_client_runs_the_core_profile_and_the_default_full_profile():

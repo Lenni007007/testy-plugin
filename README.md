@@ -69,6 +69,7 @@ environment overrides any file.
 | `testy-autotest-metadata` | Bind one case to its autotest: `auto_name` plus project-scoped lifecycle labels resolved against the full label dictionary, and on explicit request `manual_unreviewed` → `reviewed`. One verified write via `testy_autotest_metadata_sync` |
 | `testy-manual-review` | Review manual plan-test records or testcases: completeness, design techniques, duplicates, analogues, an interactive list of fixes. An external rules directory supplies project calibration without a release. Case labels are reported as-is; the codebase is not touched |
 | `testy-case-search` | Find cases by mode (`manual`/`auto`) or by a project label; optional code-binding cross-check through `scripts/case_bindings.py` when the marker name is confirmed |
+| `testy-capabilities` | Answer what the plugin and its MCP server can do: one read of the fixed integration overview through `testy_overview`, grouped by area, with the write-safety guarantees, the boundaries, the active profile, and the consumer skills. Read-only |
 | `testy-case-contract` | The canonical Testy case contract: payload fields and their meaning, lifecycle labels, canonical links, the offline `testy_case_snapshot` envelope. Normative text in `references/case_contract.md` |
 | `testy-review-finish` | Close a review: `manual_unreviewed` → `reviewed` through `testy_case_review_finish`, the plan-test status, and an optional plan-test comment. Asks the user on unrelated labels or several plans |
 | `testy-create-skill` | Plugin-maintainer tooling: turn one request into one shipped capability, reusing the catalog or extending the single `api` server. Hidden from automatic invocation |
@@ -78,13 +79,13 @@ Consumer skills need only the plugin. Maintainer skills operate on this checkout
 stay inside it. General engineering guides and consumer-specific procedures are not
 distributed here.
 
-Skills are also invoked directly by name: `$testy-autotest-metadata`,
+Skills are also invoked directly by name: `$testy-capabilities`, `$testy-autotest-metadata`,
 `$testy-manual-review`, `$testy-case-search`, `$testy-case-contract`,
 `$testy-review-finish`, `$testy-create-skill`, `$testy-plugin-analysis`.
 
 ## MCP server
 
-`testy-mcp-server` is a stdio server exposing 137 tools over the Testy REST API: cases,
+`testy-mcp-server` is a stdio server exposing 138 tools over the Testy REST API: cases,
 plans and their membership, results, comments, statuses, suites, labels, parameters,
 users, attachments, review bundles, and autotest metadata. Lists support server-side and
 local paging; writes are read-modify-write with a fresh read and verification.
@@ -156,7 +157,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.81`, package version — `0.2.48`.
+Current release: plugin version — `0.2.82`, package version — `0.2.49`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

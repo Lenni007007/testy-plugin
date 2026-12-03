@@ -209,6 +209,11 @@ class TestyMcpClient:
 
         return self.call_tool("testy_capabilities", {})
 
+    def overview(self) -> dict[str, Any]:
+        """Возвращает заранее написанный обзор возможностей интеграции"""
+
+        return self.call_tool("testy_overview", {})
+
     def config(self) -> dict[str, Any]:
         """Возвращает разрешённую не секретную конфигурацию Testy MCP"""
 
