@@ -102,7 +102,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 the unrelated npm package `testy@0.0.8`, and `omp plugin doctor` then reports `No omp
 manifest (not an omp plugin)`: the skills and the MCP server never load. Always keep the
 marketplace qualifier, and check the installed version with `omp plugin list` — it must
-show `testy@mlg-qa (0.2.91)`.
+show `testy@mlg-qa (0.2.92)`.
 
 ### Written by hand, without a plugin
 
@@ -283,7 +283,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.91`, package version — `0.2.53`.
+Current release: plugin version — `0.2.92`, package version — `0.2.54`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

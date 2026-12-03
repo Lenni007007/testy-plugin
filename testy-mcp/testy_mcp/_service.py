@@ -98,12 +98,11 @@ def _first_message(settings: Any) -> str:
         )
         return (
             f"Тейсти ещё не подключён — не хватает: {missing}. "
-            f"Откройте {template} в любом редакторе: если в файле задан TESTY_DEV_URL, он "
-            f"перекрывает TESTY_URL, и плагин работает только на этом контуре. Заполните "
-            f"TESTY_PROJECT_ID "
-            f"и TESTY_USERNAME с TESTY_PASSWORD (вместо пары можно указать TESTY_API_TOKEN), "
-            "затем перезапустите сессию. Файл создаётся с шаблоном при первом старте и не "
-            "принимается внутри git-репозитория."
+            f"Откройте {template} в любом редакторе и заполните TESTY_URL (адрес стенда), "
+            "TESTY_PROJECT_ID и TESTY_USERNAME с TESTY_PASSWORD (вместо пары можно указать "
+            "TESTY_API_TOKEN), затем перезапустите сессию. Если задан TESTY_DEV_URL, он "
+            "перекрывает TESTY_URL, и плагин работает только на этом контуре. Файл создаётся "
+            "с шаблоном при первом старте и не принимается внутри git-репозитория."
         )
     project = f"проект {settings.project_id}" if settings.project_id else "проект по умолчанию не задан"
     auth = {"password": "логин и пароль", "token": "API-токен"}.get(settings.auth_mode, settings.auth_mode)
@@ -925,6 +924,9 @@ class TestyService:
             "settings_file": str(transport.LOADED_ENV_FILE) if transport.LOADED_ENV_FILE else None,
             "settings_template": str(transport.HOME_CONFIG_PATH),
             "setup_command": transport.setup_command(),
+            # The onboarding skill names the settings file and tells the user to open it,
+            # so the tool must publish the ready command instead of making it up.
+            "edit_command": f"${{EDITOR:-vi}} {transport.HOME_CONFIG_PATH}",
             "base_url": settings.base_url,
             "pinned_to_dev_url": bool(settings.dev_url),
             "project_id": settings.project_id,

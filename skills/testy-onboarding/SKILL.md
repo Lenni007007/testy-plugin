@@ -36,7 +36,7 @@ Never read `.env`, the home settings file, environment variables, or a credentia
 2. Open the answer with `first_message` verbatim. It already states the connection state in one sentence, so the user learns the situation before reading anything else.
 3. When `configured` is `false`, give the setup block from `## Output` and finish. Name the settings file exactly as `settings_template` reports it, name the four keys, and state that the session must be restarted afterwards because a complete configuration is not hot-swapped.
 4. When `configured` is `true`, call `testy_overview` and summarise `groups` as one short block per area, in the order the overview gives them. When `focus` names one area, report only that block.
-5. Report the active profile from `profiles`/`active_profile`: `full` exposes the whole catalog, `core` the consumer subset. Under `core`, name an operation outside the profile as unavailable instead of offering a workaround.
+5. Report the active profile: `overview.active_profile` when the overview carries it, otherwise `full` — the overview only adds that field for a narrowed profile. `full` exposes the whole catalog, `core` the consumer subset. Under `core`, name an operation outside the profile as unavailable instead of offering a workaround.
 6. Add the write-safety guarantees that apply to what you reported, and the `boundaries` entries when the user asks about limits.
 7. Close with exactly one next action: run the setup for an unconfigured instance, or name the most useful shipped skill for the request — for example `testy-case-search` to find cases, `testy-manual-review` to review one, or `testy-capabilities` for the full capability list. Never offer several actions at once.
 
@@ -45,15 +45,17 @@ Never read `.env`, the home settings file, environment variables, or a credentia
 The answer is prose **in Russian** (the plugin ships its user-facing output in Russian), in this order:
 
 1. the `first_message` sentence, verbatim;
-2. for an unconfigured instance, this block, with the paths the tools reported:
+2. for an unconfigured instance, this block, with the paths the tools reported; `testy_config`
+   publishes `edit_command`, so name that command verbatim when it is present:
 
 ```
-Connect Testy:
-1. Open <settings_template> in any editor — it is created with a template on first start, mode 0600.
-2. Fill TESTY_URL (the stand address), TESTY_PROJECT_ID, and either TESTY_USERNAME with TESTY_PASSWORD
-   or TESTY_API_TOKEN instead of the pair.
-3. Restart the session, then check with testy_config.
-A project .env in the working directory works too and keeps repositories isolated.
+Подключение Тейсти:
+1. Откройте <settings_template> в любом редакторе — файл создаётся с шаблоном при первом старте, права 0600.
+2. Заполните TESTY_URL (адрес стенда), TESTY_PROJECT_ID и либо TESTY_USERNAME с TESTY_PASSWORD,
+   либо TESTY_API_TOKEN вместо пары.
+3. Если задан TESTY_DEV_URL, он перекрывает TESTY_URL и удерживает плагин только на этом контуре.
+4. Перезапустите сессию и проверьте через testy_config.
+Проектный .env в рабочем каталоге тоже подходит и сохраняет репозитории изолированными.
 ```
 
 3. for a configured instance, one short block per area from `testy_overview.groups`, then the profile line;
@@ -63,7 +65,7 @@ A project .env in the working directory works too and keeps repositories isolate
 When a host needs a machine-readable envelope, append:
 
 ```
-{"configured": true, "base_url": "<url>", "project_id": 13, "auth": "password|token|none", "profile": "full|core", "missing": [], "next_action": "<one action>"}
+{"configured": true, "base_url": "<url>", "project_id": 13, "auth": "password|token|none", "profile": "<overview.active_profile, else full>", "missing": [], "next_action": "<one action>"}
 ```
 
 ## Rules

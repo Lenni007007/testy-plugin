@@ -551,6 +551,7 @@ def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
         "settings_file": str(settings_file),
         "settings_template": str(tmp_path / "home" / "plugin.env"),
         "setup_command": f"uvx --from {transport_module.PACKAGE_ROOT} testy-mcp-server configure",
+        "edit_command": f"${{EDITOR:-vi}} {tmp_path / 'home' / 'plugin.env'}",
         "base_url": "https://testy.example",
         "pinned_to_dev_url": False,
         "project_id": 13,
@@ -625,6 +626,47 @@ def test_an_unpinned_configuration_still_allows_any_host(monkeypatch):
 
     assert client.config.dev_url is None
     client._assert_allowed_host("https://prod.example/api/v2/cases/")
+
+
+def test_unconfigured_first_message_names_every_missing_key_including_the_url(monkeypatch):
+    """Стартовая фраза не теряет TESTY_URL и называет закрепление контура
+
+    Раньше она перечисляла в `missing` адрес стенда, но в самом списке «заполните»
+    его не было: человек заполнял проект и креды и всё равно оставался без связи.
+    """
+
+    for name in transport_module.ENV_SETTING_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TESTY_ENV_FILE", "/nonexistent/testy-missing.env")
+    monkeypatch.setattr(transport_module, "LOADED_ENV_FILE", None)
+
+    settings = transport_module.TestyConfig.from_values()
+    assert settings.configured is False
+
+    message = service_module._first_message(settings)
+
+    assert "TESTY_URL" in message.split("не хватает")[1].split(".")[0]
+    # The missing list alone is not enough: the fill instruction itself must repeat the URL
+    # key, so stop at the following sentence — a later paragraph also names TESTY_URL.
+    fill = message.split("заполните", 1)[1].split("Если задан", 1)[0]
+    assert "TESTY_URL" in fill, f"the fill instruction dropped TESTY_URL: {fill[:120]}"
+    assert "TESTY_PROJECT_ID" in fill
+    assert "TESTY_DEV_URL" in message
+
+
+def test_config_publishes_the_edit_command_for_the_settings_file(monkeypatch, tmp_path):
+    """Онбординг называет файл настроек, поэтому tool отдаёт готовую команду открытия"""
+
+    for name in transport_module.ENV_SETTING_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TESTY_ENV_FILE", str(tmp_path / "missing.env"))
+    monkeypatch.setattr(transport_module, "HOME_CONFIG_PATH", tmp_path / "home" / "plugin.env")
+
+    payload = service_module.TestyService(
+        type("Client", (), {"config": transport_module.TestyConfig.from_values(), "refresh_settings": lambda _: None})()
+    ).config()
+
+    assert payload["edit_command"] == f"${{EDITOR:-vi}} {tmp_path / 'home' / 'plugin.env'}"
 
 
 def test_config_reports_an_unauthenticated_instance_as_unconfigured(monkeypatch, tmp_path):
