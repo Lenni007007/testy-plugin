@@ -111,6 +111,80 @@ class NormalizeEventsTests(unittest.TestCase):
         self.assertEqual(payload["unparsed"], 1)
         self.assertEqual(len(events), 2)
 
+    def test_omp_session_records_become_linked_calls(self) -> None:
+        """Собственный формат сессии OMP разворачивается в вызовы, результаты и id сессии
+
+        Без этого адаптера анализ живой сессии показывал 0 сессий и 0 MCP-вызовов:
+        `message` с массивом блоков не даёт родовому разбору ни имени, ни call id.
+        """
+
+        omp = [
+            {"type": "title", "title": ""},
+            {"type": "session", "id": "sess-1", "cwd": "/tmp"},
+            {"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": "найди кейс"}]}},
+            {
+                "type": "message",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "plan"},
+                        {
+                            "type": "toolCall",
+                            "id": "call_1",
+                            "name": "mcp__testy_api_testy_case_get",
+                            "arguments": {"case_id": 42},
+                        },
+                    ],
+                },
+            },
+            {
+                "type": "message",
+                "message": {
+                    "role": "toolResult",
+                    "toolCallId": "call_1",
+                    "toolName": "mcp__testy_api_testy_case_get",
+                    "isError": False,
+                    "content": [{"type": "text", "text": '{"ok": true}'}],
+                },
+            },
+            {
+                "type": "custom",
+                "customType": "tool_execution_start",
+                "data": {"toolName": "bash", "args": {"command": "ls"}, "toolCallId": "call_2"},
+            },
+            {
+                "type": "custom",
+                "customType": "tool_execution_start",
+                "data": {"toolName": "bash", "args": {"command": "pwd"}, "toolCallId": "call_1"},
+            },
+            {"type": "custom", "customType": "session_exit", "data": {"reason": "dispose"}},
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            source = self.write(Path(temporary), omp)
+
+            records, shape, unparsed = normalize_events.read_records(source)
+
+        self.assertEqual(shape, "jsonl:omp-session")
+        self.assertEqual(unparsed, 0)
+        events = [normalize_events.normalize_record(record, "host", index, f"s:{index}") for index, record in enumerate(records, 1)]
+        normalize_events.link_results(events)
+
+        calls = [event for event in events if event["kind"] == "tool_call"]
+        self.assertEqual([event["tool"] for event in calls], ["testy_case_get", "bash"])
+        self.assertEqual(calls[0]["call_id"], "call_1")
+        self.assertEqual(calls[0]["outcome"], "success", "the toolResult must attach to its call")
+        self.assertEqual(calls[1]["outcome"], "unknown", "a start event without a result stays unknown")
+        self.assertEqual(len(calls), 2, "the duplicate start event of an already recorded call is skipped")
+        self.assertEqual({event["session"] for event in events if event["kind"] != "message"}, {"sess-1"})
+        self.assertTrue(any(event["kind"] == "message" and event["text"] == "найди кейс" for event in events))
+
+    def test_a_foreign_export_with_message_records_is_not_taken_for_omp(self) -> None:
+        """Экспорт другого хоста не разбирается адаптером OMP"""
+
+        foreign = [{"type": "message", "role": "user", "content": "привет"}]
+
+        self.assertFalse(normalize_events.looks_like_omp(foreign))
+
     def test_host_result_records_stay_results(self) -> None:
         host = [
             {"kind": "call", "tool": "bash", "callId": "c1", "args": {"command": "ls"}, "text": None, "isError": None},
@@ -146,6 +220,32 @@ class SummarizeEventsTests(unittest.TestCase):
         self.assertEqual(summary["repeats"]["by_session"]["s1"]["testy_case_get"], 1)
         self.assertEqual(summary["retries_after_error"]["by_session"]["s1"]["testy_case_get"], 1)
         self.assertEqual(summary["coverage"]["sessions"], 1)
+
+    def test_mcp_calls_made_through_a_shell_command_are_counted(self) -> None:
+        """Вызов MCP командой хоста попадает в счётчик инструментов Testy"""
+
+        record = {
+            "type": "tool_use",
+            "name": "bash",
+            "arguments": {"command": "mcp__testy_api_testy_case_list --page-size 2 | jq ."},
+            "id": "c1",
+        }
+        second = {
+            "type": "tool_use",
+            "name": "bash",
+            "arguments": {"command": "mcp__other_api_other_list && ls"},
+            "id": "c2",
+        }
+        events = [
+            normalize_events.normalize_record(item, "host", index, f"s:{index}")
+            for index, item in enumerate((record, second), 1)
+        ]
+
+        summary = summarize_events.summarize(events)
+
+        self.assertEqual(events[0]["mcp_tools"], ["testy_case_list"])
+        self.assertEqual(events[1]["mcp_tools"], [], "a non-Testy MCP tool is not a Testy call")
+        self.assertEqual(summary["mcp_tools"], {"testy_case_list": {"calls": 1, "errors": 0}})
 
     def test_unknown_tools_are_compared_with_the_catalog(self) -> None:
         summary = {

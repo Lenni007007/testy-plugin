@@ -7,6 +7,8 @@ import argparse
 import asyncio
 import getpass
 import json
+import stat
+import subprocess
 import sys
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -29,7 +31,17 @@ load_project_env()
 
 INSTRUCTIONS = (
     "This server is the sole supported Testy interface; direct HTTP and compatibility fallbacks are prohibited. "
-    "When a tool returns configuration_error, relay the `help` field to the user verbatim and stop: the user runs "
+    "LANGUAGE: every user-facing sentence you write for this plugin is Russian. Tool payloads, identifiers, field "
+    "names, commands, paths and tool results stay as they are; only your prose is Russian. The `first_message` and "
+    "`help` values already come in Russian, so relay them verbatim instead of translating or paraphrasing them. "
+    "SETUP, FIRST MESSAGE: on the first user turn of a session, call `testy_config` before anything else. When it "
+    "reports `configured: false`, open your reply with its `first_message` value verbatim, then give the exact steps "
+    "from `help`: open the settings file, fill TESTY_URL, TESTY_PROJECT_ID, TESTY_USERNAME and TESTY_PASSWORD (or "
+    "TESTY_API_TOKEN), restart the session. Name the plugin in one line: it exposes Testy cases, plans and their "
+    "records, results, suites, labels, statuses, comments, attachments, users and access as MCP tools, plus the "
+    "shipped skills. When it reports `configured: true`, open with one line naming the instance, the project and the "
+    "tool profile, then answer the actual request; do not repeat the setup text on later turns. "
+    "When any tool returns configuration_error, relay the `help` field to the user verbatim and stop: the user runs "
     "the setup command, not the agent. "
     "Safety rules: never replace plan membership when asked to add cases; "
     "read the current resource before every write; for plan membership writes pass its complete case ID snapshot; "
@@ -52,7 +64,15 @@ INSTRUCTIONS = (
     "Result statuses are written through the project's shared status dictionary: pass a project status name or "
     "number to testy_result_create, testy_result_update, or testy_plan_test_status_set, and an unknown status is "
     "rejected with the list of available project statuses. Unsupported Testy operations are "
-    "rejected rather than guessed."
+    "rejected rather than guessed. "
+    "Output size: prefer the native MCP call over a host shell command for any list whose payload can "
+    "exceed about 32 KB (page_size above roughly 20 on cases with long text); a host that mounts tools as "
+    "commands may fold a larger stdout and insert its truncation notice inside the stream, which breaks "
+    "JSON parsing. Keep pages small, project fields with `fields`, and read the structured result instead. "
+    "Concurrency: expected_version, expected_name, and the membership snapshots are checked against a fresh read "
+    "immediately before the write, but Testy offers no conditional request, so two writes that pass that check "
+    "within the same window both land. Treat these guards as drift detection between your read and your write, "
+    "not as a distributed lock: never run two writers on the same resource, and re-read after every write."
 )
 
 
@@ -287,7 +307,12 @@ def _tool(
 
 
 def _validate_arguments(name: str, arguments: dict[str, Any], tools: list[types.Tool]) -> None:
-    """Проверяет аргументы вызова по объявленной схеме инструмента"""
+    """Проверяет аргументы вызова по объявленной схеме инструмента
+
+    Отказ обязан называть поле и правило: иначе агент видит только «не совпало со
+    схемой» и вынужден угадывать, какой аргумент поправить, а чужие значения он
+    придумать не может. Первая ошибка идёт в сообщение, полный список — в `data`.
+    """
 
     selected = next((tool for tool in tools if tool.name == name), None)
     if selected is None:
@@ -301,8 +326,30 @@ def _validate_arguments(name: str, arguments: dict[str, Any], tools: list[types.
                 "Provide exactly one of plan_test_id or case_id",
                 operation=name,
             )
-    if next(Draft202012Validator(selected.input_schema).iter_errors(arguments), None) is not None:
-        raise TestyError("validation_error", "Tool arguments do not match the declared schema", operation=name)
+    errors = sorted(Draft202012Validator(selected.input_schema).iter_errors(arguments), key=lambda item: list(item.path))
+    if not errors:
+        return
+    described = [_describe_schema_error(error) for error in errors]
+    raise TestyError(
+        "validation_error",
+        f"Tool arguments do not match the declared schema: {described[0]}",
+        operation=name,
+        data={"errors": described},
+    )
+
+
+def _describe_schema_error(error: Any) -> str:
+    """Печатает путь аргумента и нарушенное правило ошибки схемы"""
+
+    path = ".".join(str(part) for part in error.path) or "arguments"
+    if error.validator == "required":
+        missing = [str(name) for name in error.validator_value if name not in error.instance]
+        return f"{path}: missing required {', '.join(missing)}"
+    if error.validator == "additionalProperties":
+        allowed = set((error.schema.get("properties") or {}))
+        extra = sorted(set(error.instance) - allowed) if isinstance(error.instance, dict) else []
+        return f"{path}: unsupported {', '.join(extra)}"
+    return f"{path}: {error.message}"
 
 
 def tool_definitions() -> list[types.Tool]:
@@ -434,9 +481,12 @@ def tool_definitions() -> list[types.Tool]:
         _tool(
             "testy_case_add_to_plans",
             "Add the selected cases of one project to one test plan without replacing its membership. `payload` "
-            "carries `project`, `current_suite` and `included_cases`, the case ids to add. "
+            "carries `project`, `current_suite` and `included_cases`, the case ids to add; Testy requires "
+            "`current_suite`, and it must be the suite those ids are selected from, so cases of several suites "
+            "need one call per suite. "
             "`expected_case_ids` must be the complete current case id list of the plan and `confirmation` "
-            "must equal the plan id; an archived case fails with `validation_error` before the call. With "
+            "must equal the plan id; an archived case fails with `validation_error` before the call. An empty "
+            "`included_cases` without `select_all` is refused, because upstream treats it as the whole suite. With "
             "`include_suite_tree` the upstream tree route is used, so whole suites can be selected.",
             _schema(
                 {
@@ -453,9 +503,10 @@ def tool_definitions() -> list[types.Tool]:
             "testy_case_bulk_copy",
             "Copy the selected cases to another suite or project with the upstream bulk route. `payload` "
             "carries `project`, `current_suite`, `included_cases` (the case ids to copy), `dst_project` and "
-            "`dst_suite`, and upstream refuses a payload that misses them. Each copy is read back, and for "
-            "explicitly listed `included_cases` the result maps the source id onto the copy when the names are "
-            "unique; ambiguous sources are reported in `unmapped_source_ids`.",
+            "`dst_suite`, and upstream refuses a payload that misses them. An empty `included_cases` without "
+            "`select_all` is refused here, because upstream would copy the whole current suite. Each copy is read "
+            "back, and for explicitly listed `included_cases` the result maps the source id onto the copy when the "
+            "names are unique; ambiguous sources are reported in `unmapped_source_ids`.",
             _schema(
                 {
                     "payload": {"type": "object"},
@@ -1283,7 +1334,11 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_cases_add",
-            "Add cases after checking the caller's expected plan membership; confirmation must equal plan_id.",
+            "Add cases to one plan without replacing its membership. Only case ids missing from the plan are "
+            "posted, through the upstream add-to-testplans route, grouped by each case's own suite because that "
+            "route requires `current_suite`. `expected_case_ids` is the complete current case id list of the plan "
+            "and `confirmation` must equal plan_id; a changed membership fails with `conflict` before any write. "
+            "The result reports `added_case_ids` and verifies that the previous membership survived as a subset.",
             _schema(
                 {
                     "plan_id": ID,
@@ -2391,6 +2446,13 @@ def _cli_parser() -> argparse.ArgumentParser:
     report = commands.add_parser("doctor", help="Report the resolved configuration and, with --live, its validity")
     report.add_argument("--path", default=None, help="Settings file to report; defaults to the per-user plugin.env")
     report.add_argument("--live", action="store_true", help="Read the signed-in Testy account to verify the credentials")
+
+    edit = commands.add_parser(
+        "settings",
+        help="Create the settings file from the template when missing and open it in $EDITOR",
+    )
+    edit.add_argument("--path", default=None, help="Settings file to create or edit; defaults to the per-user plugin.env")
+    edit.add_argument("--print", dest="print_only", action="store_true", help="Print the path and the template instead of opening an editor")
     return parser
 
 
@@ -2455,6 +2517,27 @@ def _run_configure(arguments: argparse.Namespace) -> int:
         "TESTY_PASSWORD": secrets.get("TESTY_PASSWORD", ""),
         "TESTY_API_TOKEN": secrets.get("TESTY_API_TOKEN", ""),
     }
+    # Changing the stand is usually one field. Keep the credentials already in the
+    # target file unless the caller supplied new ones, so `--url` does not force a
+    # password prompt or a secret in argv for an unchanged account.
+    target_path = configure._target_path(arguments.path)
+    previous = configure.existing_values(target_path)
+    token_requested = bool(secrets.get("TESTY_API_TOKEN")) or arguments.token_stdin
+    password_requested = bool(secrets.get("TESTY_PASSWORD")) or arguments.password_stdin
+    if not token_requested and not password_requested:
+        previous_token = previous.get("TESTY_API_TOKEN", "")
+        previous_password = previous.get("TESTY_PASSWORD", "")
+        # An explicit login means a password account, so a stored token is not carried over.
+        if values["TESTY_USERNAME"]:
+            if not values["TESTY_PASSWORD"]:
+                values["TESTY_PASSWORD"] = previous_password
+        else:
+            values["TESTY_USERNAME"] = previous.get("TESTY_USERNAME", "")
+            # A token file stays a token file, a password file stays a password file.
+            if previous_token and not previous_password:
+                values["TESTY_API_TOKEN"] = previous_token
+            elif previous_password and not values["TESTY_PASSWORD"]:
+                values["TESTY_PASSWORD"] = previous_password
     if not values["TESTY_PASSWORD"] and not values["TESTY_API_TOKEN"]:
         if values["TESTY_USERNAME"]:
             values["TESTY_PASSWORD"] = _prompt_secret("TESTY_PASSWORD", "Testy password")
@@ -2493,11 +2576,58 @@ def _run_doctor(arguments: argparse.Namespace) -> int:
     return 0 if report.get("live", {"ok": True})["ok"] else 1
 
 
+def _run_settings(arguments: argparse.Namespace) -> int:
+    """Создаёт файл настроек из шаблона и открывает его в редакторе
+
+    Настройка — это правка одного-двух полей в текстовом файле, поэтому команда
+    не спрашивает значения: она даёт файл и редактор. Значения принимает
+    `configure` для неинтерактивных сценариев и передачи секрета пайпом.
+    """
+
+    try:
+        path, created = configure.ensure_settings_file(arguments.path)
+    except TestyError as error:
+        print(json.dumps({"status": "error", **error.as_dict()}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    content = path.read_text(encoding="utf-8")
+    # `template` is what lets a caller tell an empty scaffold from a filled file:
+    # the first run creates the commented template, so an untouched file reads as blank.
+    report = {
+        "status": "created" if created else "exists",
+        "settings_path": str(path),
+        "file_mode": f"{stat.S_IMODE(path.stat().st_mode):04o}",
+        "template": created or not content.strip(),
+        "configured": configure.is_configured(configure.setting_values(content)),
+    }
+    if arguments.print_only or not sys.stdin.isatty():
+        # The file holds the password or token; printing it verbatim would leak it.
+        report["content"] = configure.redact_content(content)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
+    editor = environ.get("EDITOR") or environ.get("VISUAL") or "vi"
+    try:
+        completed = subprocess.run([editor, str(path)], check=False)
+    except FileNotFoundError:
+        print(
+            f"testy-mcp-server: editor {editor!r} was not found; edit {path} manually",
+            file=sys.stderr,
+        )
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 2
+    report["editor"] = editor
+    report["editor_exit_code"] = completed.returncode
+    report["status"] = "edited" if completed.returncode == 0 else "editor_failed"
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if completed.returncode == 0 else 2
+
+
 def _run_command(arguments: argparse.Namespace) -> int:
     """Выполняет подкоманду CLI до запуска STDIO"""
 
     if arguments.command == "configure":
         return _run_configure(arguments)
+    if arguments.command == "settings":
+        return _run_settings(arguments)
     return _run_doctor(arguments)
 
 

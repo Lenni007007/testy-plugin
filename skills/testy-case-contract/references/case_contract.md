@@ -19,10 +19,6 @@ Normative contract for a Testy case payload, its status labels, its canonical li
 | `teardown` | cleanup text |
 | `steps[]` | explicit steps, each `{id, name, scenario, expected, sort_order, attachments}` |
 | `attributes` | parameters and test data; custom attribute values use the custom attribute name as the key |
-Any `testy_case_update` of `attributes` replaces the whole dictionary. A custom attribute value is addressed as
-`{attribute_name: value}` after the attribute exists in the project dictionary. Any case update advances
-`current_version` and appends history; restoring the attribute dictionary does not restore that version history.
-Use `testy_case_version_restore` only when the case version itself must return to an earlier state.
 | `current_version` | the case version token |
 | `url` | the API URL `/api/v2/cases/<id>/`; API-only, never a user-facing link |
 | `project` | the project ID |
@@ -85,3 +81,17 @@ Built from `base_url` (`testy_config`) and the project ID; never a fixed project
 `fetched_at` is the real moment the case was read, recorded by the tool. Save the tool's JSON verbatim; never hand-build the envelope and never recompute `fetched_at` (an mtime or a copy time is not the fetch time).
 
 A snapshot is offline evidence only: it does not prove current parity, coverage, or metadata. Interpret the wrapped `case` with this same contract. No second producer exists: a consuming repository cannot generate the envelope, and an unavailable `testy_case_snapshot` is reported as a failure, never replaced by a hand-built file or a stale copy.
+
+## Write contract
+
+This contract is normative for any skill or caller that changes a case through the MCP server; the
+`testy-case-contract` skill itself only reads and describes.
+
+- Order for changing an existing case: read → `testy_case_update` → `testy_case_archive` / `testy_case_restore` → `testy_case_delete`. `testy_case_create` starts a new one.
+- Before every write of an existing case, read it again, take the current `version` or `current_version`, and pass it as `expected_version`. Never reuse a token from an older snapshot: it is a concurrency check against the fresh read, and a stale token fails with `conflict`.
+- A destructive call also needs `confirmation` equal to the object ID: delete, archive, restore, version restore, and step removal through `step_patches` with `remove: true`.
+- `testy_case_update` replaces the whole `attributes` dictionary; it never merges. Read the current attributes first and pass the complete new dictionary, or unrelated values are lost.
+- Step removal requires `confirmation` equal to `case_id` together with the current `expected_version`, and a single call must not combine `remove` with `patch` or with attachments.
+- Every write is verified by reading the resource again; a `verification_status` other than `verified` is reported, never retried automatically.
+- Any update advances `current_version` and appends history. Restoring the attribute dictionary does not restore that history; use `testy_case_version_restore` only when the case version itself must return to an earlier state.
+- A sequence of writes stops at the first error and reports what was applied and what was not; no automatic retry after `conflict`.

@@ -45,18 +45,43 @@ gemini extensions install https://github.com/Lenni007007/testy-plugin
 
 Claude Code спрашивает значения сам (`userConfig` в `.claude-plugin/plugin.json`,
 секреты — в его хранилище кредов). Gemini CLI заполняет объявленные `settings`.
-Остальным хостам нужен пользовательский файл:
+Остальные хосты читают простой файл настроек, и заполнить его можно двумя способами.
+
+**Правка файла (по умолчанию).** Файл `~/.config/testy/plugin.env`, права `0600`,
+создаётся с шаблоном при первом старте. Откройте и заполните четыре строки:
+
+```bash
+$EDITOR ~/.config/testy/plugin.env      # или: testy-mcp-server settings
+```
+
+```dotenv
+TESTY_URL=https://testy.example
+TESTY_PROJECT_ID=13
+TESTY_USERNAME=qa
+TESTY_PASSWORD=secret
+```
+
+Для инстанса с токеном вместо `TESTY_USERNAME`/`TESTY_PASSWORD` задайте
+`TESTY_API_TOKEN`. Остальные ключи (`TESTY_ENV_FILE`, `TESTY_MCP_PROFILE`,
+`TESTY_VERIFY_SSL`, `TESTY_API_TIMEOUT`, `TESTY_PAGE_SIZE`, `TESTY_REVIEW_CALIBRATION`)
+необязательны, и ключ, добавленный руками, сохраняется при каждой следующей записи.
+
+**Проектный `.env`.** `.env` в рабочем каталоге (или в любом родительском) настраивает
+этот репозиторий, не трогая домашний файл — удобно, когда у проектов разные стенды.
+
+Смена одного поля требует одного поля: `configure --url ...` переиспользует сохранённые
+логин и пароль (или сохранённый токен), если новые креды не переданы явно.
 
 ```bash
 P=$(ls -d ~/.omp/plugins/cache/plugins/mlg-qa___testy___* | sort -V | tail -1)
-"$P/bin/testy-mcp-server" configure --url https://testy.example --project-id 13 --username <логин>
+"$P/bin/testy-mcp-server" configure --url https://new-stand.example --project-id 17
 "$P/bin/testy-mcp-server" doctor --live     # код 0 и authenticated: true
 ```
 
-Пароль запрашивается без эха, берётся из `TESTY_PASSWORD` или подаётся пайпом из
-менеджера секретов (`--password-stdin`/`--token-stdin`). Файл —
-`~/.config/testy/plugin.env`, права `0600`, путь внутри git-репозитория отклоняется.
-Секреты никогда не попадают в argv.
+Неинтерактивный путь держит секреты вне argv: пароль запрашивается без эха, берётся из
+`TESTY_PASSWORD` или подаётся пайпом (`--password-stdin`/`--token-stdin`). Путь внутри
+git-репозитория отклоняется. Запущенная MCP-сессия не подменяет полную конфигурацию
+на ходу, поэтому после смены стенда сессию нужно перезапустить.
 
 Порядок настроек: `TESTY_ENV_FILE` (заменяет всё) → домашний файл → ближайший `.env`
 от рабочего каталога вверх → `.env` рядом с пакетом. Окружение процесса перекрывает
@@ -66,6 +91,7 @@ P=$(ls -d ~/.omp/plugins/cache/plugins/mlg-qa___testy___* | sort -V | tail -1)
 
 | Скилл | Назначение |
 |---|---|
+| `testy-onboarding` | Вводный инструктаж для только что установившего плагин: состояние подключения, точные шаги настройки, короткая карта возможностей, активный профиль и одно следующее действие. Только чтение |
 | `testy-autotest-metadata` | Привязка кейса к автотесту: `auto_name` и project-scoped lifecycle-метки, разрешённые по полному словарю; по явному запросу `manual_unreviewed` → `reviewed`. Одна проверенная запись через `testy_autotest_metadata_sync` |
 | `testy-manual-review` | Ревью ручных записей плана и кейсов: полнота, дизайн-техники, дубли, аналоги, интерактивный список правок. Проектную калибровку даёт внешний каталог правил, без релиза. Метки кейса выводятся как есть, кодовая база не затрагивается |
 | `testy-case-search` | Поиск кейсов по режиму (`manual`/`auto`) или по метке проекта; необязательная сверка привязок кода через `scripts/case_bindings.py` при подтверждённом имени маркера |
@@ -99,11 +125,11 @@ P=$(ls -d ~/.omp/plugins/cache/plugins/mlg-qa___testy___* | sort -V | tail -1)
 Ответ любого инструмента — конверт `{ok, data, meta}`: читайте `structuredContent`
 результата MCP. Python-клиент `testy_mcp.TestyMcpClient` возвращает только `data`.
 
-`TESTY_MCP_PROFILE=core` сужает каталог до 62 инструментов, нужных потребительским
+`TESTY_MCP_PROFILE=core` сужает каталог до 63 инструментов, нужных потребительским
 скиллам; остальные отвечают `unsupported` до обращения к Тейсти. Флаг CLI `--profile`
 перекрывает переменную.
 
-Скиллы вызываются и по имени: `$testy-autotest-metadata`, `$testy-manual-review`,
+Скиллы вызываются и по имени: `$testy-onboarding`, `$testy-autotest-metadata`, `$testy-manual-review`,
 `$testy-case-search`, `$testy-case-contract`, `$testy-review-finish`,
 `$testy-create-skill`, `$testy-plugin-analysis`.
 
@@ -160,7 +186,7 @@ omp -p --auto-approve --cwd . '/skill:testy-create-skill <описание во�
 нормативные правила — в
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Текущий релиз: plugin version — `0.2.83`, package version — `0.2.50`.
+Текущий релиз: plugin version — `0.2.84`, package version — `0.2.51`.
 
 Выпуск: поднять патч плагина (и патч пакета с `uv.lock` для любых изменений в
 `testy-mcp/` вне тестов), добавить запись в `CHANGELOG.md`, пройти

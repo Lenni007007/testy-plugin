@@ -24,8 +24,8 @@ SKILL_NAME = "testy-fixture-op"
 
 READ_ONLY_SKILL = """---
 name: @name@
-description: Shipped by the testy plugin and needs its MCP server. Read one fixture resource and report it. Use when a user asks for the fixture resource.
-compatibility: Requires the testy plugin: its MCP server provides the read tool this skill calls.
+description: 'Shipped by the testy plugin and needs its MCP server. Read one fixture resource and report it. Use when a user asks for the fixture resource.'
+compatibility: 'Requires the testy plugin: its MCP server provides the read tool this skill calls.'
 ---
 
 # Fixture Read
@@ -49,6 +49,8 @@ Read the connection context with `testy_config` first. If `configured` is `false
 
 ## Output
 
+Report in Russian, quoting the tool payload verbatim.
+
 ```
 {"status":"verified"}
 ```
@@ -64,8 +66,8 @@ Read the connection context with `testy_config` first. If `configured` is `false
 
 WRITE_SKILL = """---
 name: @name@
-description: Shipped by the testy plugin and needs its MCP server. Set the fixture status of one case in a single verified write. Use when a user asks to set the fixture status.
-compatibility: Requires the testy plugin: its MCP server provides the read and write tools this skill calls.
+description: 'Shipped by the testy plugin and needs its MCP server. Set the fixture status of one case in a single verified write. Use when a user asks to set the fixture status.'
+compatibility: 'Requires the testy plugin: its MCP server provides the read and write tools this skill calls.'
 ---
 
 # Fixture Op
@@ -91,6 +93,8 @@ Read the connection context with `testy_config` first. If `configured` is `false
 
 ## Output
 
+Report in Russian, quoting the tool payload verbatim.
+
 ```
 {"status":"verified"}
 ```
@@ -109,8 +113,8 @@ Read the connection context with `testy_config` first. If `configured` is `false
 
 CONTRIBUTOR_SKILL = """---
 name: @name@
-description: Repository tooling for the testy plugin source. Inspect one fixture surface of the checkout and report it. Use when a developer asks for the fixture surface.
-compatibility: Requires the testy-plugin source repository: the checkout with testy-mcp/.
+description: 'Repository tooling for the testy plugin source. Inspect one fixture surface of the checkout and report it. Use when a developer asks for the fixture surface.'
+compatibility: 'Requires the testy-plugin source repository: the checkout with testy-mcp/.'
 disable-model-invocation: true
 ---
 
@@ -133,6 +137,8 @@ HTTP endpoint, and no MCP session.
 2. Print the report.
 
 ## Output
+
+Report in Russian, quoting the tool payload verbatim.
 
 ```
 {"status":"verified"}
@@ -730,18 +736,68 @@ class CatalogTests(GateTestCase):
 
         self.assertEqual(os.environ.get("TESTY_ENV_FILE"), previous)
 
-    def test_parse_frontmatter_reads_the_three_fields(self) -> None:
+    def write_frontmatter(self, block: str) -> Path:
         path = self.root / "SKILL.md"
-        path.write_text(
-            "---\nname: testy-x\ndescription: value: with colon\ncompatibility: Requires the testy plugin: y\n---\n\nbody\n",
-            encoding="utf-8",
+        path.write_text(f"---\n{block}---\n\nbody\n", encoding="utf-8")
+        return path
+
+    def test_parse_frontmatter_reads_the_three_fields(self) -> None:
+        path = self.write_frontmatter(
+            "name: testy-x\n"
+            "description: 'Shipped by the testy plugin: one read.'\n"
+            "compatibility: 'Requires the testy plugin: its MCP server.'\n"
         )
 
         fields = skill_gate.parse_frontmatter(path)
 
         self.assertEqual(fields["name"], "testy-x")
-        self.assertEqual(fields["description"], "value: with colon")
-        self.assertEqual(fields["compatibility"], "Requires the testy plugin: y")
+        self.assertEqual(fields["description"], "Shipped by the testy plugin: one read.")
+        self.assertEqual(fields["compatibility"], "Requires the testy plugin: its MCP server.")
+
+    def test_parse_frontmatter_rejects_an_unquoted_colon_scalar(self) -> None:
+        path = self.write_frontmatter("name: testy-x\ndescription: Shipped by the plugin: one read.\n")
+
+        with self.assertRaisesRegex(ValueError, "colon followed by a space"):
+            skill_gate.parse_frontmatter(path)
+
+    def test_parse_frontmatter_rejects_an_unclosed_quote(self) -> None:
+        path = self.write_frontmatter("name: testy-x\ndescription: 'Shipped by the plugin.\n")
+
+        with self.assertRaisesRegex(ValueError, "never closes"):
+            skill_gate.parse_frontmatter(path)
+
+    def test_parse_frontmatter_decodes_escaped_single_quotes(self) -> None:
+        path = self.write_frontmatter("name: testy-x\ndescription: 'the project''s dictionary'\n")
+
+        self.assertEqual(skill_gate.parse_frontmatter(path)["description"], "the project's dictionary")
+
+    def test_parse_frontmatter_reads_a_double_quoted_scalar(self) -> None:
+        path = self.write_frontmatter('name: testy-x\ndescription: "a: b"\n')
+
+        self.assertEqual(skill_gate.parse_frontmatter(path)["description"], "a: b")
+
+    def test_parse_frontmatter_rejects_a_duplicate_field(self) -> None:
+        path = self.write_frontmatter("name: testy-x\nname: testy-y\n")
+
+        with self.assertRaisesRegex(ValueError, "declared twice"):
+            skill_gate.parse_frontmatter(path)
+
+    def test_every_shipped_skill_frontmatter_parses_as_yaml(self) -> None:
+        roots = sorted((REPO_ROOT / "skills").glob("*/SKILL.md"))
+        self.assertGreaterEqual(len(roots), 8)
+
+        for path in roots:
+            with self.subTest(skill=path.parent.name):
+                fields = skill_gate.parse_frontmatter(path)
+                self.assertEqual(fields["name"], path.parent.name)
+                self.assertTrue(fields["description"].startswith((
+                    "Shipped by the testy plugin and needs its MCP server.",
+                    "Repository tooling for the testy plugin source.",
+                )))
+                self.assertTrue(fields["compatibility"].startswith((
+                    "Requires the testy plugin:",
+                    "Requires the testy-plugin source repository:",
+                )))
 
 
 class DraftGateTests(GateTestCase):
@@ -771,8 +827,8 @@ class DraftGateTests(GateTestCase):
         self.build("skill-only")
         self.edit(
             f"skills/{SKILL_NAME}/SKILL.md",
-            "compatibility: Requires the testy plugin: its MCP server provides the read tool this skill calls.",
-            "compatibility: Requires the testy plugin: its MCP server provides the read tool this skill calls.\n"
+            "compatibility: 'Requires the testy plugin: its MCP server provides the read tool this skill calls.'",
+            "compatibility: 'Requires the testy plugin: its MCP server provides the read tool this skill calls.'\n"
             "disable-model-invocation: false",
         )
 
@@ -782,8 +838,8 @@ class DraftGateTests(GateTestCase):
         self.build("skill-only", skill_template=CONTRIBUTOR_SKILL)
         self.edit(
             f"skills/{SKILL_NAME}/SKILL.md",
-            "description: Repository tooling for the testy plugin source.",
-            "description: Shipped by the testy plugin and needs its MCP server.",
+            "description: 'Repository tooling for the testy plugin source.",
+            "description: 'Shipped by the testy plugin and needs its MCP server.",
         )
 
         self.assertIn("description must start with 'Repository tooling for the testy plugin source.'", self.errors("skill-only"))
@@ -867,12 +923,36 @@ class DraftGateTests(GateTestCase):
 
         self.assertIn("unsupported sections: Extra Notes", self.errors("skill-only"))
 
+    def test_draft_blocks_a_consumer_skill_without_the_russian_output_rule(self) -> None:
+        """Пользовательский вывод скилла обязан быть русским: без этого модель переводит пути"""
+
+        self.build("skill-only")
+        self.edit(
+            f"skills/{SKILL_NAME}/SKILL.md",
+            "Report in Russian, quoting the tool payload verbatim.\n\n",
+            "",
+        )
+
+        self.assertIn("must require the user-facing answer in Russian", self.errors("skill-only"))
+
+    def test_draft_allows_a_contributor_skill_without_the_russian_output_rule(self) -> None:
+        """Contributor-скилл — инструмент разработчика, его вывод остаётся английским"""
+
+        self.build("skill-only", skill_template=CONTRIBUTOR_SKILL)
+        self.edit(
+            f"skills/{SKILL_NAME}/SKILL.md",
+            "Report in Russian, quoting the tool payload verbatim.\n\n",
+            "",
+        )
+
+        self.assertEqual(self.report("skill-only").errors, [])
+
     def test_draft_blocks_a_non_canonical_frontmatter_field(self) -> None:
         self.build("skill-only")
         self.edit(
             f"skills/{SKILL_NAME}/SKILL.md",
-            "compatibility: Requires the testy plugin: its MCP server provides the read tool this skill calls.",
-            "compatibility: Requires the testy plugin: its MCP server provides the read tool this skill calls.\nlicense: MIT",
+            "compatibility: 'Requires the testy plugin: its MCP server provides the read tool this skill calls.'",
+            "compatibility: 'Requires the testy plugin: its MCP server provides the read tool this skill calls.'\nlicense: MIT",
         )
 
         self.assertIn("unsupported fields: license", self.errors("skill-only"))
@@ -1256,6 +1336,24 @@ class CommandLineTests(GateTestCase):
 
         self.assertEqual(returncode, 1)
         self.assertIn("matching pairs", payload["errors"][0])
+
+    def test_check_command_allows_a_runtime_change_without_a_tool_pair(self) -> None:
+        """Runtime-правка без нового инструмента остаётся mcp-extension, а не блокируется
+
+        AGENTS.md требует mcp-extension для любого изменения `testy-mcp/` вне тестов, а
+        правка общей инструкции инструмент не добавляет. Пара `--tool`/`--capability`
+        тогда не называет ни одной поверхности, но scope и его повышения версий остаются.
+        """
+
+        self.build("mcp-extension")
+
+        returncode, payload = self._run(
+            self.root, "--skill", SKILL_NAME, "--scope", "mcp-extension", "--phase", "draft"
+        )
+
+        self.assertEqual(payload["errors"], [])
+        self.assertEqual(returncode, 0)
+        self.assertIn("mcp-surfaces", payload["checks"])
 
     def test_check_command_blocks_a_root_outside_the_source_checkout(self) -> None:
         outside = self.root / "installed-copy"

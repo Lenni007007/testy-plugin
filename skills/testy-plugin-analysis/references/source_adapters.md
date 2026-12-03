@@ -17,6 +17,25 @@ Every adapter answers six questions and records the answer in `manifest.json`:
 
 No adapter may claim a field it cannot read. A guessed timestamp, a synthesized result, or an inferred error is worse than a recorded gap.
 
+## OMP session files
+
+OMP writes one JSONL record per fact under its agent directory:
+`~/.omp/agent/sessions/<project-slug>/<timestamp>_<session-id>.jsonl`. The shape is
+`{"type": "session", "id": ...}` once, then `message` records whose `message.content`
+is an array of `text` / `thinking` / `toolCall` blocks, `toolResult` records carrying
+`toolCallId`, `toolName`, and `isError`, and `custom` records typed by `customType`
+(`tool_execution_start` carries `data.toolName`, `data.args`, `data.toolCallId`).
+
+`normalize_events.py` detects this shape (a `session` record with an id plus at least one
+`message` record with a nested `message` object) and flattens it before the generic pass,
+so an OMP run yields real `tool_call` / `tool_result` events with a linked call id. Two
+limits are recorded in the manifest: one call appears both as an assistant `toolCall`
+block and as `tool_execution_start`, and the block wins, so the event is written once;
+thinking blocks are dropped, because they are not tool activity. A host that mounts MCP
+tools as shell commands (`mcp__<server>_<tool>`) records the Testy call inside a `bash`
+command string — `summary.json` reports those under `mcp_tools`, keyed by the Testy tool
+name, so a session that used the MCP surface is never counted as unused.
+
 ## Host session history
 
 The only portable rule is that the host owns its history. Each host exposes it differently, and none exposes a cross-vendor schema.

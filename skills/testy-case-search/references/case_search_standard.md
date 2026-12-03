@@ -11,7 +11,11 @@ These facts define the implementation; do not re-derive them from inference:
 - Pass the actual uniquely resolved project label name to `testy_case_list`, and report the resolved `{id,name}` entries as `labels_resolved`. A name or numeric `id` from another project is unknown in the selected project and fails with `not_found` before any case lookup, so an absent id is never a silently empty page.
 - several labels are combined as a **union (OR)**, so the filter cannot express "has this label and not that label"; select by one label and filter the returned `labels` of each case;
 - pagination depends on the mode: the plain case list is upstream, so `next_page` is a full URL and the scan stops when it is empty; a list sliced locally for `search_case_insensitive` or `archived_only` returns `next_page` as the next page number, so repeat the same filters with that number and stop on `null`;
-- `page_size` is capped at `200`;
+- `page_size` is capped at `200`, but a full case payload is large: one page of 200 cases with long text
+  reached about 565 KB. When the host mounts the tools as shell commands and folds a large stdout, the
+  truncation notice lands inside the JSON and parsing fails. Read cases in small pages (about 20) with the
+  `fields` projection, or through the native MCP call rather than a shell command; a parse error caused by
+  a folded payload is a reading defect, not an empty or failed result;
 - a case payload has no author field; the creator comes from `testy_case_history`, where the entry with `action == "Created"` carries `user.username`;
 - no tool returns the authenticated login, and a skill never reads `.env`, the home settings file, or environment variables: the current user's login is a request input.
 - `search` по умолчанию сопоставляет имя регистрозависимо; `search_case_insensitive=true` включает Unicode-регистронезависимое сопоставление и нормализацию `ё`/`е` с сохранением пагинации;

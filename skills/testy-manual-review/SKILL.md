@@ -1,7 +1,7 @@
 ---
 name: testy-manual-review
-description: Shipped by the testy plugin and needs its MCP server. Read and review one manual Testy plan-test record or testcase. Use when a user asks to inspect one review record, assess test-design quality, or compare a case with analogous cases for other entities, pages, or project-specific variants. The bundle does not provide a plan-wide or project-wide comment list.
-compatibility: Requires the testy plugin: its MCP server provides the testy_* tools this skill calls.
+description: 'Shipped by the testy plugin and needs its MCP server. Read and review one manual Testy plan-test record or testcase. Use when a user asks to inspect one review record, assess test-design quality, or compare a case with analogous cases for other entities, pages, or project-specific variants. The bundle does not provide a plan-wide or project-wide comment list.'
+compatibility: 'Requires the testy plugin: its MCP server provides the testy_* tools this skill calls.'
 ---
 
 # Testy Manual Review
@@ -63,7 +63,7 @@ When reporting a manual testcase link, build it from the resolved IDs and the co
 
 ## Output
 
-Use the exact report layout defined by the resolved review standard, including the case labels, plan comparison, analog comparison, findings, the conclusion, and the interactive fix-selection prompt. If the resolved standard omits a layout, use the bundled `references/review_standard.md` layout. Do not add a service preamble.
+Report in Russian. Use the exact report layout defined by the resolved review standard, including the case labels, plan comparison, analog comparison, findings, the conclusion, and the interactive fix-selection prompt. If the resolved standard omits a layout, use the bundled `references/review_standard.md` layout. Do not add a service preamble.
 
 ## Rules
 

@@ -1,7 +1,7 @@
 ---
 name: testy-create-skill
-description: Repository tooling for the testy plugin source. Turn one user request into one shipped Testy capability — a consumer skill and, only when the current catalog cannot serve the request, the minimal extension of the single testy-mcp server — and carry it through the machine gates to a release commit and an annotated tag. Use when a request must become a shipped Testy capability, or when an existing MCP surface must grow one.
-compatibility: Requires the testy-plugin source repository: the git checkout with testy-mcp/, plus uv, git, and Python 3.12 for the repository checks.
+description: 'Repository tooling for the testy plugin source. Turn one user request into one shipped Testy capability — a consumer skill and, only when the current catalog cannot serve the request, the minimal extension of the single testy-mcp server — and carry it through the machine gates to a release commit and an annotated tag. Use when a request must become a shipped Testy capability, or when an existing MCP surface must grow one.'
+compatibility: 'Requires the testy-plugin source repository: the git checkout with testy-mcp/, plus uv, git, and Python 3.12 for the repository checks.'
 disable-model-invocation: true
 ---
 

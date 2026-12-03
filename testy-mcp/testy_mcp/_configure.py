@@ -22,6 +22,7 @@ SETTING_FIELDS = (
     "TESTY_PASSWORD",
     "TESTY_API_TOKEN",
 )
+SECRET_FIELDS = ("TESTY_PASSWORD", "TESTY_API_TOKEN")
 
 
 def _target_path(explicit: str | None) -> Path:
@@ -111,6 +112,82 @@ def _replace_atomically(path: Path, content: str) -> None:
     path.chmod(0o600)
 
 
+def existing_values(path: Path) -> dict[str, str]:
+    """Читает уже записанные настройки, чтобы смена одного поля не требовала остальных
+
+    Смена стенда — это обычно одна строка `TESTY_URL`. Прежний `configure` требовал
+    заново вводить логин и пароль, потому что собирал значения только из argv и
+    окружения, и человек уходил править файл руками. Здесь файл становится
+    источником значений по умолчанию: переданное явно перекрывает его.
+    """
+
+    if not path.is_file() or path.is_symlink():
+        return {}
+    return {
+        name: value
+        for name, value in dotenv_values(path).items()
+        if name in SETTING_FIELDS and value
+    }
+
+
+def merge_existing(values: dict[str, str], path: Path) -> dict[str, str]:
+    """Дополняет недостающие значения из существующего файла, не перетирая переданные"""
+
+    merged = dict(values)
+    previous = existing_values(path)
+    for name in SETTING_FIELDS:
+        if not merged.get(name) and previous.get(name):
+            merged[name] = previous[name]
+    return merged
+
+
+def setting_values(content: str) -> dict[str, str]:
+    """Читает непустые TESTY_*-настройки из текста файла, не трогая окружение"""
+
+    values: dict[str, str] = {}
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.partition("=")
+        name = name.strip()
+        if name in SETTING_FIELDS and value.strip():
+            values[name] = value.strip()
+    return values
+
+
+def redact_content(content: str) -> str:
+    """Скрывает значения секретов в содержимом файла перед печатью
+
+    `settings --print` показывает файл, чтобы человек понял, что заполнить, но
+    пароль и токен уже лежат в нём: печать их в чат или лог равна утечке.
+    """
+
+    lines: list[str] = []
+    for raw_line in content.splitlines():
+        name, separator, _ = raw_line.partition("=")
+        if separator and name.strip() in SECRET_FIELDS:
+            lines.append(f"{name}=<set>" if raw_line.partition("=")[2].strip() else f"{name}=")
+        else:
+            lines.append(raw_line)
+    return "\n".join(lines) + ("\n" if content.endswith("\n") else "")
+
+
+def is_configured(values: dict[str, str]) -> bool:
+    """Сообщает, заполнены ли минимальные настройки: адрес, проект и способ входа"""
+
+    has_auth = bool(values.get("TESTY_API_TOKEN")) or bool(
+        values.get("TESTY_USERNAME") and values.get("TESTY_PASSWORD")
+    )
+    return bool(values.get("TESTY_URL")) and bool(values.get("TESTY_PROJECT_ID")) and has_auth
+
+
+def template_path(path: Path) -> str:
+    """Возвращает готовую команду, которая открывает файл настроек в редакторе"""
+
+    return f"${{EDITOR:-vi}} {path}"
+
+
 def write_settings(values: dict[str, str], *, target: str | None = None) -> Path:
     """Проверяет значения и записывает их в файл настроек Testy"""
 
@@ -118,6 +195,29 @@ def write_settings(values: dict[str, str], *, target: str | None = None) -> Path
     _validated(values, path)
     _replace_atomically(path, _render(values, path))
     return path
+
+
+def ensure_settings_file(target: str | None = None) -> tuple[Path, bool]:
+    """Создаёт файл настроек из шаблона, если его нет, и сообщает, был ли он создан"""
+
+    path = _target_path(target)
+    inside = _inside_repository(path)
+    if inside is not None:
+        raise TestyError(
+            "configuration_error",
+            f"Refusing a settings file inside the repository ({inside}); pass a path outside it",
+            operation="settings",
+        )
+    if path.exists():
+        if path.is_symlink() or not path.is_file():
+            raise TestyError(
+                "configuration_error",
+                "Settings path must be a regular file",
+                operation="settings",
+            )
+        return path, False
+    _replace_atomically(path, transport.SETTINGS_TEMPLATE)
+    return path, True
 
 
 def _probe(config: TestyConfig) -> dict[str, object]:
@@ -170,10 +270,12 @@ def describe(config: TestyConfig, *, path: Path | None = None) -> dict[str, obje
 
     loaded = Path(path) if path is not None else transport.LOADED_ENV_FILE
     mode = stat.S_IMODE(loaded.stat().st_mode) if loaded and loaded.is_file() else None
+    target = loaded or transport.HOME_CONFIG_PATH
     return {
         "settings_file": str(loaded) if loaded else None,
         "settings_path": str(loaded) if loaded else None,
         "file_exists": loaded.is_file() if loaded else None,
+        "edit_command": template_path(target),
         "setup_command": transport.setup_command(),
         "file_mode": f"{mode:04o}" if mode is not None else None,
         "file_permissions_ok": mode is None or mode & 0o077 == 0,
@@ -193,7 +295,7 @@ def live_check(config: TestyConfig | None = None) -> dict[str, object]:
         return {
             "ok": False,
             "code": "configuration_error",
-            "message": "Fill the missing settings first",
+            "message": "Сначала заполните недостающие настройки",
             "missing": missing_fields(settings),
             "help": transport.setup_help(),
         }

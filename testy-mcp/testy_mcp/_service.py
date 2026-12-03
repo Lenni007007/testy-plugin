@@ -76,6 +76,42 @@ LIFECYCLE_ROLE_ALIASES: dict[str, tuple[str, ...]] = {
 RECONCILABLE_ERROR_CODES = {"upstream_error", "rate_limited"}
 
 
+def _first_message(settings: Any) -> str:
+    """Готовит стартовое сообщение пользователю по-русски: оно приходит в первом же ответе
+
+    Инструкции сервера требуют открыть первый ответ состоянием интеграции, но модель
+    иначе пересказывает их своими словами и теряет точные пути. Готовая русская строка
+    убирает пересказ: её достаточно вставить в ответ, ничего не додумывая. Язык задан
+    здесь, а не в промпте модели: плагин отдаёт пользовательский текст по-русски.
+    """
+
+    template = transport.HOME_CONFIG_PATH
+    if not settings.configured:
+        missing = ", ".join(
+            name
+            for name, present in (
+                ("TESTY_URL", bool(settings.base_url)),
+                ("TESTY_PROJECT_ID", bool(settings.project_id)),
+                ("TESTY_USERNAME/TESTY_PASSWORD или TESTY_API_TOKEN", settings.auth_mode != "none"),
+            )
+            if not present
+        )
+        return (
+            f"Тейсти ещё не подключён — не хватает: {missing}. "
+            f"Откройте {template} в любом редакторе и заполните TESTY_URL, TESTY_PROJECT_ID "
+            f"и TESTY_USERNAME с TESTY_PASSWORD (вместо пары можно указать TESTY_API_TOKEN), "
+            "затем перезапустите сессию. Файл создаётся с шаблоном при первом старте и не "
+            "принимается внутри git-репозитория."
+        )
+    project = f"проект {settings.project_id}" if settings.project_id else "проект по умолчанию не задан"
+    auth = {"password": "логин и пароль", "token": "API-токен"}.get(settings.auth_mode, settings.auth_mode)
+    return (
+        f"Тейсти подключён: {settings.base_url} ({auth}), {project}. "
+        "Доступны кейсы, планы и их записи, результаты, сьюты, метки, статусы, комментарии, "
+        "вложения, пользователи и доступ — как инструменты MCP, плюс поставляемые скиллы."
+    )
+
+
 def _reference_ids(items: Iterable[Any] | None) -> list[Any]:
     """Возвращает идентификаторы ссылочных сущностей без пустых значений"""
 
@@ -895,6 +931,7 @@ class TestyService:
                 )
                 if not present
             ],
+            "first_message": _first_message(settings),
         }
 
     def _route_fingerprint(self) -> dict[str, Any]:
@@ -1470,21 +1507,6 @@ class TestyService:
             )
         return list(value)
 
-
-    @staticmethod
-    def _attachment_ids(value: Any) -> list[int]:
-        """Проверяет и нормализует список идентификаторов вложений"""
-
-        if not isinstance(value, list) or any(
-            not isinstance(item, int) or isinstance(item, bool) or item < 1 for item in value
-        ):
-            raise TestyError(
-                "validation_error",
-                "Step attachments must be a list of positive ids",
-                operation="case_update",
-            )
-        return list(value)
-
     @classmethod
     def _step_attachment_patch(cls, value: Any) -> list[int] | None:
         """Преобразует режим вложений шага в список идентификаторов"""
@@ -1894,6 +1916,27 @@ class TestyService:
             "verification_status": "verified" if after.get("is_archive") is False else "mismatch",
             "response": response,
         }
+
+    @staticmethod
+    def _require_selection(payload: dict[str, Any], *, operation: str) -> None:
+        """Запрещает пустую выборку, которую upstream трактует как «весь сьют»
+
+        `included_cases: []` без поверхностного выбора (`select_all`) означает у
+        Testy весь текущий сьют: одна пустая правка копирует или добавляет все
+        кейсы сьюта. Такое намерение нельзя вывести из пустого списка, поэтому
+        вызов останавливается до запроса с явным кодом.
+        """
+
+        cases = payload.get("included_cases")
+        if payload.get("select_all") is True:
+            return
+        if isinstance(cases, list) and cases:
+            return
+        raise TestyError(
+            "validation_error",
+            "An empty included_cases selects the whole suite upstream; list the case ids or pass select_all",
+            operation=operation,
+        )
 
     @staticmethod
     def _confirm(resource_id: int, confirmation: str) -> None:
@@ -2619,15 +2662,60 @@ class TestyService:
         expected_case_ids: list[int],
         confirmation: str,
     ) -> dict[str, Any]:
-        """Добавляет кейсы в план с сохранением текущего состава"""
+        """Добавляет кейсы в план с сохранением текущего состава
 
-        return self._plan_cases_change(
-            plan_id,
-            case_ids,
-            mode="add",
-            expected_case_ids=expected_case_ids,
-            confirmation=confirmation,
-        )
+        Аддитивная запись идёт маршрутом add-to-testplans, а не PATCH состава:
+        PATCH заменяет членство целиком и теряет чужие добавления. Маршрут требует
+        `current_suite` — сьют, из которого идёт выбор, — поэтому кейсы группируются
+        по их собственным сьютам и на каждый сьют уходит один запрос.
+        """
+
+        plan = self.plan_get(plan_id)
+        project_id = int(plan["project"])
+        current = self._plan_direct_case_ids(plan_id, project_id)
+        self._confirm(plan_id, confirmation)
+        self._assert_expected_cases(current, expected_case_ids, plan_id)
+        requested = {int(item) for item in case_ids}
+        missing = sorted(requested - current)
+        if not missing:
+            return {
+                "id": plan_id,
+                "before_case_ids": sorted(current),
+                "after_case_ids": sorted(current),
+                "added_case_ids": [],
+                "verification_status": "verified",
+            }
+        grouped: dict[Any, list[int]] = {}
+        for case_id in missing:
+            case = self.case_get(case_id)
+            suite = case.get("suite") if isinstance(case, dict) else None
+            suite_id = suite.get("id") if isinstance(suite, dict) else suite
+            grouped.setdefault(suite_id, []).append(case_id)
+        absent = [suite_id for suite_id in grouped if suite_id is None]
+        if absent:
+            raise TestyError(
+                "validation_error",
+                "Every case needs a suite: Testy requires current_suite to add cases to a plan",
+                operation="case_add_to_plans",
+            )
+        after = current
+        for suite_id, members in grouped.items():
+            self.client.request(
+                "POST",
+                EPs.cases_add_to_testplans,
+                json={"project": project_id, "current_suite": suite_id, "included_cases": sorted(members), "test_plans": [plan_id]},
+                operation="case_add_to_plans",
+            )
+            after = self._plan_direct_case_ids(plan_id, project_id)
+            if not set(members) <= after:
+                break
+        return {
+            "id": plan_id,
+            "before_case_ids": sorted(current),
+            "after_case_ids": sorted(after),
+            "added_case_ids": sorted(after - current),
+            "verification_status": "verified" if current <= after and requested <= after else "mismatch",
+        }
 
     def plan_cases_remove(
         self, plan_id: int, case_ids: list[int], *, expected_case_ids: list[int], confirmation: str
@@ -3235,6 +3323,7 @@ class TestyService:
                 "confirmation must equal the plan id",
                 operation="case_add_to_plans",
             )
+        self._require_selection(payload, operation="case_add_to_plans")
         plan = self.plan_get(plan_id)
         project_id = int(plan["project"])
         current = self._plan_direct_case_ids(plan_id, project_id)
@@ -3271,8 +3360,14 @@ class TestyService:
         }
 
     def case_bulk_copy(self, payload: dict[str, Any], *, include_suite_tree: bool = False) -> dict[str, Any]:
-        """Копирует выбранные кейсы и подтверждает каждую копию чтением"""
+        """Копирует выбранные кейсы и подтверждает каждую копию чтением
 
+        Пустая выборка — это не «все»: upstream в этом случае копирует целиком
+        текущий сьют, поэтому пустой `included_cases` без поверхностного выбора
+        останавливается до запроса.
+        """
+
+        self._require_selection(payload, operation="case_bulk_copy")
         endpoint = EPs.cases_bulk_copy_tree if include_suite_tree else EPs.cases_bulk_copy
         response = self.client.request("POST", endpoint, json=payload, operation="case_bulk_copy")
         copies = response if isinstance(response, list) else []

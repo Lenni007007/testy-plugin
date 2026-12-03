@@ -57,8 +57,9 @@ def configuration_hint() -> str:
     """Перечисляет места поиска настроек и подсказывает, куда их вписать"""
 
     return (
-        f"Searched: TESTY_ENV_FILE, {HOME_CONFIG_PATH}, nearest .env from {Path.cwd()}, {PACKAGE_ROOT / '.env'}. "
-        f"Run `testy-mcp-server configure` to write {HOME_CONFIG_PATH}, or set TESTY_ENV_FILE."
+        f"Искали: TESTY_ENV_FILE, {HOME_CONFIG_PATH}, ближайший .env от {Path.cwd()}, {PACKAGE_ROOT / '.env'}. "
+        f"Откройте {HOME_CONFIG_PATH} в любом редакторе (файл создаётся с шаблоном при первом старте) "
+        "или задайте TESTY_ENV_FILE, указав свой файл."
     )
 
 
@@ -91,13 +92,16 @@ def setup_help() -> str:
     """
 
     launcher = launcher_command()
+    edit = f"${{EDITOR:-vi}} {HOME_CONFIG_PATH}"
     return (
-        "Testy credentials are not configured. Ask the user to run one of these, then retry:\n"
-        f"  {launcher} configure --url https://<testy-host> --project-id <id> --username <login>\n"
-        f"  TESTY_API_TOKEN=<token> {launcher} configure --url https://<testy-host> --project-id <id>\n"
-        f"  echo <token> | {launcher} configure --token-stdin --url https://<testy-host> --project-id <id>\n"
-        f"Then verify with `{launcher} doctor --live`. The file is written to {HOME_CONFIG_PATH} with 0600; "
-        "never place it inside a repository."
+        "Тейсти не настроен. Выполните ОДНО из этого, затем повторите запрос:\n"
+        f"  откройте файл настроек и заполните TESTY_URL, TESTY_PROJECT_ID, TESTY_USERNAME, TESTY_PASSWORD:\n"
+        f"    {edit}\n"
+        f"  либо выполните `{launcher} settings` — команда создаст файл и откроет редактор;\n"
+        f"  либо положите .env с теми же именами в рабочий каталог.\n"
+        f"  либо подайте токен пайпом: `{launcher} configure --token-stdin --url https://<адрес-стенда> --project-id <id>`.\n"
+        f"Затем проверьте командой `{launcher} doctor --live`. Файл настроек — {HOME_CONFIG_PATH}, права 0600; "
+        "не кладите его внутрь репозитория и не передавайте секрет в argv."
     )
 
 

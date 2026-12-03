@@ -44,19 +44,45 @@ and every call that needs HTTP returns `configuration_error` with a ready-to-run
 `help`. Nothing else breaks.
 
 Claude Code asks for values itself (`userConfig` in `.claude-plugin/plugin.json`,
-secrets in its credential store). Gemini CLI fills declared `settings`. For every other
-host, write the per-user settings file:
+secrets in its credential store). Gemini CLI fills declared `settings`. Every other host
+reads a plain settings file, and there are two ways to feed it.
+
+**Edit the file (default).** The file is `~/.config/testy/plugin.env`, mode `0600`,
+created with a commented template on the first start. Open it and fill four lines:
+
+```bash
+$EDITOR ~/.config/testy/plugin.env      # or: testy-mcp-server settings
+```
+
+```dotenv
+TESTY_URL=https://testy.example
+TESTY_PROJECT_ID=13
+TESTY_USERNAME=qa
+TESTY_PASSWORD=secret
+```
+
+Use `TESTY_API_TOKEN` instead of `TESTY_USERNAME`/`TESTY_PASSWORD` for a token-based
+instance. Other keys (`TESTY_ENV_FILE`, `TESTY_MCP_PROFILE`, `TESTY_VERIFY_SSL`,
+`TESTY_API_TIMEOUT`, `TESTY_PAGE_SIZE`, `TESTY_REVIEW_CALIBRATION`) are optional, and a
+hand-kept key survives every later write.
+
+**Project `.env`.** A `.env` in the working directory (or any parent) configures that
+repository without touching the home file — useful when projects point at different
+stands.
+
+Changing one field needs one field: `configure --url ...` reuses the stored login and
+password (or the stored token) unless new credentials are passed explicitly.
 
 ```bash
 P=$(ls -d ~/.omp/plugins/cache/plugins/mlg-qa___testy___* | sort -V | tail -1)
-"$P/bin/testy-mcp-server" configure --url https://testy.example --project-id 13 --username <login>
+"$P/bin/testy-mcp-server" configure --url https://new-stand.example --project-id 17
 "$P/bin/testy-mcp-server" doctor --live     # exit 0 and authenticated: true
 ```
 
-The password is prompted without echo, taken from `TESTY_PASSWORD`, or piped from a
-secret manager (`--password-stdin`/`--token-stdin`). The file is
-`~/.config/testy/plugin.env`, mode `0600`, and is refused inside a git repository.
-Secrets never go into argv.
+The non-interactive path keeps secrets out of argv: the password is prompted without
+echo, taken from `TESTY_PASSWORD`, or piped with `--password-stdin`/`--token-stdin`. The
+file is refused inside a git repository. A running MCP session does not hot-swap a
+complete configuration, so restart the session after changing the stand.
 
 Settings resolution: `TESTY_ENV_FILE` (replaces everything) → the home file → the nearest
 `.env` from the working directory upwards → `.env` next to the package. Process
@@ -66,6 +92,7 @@ environment overrides any file.
 
 | Skill | Purpose |
 |---|---|
+| `testy-onboarding` | Brief a user who just installed the plugin: connection state, the exact setup steps when Testy is not reachable, a short map of what the plugin does, the active profile, and one next action. Read-only |
 | `testy-autotest-metadata` | Bind one case to its autotest: `auto_name` plus project-scoped lifecycle labels resolved against the full label dictionary, and on explicit request `manual_unreviewed` → `reviewed`. One verified write via `testy_autotest_metadata_sync` |
 | `testy-manual-review` | Review manual plan-test records or testcases: completeness, design techniques, duplicates, analogues, an interactive list of fixes. An external rules directory supplies project calibration without a release. Case labels are reported as-is; the codebase is not touched |
 | `testy-case-search` | Find cases by mode (`manual`/`auto`) or by a project label; optional code-binding cross-check through `scripts/case_bindings.py` when the marker name is confirmed |
@@ -79,7 +106,7 @@ Consumer skills need only the plugin. Maintainer skills operate on this checkout
 stay inside it. General engineering guides and consumer-specific procedures are not
 distributed here.
 
-Skills are also invoked directly by name: `$testy-capabilities`, `$testy-autotest-metadata`,
+Skills are also invoked directly by name: `$testy-onboarding`, `$testy-capabilities`, `$testy-autotest-metadata`,
 `$testy-manual-review`, `$testy-case-search`, `$testy-case-contract`,
 `$testy-review-finish`, `$testy-create-skill`, `$testy-plugin-analysis`.
 
@@ -100,7 +127,7 @@ never a first match.
 Every response is the `{ok, data, meta}` envelope; read `structuredContent` of the MCP
 result. The Python client `testy_mcp.TestyMcpClient` returns `data` alone.
 
-`TESTY_MCP_PROFILE=core` narrows the catalog to the 62 tools the consumer skills need;
+`TESTY_MCP_PROFILE=core` narrows the catalog to the 63 tools the consumer skills need;
 everything else answers `unsupported` before reaching Testy. The CLI flag `--profile`
 wins over the variable.
 
@@ -157,7 +184,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.83`, package version — `0.2.50`.
+Current release: plugin version — `0.2.84`, package version — `0.2.51`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

@@ -52,7 +52,7 @@ The caller-named output directory contains exactly these files:
 | --- | --- |
 | `manifest.json` | format version, generated_at, session, focus, window, one source row per adapter, checkout and installed versions, redaction counts, script versions |
 | `events.jsonl` | one normalized event per line, redacted |
-| `summary.json` | counts, error rates, repeats, retries, unsupported calls, coverage |
+| `summary.json` | counts, error rates, repeats, retries, unsupported calls, `mcp_tools` (Testy MCP calls, including those issued as host shell commands), coverage |
 | `report.md` | the rendered report described below |
 
 `manifest.json`:

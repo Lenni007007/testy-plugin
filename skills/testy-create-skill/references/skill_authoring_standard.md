@@ -114,6 +114,20 @@ This canon is the consumer canon: it exists because a consumer skill reaches Tes
 - A read-only skill uses only tools annotated `readOnlyHint=true`.
 - Long standards, checklists, tables, and output formats live in `references/` and are referenced from `SKILL.md`, never inlined.
 
+### Language of the user-facing output
+
+Every consumer skill answers the user in **Russian**. That is the plugin's product language: the
+user-facing text the server already returns — `first_message`, `help`, `configuration_hint` — is
+Russian, and a skill that answers in another language forces the model to translate it and lose the
+exact paths and commands. The skill states this once in `## Output`, with the sentence
+`in Russian` (for example `Report in Russian, shaped by ...`), and then keeps the report layout.
+
+The Russian rule covers the prose the agent writes for the user, not the values it passes or reads:
+tool names, argument names, field names, status codes, error codes, commands, paths, IDs, and every
+tool payload stay exactly as the tools return them. A JSON envelope, a label name, or a command line
+inside the answer is never translated. A contributor skill is exempt: its output is repository
+tooling for the maintainer, and it is English like the rest of the source.
+
 ### Inputs, paths, and assets
 
 - Every input and every ambiguity is named explicitly; a missing value is asked for, never guessed or defaulted.
@@ -200,7 +214,7 @@ A check applies to both classes unless the row says otherwise. `--repo-root` mus
 | `versions` | plugin patch raised by exactly 1, plugin and marketplace identity equal, `skill-only` package version and `uv.lock` unchanged, `mcp-extension` package patch raised by exactly 1 with a matching `uv.lock`, README and `pyproject.toml` tool counts equal to the catalog in **both** scopes, and the current-release values of `AGENTS.md`, `README.md`, and `README.ru.md` |
 | `changelog` | the latest heading is the new plugin version, the entry states the plugin and package versions, and the tag `v<plugin version>` does not exist yet |
 
-`--tool` and `--capability` are repeatable, must be given in pairs, and are required for `mcp-extension`; `skill-only` rejects them.
+`--tool` and `--capability` are repeatable, must be given in matching pairs, and name the surfaces an `mcp-extension` release adds or changes. A runtime change that adds no tool — a shared `INSTRUCTIONS` line, an argument-validation fix — is still `mcp-extension`, because it moves the package, and is checked with no pair at all: the per-tool surface checks then have nothing to inspect and are skipped. `skill-only` rejects both flags.
 
 The authoring gate is itself covered by `unittest` fixtures in `skills/testy-create-skill/tests/test_skill_gate.py`, and the package suite owns the catalog-to-dispatch invariant for every declared tool.
 

@@ -1,7 +1,7 @@
 ---
 name: testy-case-contract
-description: Shipped by the testy plugin and needs its MCP server. The canonical Testy case contract for Testy-linked autotests: case JSON fields and their authoring meaning, the status label lifecycle, the canonical Testy links, and the offline-snapshot envelope returned by testy_case_snapshot. Use when interpreting a Testy case, authoring or reviewing a Testy-linked autotest, or making an offline case copy.
-compatibility: Requires the testy plugin: its MCP server provides the case read and snapshot tools this skill uses.
+description: 'Shipped by the testy plugin and needs its MCP server. The canonical Testy case contract for Testy-linked autotests: case JSON fields and their authoring meaning, the status label lifecycle, the canonical Testy links, and the offline-snapshot envelope returned by testy_case_snapshot. Use when interpreting a Testy case, authoring or reviewing a Testy-linked autotest, or making an offline case copy.'
+compatibility: 'Requires the testy plugin: its MCP server provides the case read and snapshot tools this skill uses.'
 ---
 
 # Testy Case Contract
@@ -26,13 +26,9 @@ Read the connection context with `testy_config` before the first call. If `confi
 - `testy_case_get` — read the live case this skill interprets;
 - `testy_case_snapshot` — the only producer of the offline-snapshot envelope.
 
+This skill only reads. The write contract for a case — the order of operations, the fresh read, `expected_version`, `confirmation`, the whole-dictionary `attributes` rule, and the stop-on-error behaviour — is normative in `references/case_contract.md` under `## Write contract`; a skill that writes points there instead of restating it.
+
 There is no fallback transport and no fallback producer. When `testy_config` reports `configured: false`, or a tool call fails, is unavailable, or returns an error, report that exact failure immediately and stop: never substitute another transport, another client, a stale snapshot, or a hand-built payload for the read.
-
-### Контракт записи
-
-Порядок изменения существующего кейса: `create` → свежий `read` → `update` → `archive` / `restore` → `delete`. Перед каждой записью существующего кейса заново прочитай его, возьми актуальный `version` или `current_version` и передай его как `expected_version`; не используй токен из старого снапшота. Для операций с подтверждением поле `confirmation` равно идентификатору объекта.
-
-`attributes` в `testy_case_update` заменяется целиком, а не сливается с прежним словарём: сначала прочитай текущие атрибуты и передай полный новый словарь. Удаление шага через `step_patches` с `remove: true` требует `confirmation`, равного `case_id`, и актуального `expected_version`.
 
 ## Workflow
 
@@ -43,7 +39,7 @@ There is no fallback transport and no fallback producer. When `testy_config` rep
 
 ## Output
 
-The interpretation of the case against `references/case_contract.md`: the field meanings actually used, the normalized steps, and — for an offline copy — the snapshot envelope saved verbatim. Never a second shape, never a recomputed envelope, and never a link other than the canonical ones.
+Report in Russian. The interpretation of the case against `references/case_contract.md`: the field meanings actually used, the normalized steps, and — for an offline copy — the snapshot envelope saved verbatim. Never a second shape, never a recomputed envelope, and never a link other than the canonical ones.
 
 ## Rules
 

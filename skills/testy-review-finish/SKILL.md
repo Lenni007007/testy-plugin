@@ -1,7 +1,7 @@
 ---
 name: testy-review-finish
-description: Shipped by the testy plugin and needs its MCP server. Close the review of one Testy case: resolve and transition the project's manual_unreviewed role to reviewed, set the passed-or-failed status of the case's plan-test record, and optionally add a plan-test comment. Use when a user asks to finish a case review, close the manual-to-reviewed transition, mark a reviewed case passed or failed in its test plan, or record a review comment.
-compatibility: Requires the testy plugin: its MCP server provides the case, plan-test, status, and comment tools this skill calls.
+description: 'Shipped by the testy plugin and needs its MCP server. Close the review of one Testy case: resolve and transition the project''s manual_unreviewed role to reviewed, set the passed-or-failed status of the case''s plan-test record, and optionally add a plan-test comment. Use when a user asks to finish a case review, close the manual-to-reviewed transition, mark a reviewed case passed or failed in its test plan, or record a review comment.'
+compatibility: 'Requires the testy plugin: its MCP server provides the case, plan-test, status, and comment tools this skill calls.'
 ---
 
 # Testy Review Finish
@@ -58,7 +58,7 @@ The server owns the write: it re-reads the case, checks the `expected_version` y
 
 ## Output
 
-Verified result, printed as returned by the tools:
+Report in Russian, quoting the tool payload verbatim. Verified result, printed as returned by the tools:
 
 ```
 {"status":"verified","case_id":<id>,"plan_test_id":<id>,"plan_id":<id>,"labels":[...],"removed":["<manual_unreviewed project label>"],"added":["<reviewed project label>"],"plan_status":{"status_name":"<имя>","result_id":<id>,"previous_status":<id|null>},"comment_id":<id|null>,"proof":"review finish proof: case=<id>; labels=<...>; version=<token>"}

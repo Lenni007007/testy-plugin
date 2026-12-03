@@ -1,7 +1,7 @@
 ---
 name: testy-capabilities
-description: Shipped by the testy plugin and needs its MCP server. Answer what the testy plugin and its Testy MCP server can do: one read of the fixed integration overview, grouped by area, with the write-safety guarantees, the boundaries, the active tool profile, and the shipped consumer skills. Read-only. Use when a user asks what the plugin can do, what is possible through testy-mcp, whether some Testy operation is supported, or wants the list of plugin capabilities.
-compatibility: Requires the testy plugin: the testy_overview and testy_config tools of the testy MCP server.
+description: 'Shipped by the testy plugin and needs its MCP server. Answer what the testy plugin and its Testy MCP server can do: one read of the fixed integration overview, grouped by area, with the write-safety guarantees, the boundaries, the active tool profile, and the shipped consumer skills. Read-only. Use when a user asks what the plugin can do, what is possible through testy-mcp, whether some Testy operation is supported, or wants the list of plugin capabilities.'
+compatibility: 'Requires the testy plugin: the testy_overview and testy_config tools of the testy MCP server.'
 ---
 
 # Testy Capabilities
@@ -48,7 +48,7 @@ Read the capabilities with `testy_overview`; it is read-only, idempotent, and ma
 
 ## Output
 
-A prose answer in the user's language, plus this machine-readable envelope when the host needs one:
+A prose answer **in Russian** (the plugin ships its user-facing output in Russian), plus this machine-readable envelope when the host needs one:
 
 ```
 {"capabilities": [{"area": "<area>", "can": ["<capability>"]}], "write_safety": ["<guarantee>"], "boundaries": ["<limit>"], "profile": "full|core", "configured": true, "unsupported": ["<requested operation>"]}

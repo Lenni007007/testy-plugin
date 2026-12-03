@@ -90,6 +90,29 @@ def _non_empty(events: list[dict[str, Any]], counter) -> dict[str, dict[str, int
     return result
 
 
+def count_mcp(events: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Считает вызовы MCP-инструментов по имени, даже когда их делает shell
+
+    Хост монтирует MCP ещё и командами (`mcp__testy_api_<tool>`), поэтому вызов
+    Testy идёт как вызов bash. Без отдельного счётчика такой прогон выглядит как
+    «MCP не использовался», хотя каждая строка отчёта построена на нём.
+    """
+
+    counts: Counter[str] = Counter()
+    errors: Counter[str] = Counter()
+    for event in events:
+        if event.get("kind") != "tool_call":
+            continue
+        for name in event.get("mcp_tools") or []:
+            counts[str(name)] += 1
+            if event.get("outcome") == "error":
+                errors[str(name)] += 1
+    return {
+        name: {"calls": calls, "errors": errors.get(name, 0)}
+        for name, calls in sorted(counts.items())
+    }
+
+
 def summarize(events: list[dict[str, Any]]) -> dict[str, Any]:
     kinds = Counter(str(event.get("kind") or "unknown") for event in events)
     outcomes = Counter(str(event.get("outcome") or "unknown") for event in events)
@@ -119,6 +142,7 @@ def summarize(events: list[dict[str, Any]]) -> dict[str, Any]:
         "kinds": dict(sorted(kinds.items())),
         "outcomes": dict(sorted(outcomes.items())),
         "tools": dict(sorted(tools.items())),
+        "mcp_tools": count_mcp(events),
         "repeats": {"by_session": _non_empty(events, count_repeats)},
         "retries_after_error": {"by_session": _non_empty(events, count_retries)},
         "coverage": {

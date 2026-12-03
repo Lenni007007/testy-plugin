@@ -310,7 +310,7 @@ def test_doctor_live_check_reports_the_failure_without_credentials(monkeypatch, 
     assert code == 1
     assert payload["live"]["ok"] is False
     assert payload["live"]["code"] == "configuration_error"
-    assert "configure --url https://<testy-host>" in payload["live"]["help"]
+    assert "откройте файл настроек" in payload["live"]["help"]
 
 
 def test_doctor_live_check_reports_the_account_without_secrets(monkeypatch, capsys, tmp_path):
@@ -352,10 +352,11 @@ def test_configuration_error_carries_actionable_setup_help(monkeypatch, tmp_path
         client.base_url
 
     help_text = missing.value.data["help"]
-    assert "configure --url https://<testy-host> --project-id <id>" in help_text
+    assert "откройте файл настроек" in help_text
+    assert "testy-mcp-server settings" in help_text
     assert "doctor --live" in help_text
     assert str(transport.HOME_CONFIG_PATH) in help_text
-    assert "<token>" in help_text
+    assert "--token-stdin" in help_text
 
 
 def test_testy_config_names_the_setup_command_and_the_auth_mode(monkeypatch, tmp_path):
@@ -401,3 +402,213 @@ def test_setup_command_uses_uvx_only_for_a_project_checkout(monkeypatch, tmp_pat
     monkeypatch.setattr(transport, "PACKAGE_ROOT", checkout)
 
     assert transport.setup_command() == f"uvx --from {checkout} testy-mcp-server configure"
+
+
+def test_configure_changes_the_stand_and_keeps_stored_credentials(monkeypatch, capsys, tmp_path):
+    """Смена стенда — это один --url: прежние логин и пароль переносятся из файла"""
+
+    settings = tmp_path / "plugin.env"
+    settings.write_text(
+        "TESTY_URL=https://old-stand.example\n"
+        "TESTY_PROJECT_ID=13\n"
+        "TESTY_USERNAME=qa\n"
+        "TESTY_PASSWORD=stored-pass\n"
+        "TESTY_REVIEW_CALIBRATION=/opt/cal\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(server_module, "PROCESS_SECRETS", {})
+
+    code, payload = run_cli(
+        monkeypatch,
+        capsys,
+        ["configure", "--url", "https://new-stand.example", "--project-id", "17", "--path", str(settings)],
+        tmp_path,
+    )
+
+    assert code == 0
+    assert payload["base_url"] == "https://new-stand.example"
+    assert payload["project_id"] == 17
+    assert payload["auth"] == "password"
+    written = settings.read_text(encoding="utf-8")
+    assert "TESTY_URL=https://new-stand.example" in written
+    assert "TESTY_USERNAME=qa" in written
+    assert "TESTY_PASSWORD=stored-pass" in written, "the unchanged account must survive a URL-only change"
+    assert "TESTY_REVIEW_CALIBRATION=/opt/cal" in written
+
+
+def test_configure_keeps_a_stored_token_across_a_url_change(monkeypatch, capsys, tmp_path):
+    """Токенный файл остаётся токенным: смена адреса не превращает его в пароль"""
+
+    settings = tmp_path / "plugin.env"
+    settings.write_text(
+        "TESTY_URL=https://old.example\nTESTY_PROJECT_ID=13\nTESTY_API_TOKEN=tok-stored\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(server_module, "PROCESS_SECRETS", {})
+
+    code, payload = run_cli(
+        monkeypatch,
+        capsys,
+        ["configure", "--url", "https://new.example", "--project-id", "13", "--path", str(settings)],
+        tmp_path,
+    )
+
+    assert code == 0
+    assert payload["auth"] == "token"
+    written = settings.read_text(encoding="utf-8")
+    assert "TESTY_API_TOKEN=tok-stored" in written
+    assert "TESTY_PASSWORD=" in written
+
+
+def test_configure_takes_an_explicit_login_over_a_stored_token(monkeypatch, capsys, tmp_path):
+    """Явный логин означает парольный вход: сохранённый токен не переносится"""
+
+    settings = tmp_path / "plugin.env"
+    settings.write_text(
+        "TESTY_URL=https://old.example\nTESTY_PROJECT_ID=13\nTESTY_API_TOKEN=tok-stored\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(server_module, "PROCESS_SECRETS", {"TESTY_PASSWORD": "new-pass"})
+
+    code, payload = run_cli(
+        monkeypatch,
+        capsys,
+        ["configure", "--url", "https://new.example", "--project-id", "13", "--username", "qa2", "--path", str(settings)],
+        tmp_path,
+    )
+
+    assert code == 0
+    assert payload["auth"] == "password"
+    written = settings.read_text(encoding="utf-8")
+    assert "TESTY_USERNAME=qa2" in written
+    assert "TESTY_PASSWORD=new-pass" in written
+    assert "TESTY_API_TOKEN=\n" in written or written.rstrip().endswith("TESTY_API_TOKEN=")
+
+
+def test_settings_creates_the_template_and_reports_it_unconfigured(monkeypatch, capsys, tmp_path):
+    """`settings` даёт готовый файл и честно говорит, что он ещё не заполнен"""
+
+    settings = tmp_path / "plugin.env"
+
+    code, payload = run_cli(monkeypatch, capsys, ["settings", "--path", str(settings), "--print"], tmp_path)
+
+    assert code == 0
+    assert payload["status"] == "created"
+    assert payload["template"] is True
+    assert payload["configured"] is False
+    assert stat.S_IMODE(settings.stat().st_mode) == 0o600
+    assert "TESTY_URL=" in settings.read_text(encoding="utf-8")
+
+
+def test_settings_reports_an_existing_filled_file_without_touching_it(monkeypatch, capsys, tmp_path):
+    """Повторный вызов не перезаписывает заполненный файл"""
+
+    settings = tmp_path / "plugin.env"
+    original = "TESTY_URL=https://kept.example\nTESTY_PROJECT_ID=13\nTESTY_USERNAME=q\nTESTY_PASSWORD=p\n"
+    settings.write_text(original, encoding="utf-8")
+
+    code, payload = run_cli(monkeypatch, capsys, ["settings", "--path", str(settings), "--print"], tmp_path)
+
+    assert code == 0
+    assert payload["status"] == "exists"
+    assert payload["template"] is False
+    assert payload["configured"] is True
+    assert settings.read_text(encoding="utf-8") == original
+
+
+def test_settings_never_prints_a_secret(monkeypatch, capsys, tmp_path):
+    """Печать содержимого скрывает пароль и токен: они уже лежат в файле"""
+
+    settings = tmp_path / "plugin.env"
+    settings.write_text(
+        "TESTY_URL=https://kept.example\nTESTY_PROJECT_ID=13\nTESTY_USERNAME=q\nTESTY_PASSWORD=pw-secret\n"
+        "TESTY_API_TOKEN=tok-secret\n",
+        encoding="utf-8",
+    )
+
+    code, payload = run_cli(monkeypatch, capsys, ["settings", "--path", str(settings), "--print"], tmp_path)
+
+    assert code == 0
+    rendered = json.dumps(payload)
+    assert "pw-secret" not in rendered
+    assert "tok-secret" not in rendered
+    assert "TESTY_PASSWORD=<set>" in payload["content"]
+
+
+def test_settings_refuses_a_path_inside_a_repository(monkeypatch, capsys, tmp_path):
+    """Файл настроек внутри git-репозитория отклоняется, как и в configure"""
+
+    repository = tmp_path / "repo"
+    (repository / ".git").mkdir(parents=True)
+
+    code, payload = run_cli(
+        monkeypatch, capsys, ["settings", "--path", str(repository / "plugin.env"), "--print"], tmp_path
+    )
+
+    assert code == 2
+    assert payload["code"] == "configuration_error"
+    assert not (repository / "plugin.env").exists()
+
+
+def test_doctor_publishes_an_edit_command(monkeypatch, capsys, tmp_path):
+    """doctor подсказывает редактор, а не только команду configure"""
+
+    settings = tmp_path / "plugin.env"
+    settings.write_text(
+        "TESTY_URL=https://kept.example\nTESTY_PROJECT_ID=13\nTESTY_USERNAME=q\nTESTY_PASSWORD=p\n", encoding="utf-8"
+    )
+
+    code, payload = run_cli(monkeypatch, capsys, ["doctor", "--path", str(settings)], tmp_path)
+
+    assert code == 0
+    assert payload["edit_command"].endswith(str(settings))
+    assert payload["settings_file"] == str(settings)
+
+
+def test_configuration_help_offers_the_settings_file_first(monkeypatch, tmp_path):
+    """Ошибка настройки предлагает править файл, а не только запускать configure"""
+
+    monkeypatch.setattr(transport, "HOME_CONFIG_PATH", tmp_path / "home" / "plugin.env")
+
+    help_text = transport.setup_help()
+
+    assert "откройте файл настроек" in help_text
+    assert "testy-mcp-server settings" in help_text
+    assert ".env" in help_text
+
+
+def test_settings_print_redacts_secrets_but_keeps_the_layout(tmp_path):
+    """Печать файла скрывает значения секретов, оставляя ключи и остальное содержимое"""
+
+    content = (
+        "# comment\nTESTY_URL=https://x.example\nTESTY_PROJECT_ID=13\n"
+        "TESTY_USERNAME=qa\nTESTY_PASSWORD=very-secret\nTESTY_API_TOKEN=\n"
+    )
+
+    rendered = configure.redact_content(content)
+
+    assert "very-secret" not in rendered
+    assert "TESTY_PASSWORD=<set>" in rendered
+    assert "TESTY_API_TOKEN=\n" in rendered, "an empty secret stays an empty line"
+    assert "TESTY_URL=https://x.example" in rendered
+    assert "# comment" in rendered
+
+
+def test_setting_values_reads_only_testy_keys_from_the_file():
+    """Разбор содержимого игнорирует комментарии и посторонние ключи"""
+
+    content = "# TESTY_URL=ignored\nTESTY_URL=https://x.example\nOTHER=1\nTESTY_PROJECT_ID=\n"
+
+    values = configure.setting_values(content)
+
+    assert values == {"TESTY_URL": "https://x.example"}
+    assert configure.is_configured(values) is False
+
+
+def test_is_configured_accepts_either_auth_mode():
+    """Минимум для работы: адрес, проект и либо токен, либо логин с паролем"""
+
+    base = {"TESTY_URL": "https://x.example", "TESTY_PROJECT_ID": "13"}
+
+    assert configure.is_configured({**base, "TESTY_API_TOKEN": "t"})
+    assert configure.is_configured({**base, "TESTY_USERNAME": "u", "TESTY_PASSWORD": "p"})
+    assert not configure.is_configured({**base, "TESTY_USERNAME": "u"})
+    assert not configure.is_configured({"TESTY_URL": "https://x.example"})

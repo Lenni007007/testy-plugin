@@ -52,6 +52,7 @@ FORBIDDEN_SKILL_PATTERNS = (
     (re.compile(r"\.config/testy"), "home settings file access"),
     (re.compile(r"TESTY_PROJECT_ID\s*[:=]\s*\d"), "fixed project id"),
 )
+RUSSIAN_OUTPUT_MARKER = re.compile(r"\b(?:in|Report in|printed in|answered in)\s+Russian\b|на русском", re.IGNORECASE)
 ARGUMENT_PLACEHOLDER_PATTERNS = (
     (re.compile(r"\$ARGUMENTS\b"), "the Claude Code $ARGUMENTS placeholder"),
     (re.compile(r"\$\{CLAUDE_[A-Z_]+\}"), "a Claude Code ${CLAUDE_*} variable"),
@@ -385,8 +386,44 @@ def _public_tool(item: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in item.items() if key != "additional_properties"}
 
 
+def yaml_scalar(key: str, raw: str) -> str:
+    """Читает значение frontmatter по правилам YAML-скаляра одной строки
+
+    Фронтматтер разбирает не этот гейт, а YAML-парсер харнесса: незакавыченное
+    `description: Shipped ... do: one read` роняет загрузку скилла с
+    `Failed to parse YAML frontmatter`, и скилл молча исчезает из каталога.
+    Поэтому значение принимается только в форме, которую YAML прочитает тем же
+    текстом: plain-скаляр без `: `, ` #` и ведущих индикаторов, либо кавычка,
+    которая закрыта в этой же строке.
+    """
+
+    value = raw.strip()
+    if not value:
+        raise ValueError(f"{key} is empty; a frontmatter value is required")
+    if value.startswith("'"):
+        if len(value) < 2 or not value.endswith("'"):
+            raise ValueError(f"{key} opens a single-quoted YAML scalar that never closes on this line")
+        return value[1:-1].replace("''", "'")
+    if value.startswith('"'):
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"{key} is not a closed double-quoted YAML scalar ({error.msg})") from error
+        if not isinstance(parsed, str):
+            raise ValueError(f"{key} must be a string, not {type(parsed).__name__}")
+        return parsed
+    if value[0] in "-?:,[]{}#&*!|>'\"%@`":
+        raise ValueError(f"{key} starts with the YAML indicator {value[0]!r}; quote the value")
+    for token, reason in ((": ", "a colon followed by a space"), (" #", "a space before a comment")):
+        if token in value:
+            raise ValueError(f"{key} contains {reason}; wrap the whole value in single quotes")
+    if "\t" in value or raw != raw.rstrip(" "):
+        raise ValueError(f"{key} contains stray whitespace; wrap the whole value in single quotes")
+    return value
+
+
 def parse_frontmatter(path: Path) -> dict[str, str]:
-    """Разбирает построчный frontmatter скилла"""
+    """Разбирает построчный frontmatter скилла и проверяет каждый скаляр как YAML"""
 
     block, _ = _split_frontmatter(path.read_text(encoding="utf-8"))
     fields: dict[str, str] = {}
@@ -396,7 +433,10 @@ def parse_frontmatter(path: Path) -> dict[str, str]:
         if ":" not in line:
             raise ValueError(f"frontmatter line without a key: {line!r}")
         key, value = line.split(":", 1)
-        fields[key.strip()] = value.strip()
+        name = key.strip()
+        if name in fields:
+            raise ValueError(f"frontmatter field {name!r} is declared twice")
+        fields[name] = yaml_scalar(name, value)
     return fields
 
 
@@ -561,6 +601,14 @@ def _validate_sections(report: Report, parsed: SkillBody, text: str, *, contribu
         match = pattern.search(text)
         if match:
             report.fail("sections", f"forbidden {description}: {match.group(0)!r}")
+    # The plugin's product language is Russian: the server's user-facing text already is,
+    # and a skill that answers elsewhere makes the model translate exact paths and commands.
+    output = parsed.sections.get("Output", "")
+    if not RUSSIAN_OUTPUT_MARKER.search(output):
+        report.fail(
+            "sections",
+            "'## Output' must require the user-facing answer in Russian, for example 'Report in Russian, shaped by ...'",
+        )
 
 
 def _validate_argument_placeholders(report: Report, text: str) -> None:
@@ -1214,16 +1262,20 @@ def main(argv: list[str] | None = None) -> int:
     tools = list(arguments.tool)
     capabilities = list(arguments.capability)
     if arguments.scope == "mcp-extension":
-        if not tools or len(tools) != len(capabilities):
+        if bool(tools) != bool(capabilities) or (tools and len(tools) != len(capabilities)):
             payload = _blocked_payload(
                 arguments.phase,
                 arguments.scope,
                 arguments.skill,
                 tools,
-                "mcp-extension requires --tool and --capability in matching pairs",
+                "mcp-extension takes --tool and --capability in matching pairs, or neither",
             )
             print(json.dumps(payload, ensure_ascii=False))
             return 1
+        # A missing pair is refused above; an empty pair is a runtime change that adds no
+        # tool (a shared instruction, an argument-validation fix). That change still moves
+        # the package, so it keeps this scope and its version bumps, and only the per-tool
+        # surface checks are skipped, because no surface was named.
     elif tools or capabilities:
         payload = _blocked_payload(
             arguments.phase,

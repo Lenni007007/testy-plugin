@@ -1,7 +1,7 @@
 ---
 name: testy-autotest-metadata
-description: Shipped by the testy plugin and needs its MCP server. Bind a Testy case to its autotest in one verified write: set the auto_name attribute, resolve and apply the project automation role, and, on request, replace the project manual_unreviewed role with the reviewed role while preserving every unrelated label. Use when a user asks to bind an autotest to a case, update auto_name, complete the automation transition, or verify autotest metadata after automation.
-compatibility: Requires the testy plugin: its MCP server provides the testy_autotest_metadata_sync tool this skill calls.
+description: 'Shipped by the testy plugin and needs its MCP server. Bind a Testy case to its autotest in one verified write: set the auto_name attribute, resolve and apply the project automation role, and, on request, replace the project manual_unreviewed role with the reviewed role while preserving every unrelated label. Use when a user asks to bind an autotest to a case, update auto_name, complete the automation transition, or verify autotest metadata after automation.'
+compatibility: 'Requires the testy plugin: its MCP server provides the testy_autotest_metadata_sync tool this skill calls.'
 ---
 
 # Testy Autotest Metadata
@@ -42,7 +42,7 @@ Call only `testy_autotest_metadata_sync` with the three inputs. The server owns 
 
 ## Output
 
-Verified result, printed as returned by the tool:
+Report in Russian, quoting the tool payload verbatim. Verified result, printed as returned by the tool:
 
 ```
 {"status":"verified","case_id":<id>,"auto_name":"<name>","labels":[...],"status_new_replaced":true|false,"changed_fields":[...],"version":<token>,"proof":"metadata sync proof: ..."}

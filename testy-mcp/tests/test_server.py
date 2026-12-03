@@ -556,7 +556,9 @@ def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
         "auth": "password",
         "configured": True,
         "missing": [],
+        "first_message": payload["first_message"],
     }
+    assert payload["first_message"].startswith("Тейсти подключён: https://testy.example")
     assert "secret" not in json.dumps(payload)
 
 
@@ -918,6 +920,8 @@ def test_plan_cases_add_on_parent_uses_direct_membership_only():
                 return {"id": 5, "project": 13}
             if operation == "plan_tree":
                 return {"data": [{"id": 5, "tests": []}, {"id": 7, "tests": []}]}
+            if operation == "case_get":
+                return {"id": 61, "suite": {"id": 300}}
             return {"id": 5}
 
         def paginate(self, _path, *, page, **kwargs):
@@ -954,7 +958,7 @@ def test_plan_cases_add_on_parent_uses_direct_membership_only():
     post = next(call for call in client.calls if call[0] == "POST")
     assert post[1:] == (
         "/api/v2/cases/add-to-testplans/",
-        {"project": 13, "included_cases": [61], "test_plans": [5]},
+        {"project": 13, "current_suite": 300, "included_cases": [61], "test_plans": [5]},
         "case_add_to_plans",
         None,
     )
@@ -4333,7 +4337,8 @@ def test_autotest_metadata_sync_rejects_blank_auto_name_at_the_schema():
 
     assert result.is_error is True
     assert result.structured_content["code"] == "validation_error"
-    assert "data" not in result.structured_content
+    assert "auto_name" in result.structured_content["message"]
+    assert result.structured_content["data"]["errors"] == ["auto_name: '' should be non-empty"]
 
 
 def test_autotest_metadata_sync_blocks_when_the_case_is_missing():
@@ -7500,10 +7505,16 @@ class AdditivePlanClient:
         self.concurrent = list(concurrent)
         self.calls = []
 
+    # Each fixture case id belongs to one suite; Testy needs that suite as current_suite.
+    suites = {51: 300, 61: 301}
+
     def request(self, method, path, *, json=None, operation, params=None):
         self.calls.append((method, path, json, operation, params))
         if operation == "plan_get":
             return {"id": 5, "project": 13}
+        if operation == "case_get":
+            case_id = int(path.rsplit("/", 2)[-2])
+            return {"id": case_id, "suite": {"id": self.suites[case_id]}}
         if operation == "case_add_to_plans":
             if self.fail:
                 raise service_module.TestyError(
@@ -7511,6 +7522,7 @@ class AdditivePlanClient:
                     "Testy rejected the additive selection",
                     operation="case_add_to_plans",
                 )
+            assert json["current_suite"] is not None
             if self.apply:
                 self.case_ids.extend(json["included_cases"])
                 self.case_ids.extend(self.concurrent)
@@ -7539,6 +7551,7 @@ def test_plan_add_sends_only_missing_ids_and_keeps_a_concurrent_addition():
         "id": 5,
         "before_case_ids": [51],
         "after_case_ids": [51, 61, 99],
+        "added_case_ids": [61, 99],
         "verification_status": "verified",
     }
     posts = [call for call in client.calls if call[0] == "POST"]
@@ -7546,7 +7559,7 @@ def test_plan_add_sends_only_missing_ids_and_keeps_a_concurrent_addition():
         (
             "POST",
             endpoints_module.TestyApiEndpoints.cases_add_to_testplans,
-            {"project": 13, "included_cases": [61], "test_plans": [5]},
+            {"project": 13, "current_suite": 301, "included_cases": [61], "test_plans": [5]},
             "case_add_to_plans",
             None,
         )
@@ -7581,6 +7594,7 @@ def test_plan_add_skips_the_write_for_an_idempotent_no_op():
         "id": 5,
         "before_case_ids": [51, 61],
         "after_case_ids": [51, 61],
+        "added_case_ids": [],
         "verification_status": "verified",
     }
     assert all(call[0] not in {"POST", "PUT", "PATCH", "DELETE"} for call in client.calls)
@@ -7602,6 +7616,91 @@ def test_plan_add_refuses_confirmation_and_snapshot_drift_before_any_write():
     assert snapshot_error.value.code == "conflict"
 
     assert all(call[0] not in {"POST", "PATCH"} for call in client.calls)
+
+
+def test_plan_add_refuses_an_empty_selection_instead_of_adding_the_whole_suite():
+    """Пустой included_cases не означает «весь сьют»: вызов останавливается до запроса"""
+
+    client = AdditivePlanClient(case_ids=[51])
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.case_add_to_plans(5, {"project": 13, "current_suite": 300, "included_cases": []}, expected_case_ids=[51], confirmation="5")
+
+    assert exc_info.value.code == "validation_error"
+    assert "whole suite" in str(exc_info.value)
+    assert all(call[0] not in {"POST", "PATCH"} for call in client.calls)
+
+
+def test_plan_add_groups_cases_by_their_own_suite():
+    """Маршрут требует current_suite, поэтому кейсы разных сьютов идут отдельными запросами"""
+
+    client = AdditivePlanClient(case_ids=[], apply=True)
+    service = service_module.TestyService(client)
+
+    result = service.plan_cases_add(5, [51, 61], expected_case_ids=[], confirmation="5")
+
+    posts = [call[2] for call in client.calls if call[0] == "POST"]
+    assert posts == [
+        {"project": 13, "current_suite": 300, "included_cases": [51], "test_plans": [5]},
+        {"project": 13, "current_suite": 301, "included_cases": [61], "test_plans": [5]},
+    ]
+    assert result["added_case_ids"] == [51, 61]
+    assert result["verification_status"] == "verified"
+
+
+def test_bulk_copy_refuses_an_empty_selection_instead_of_copying_the_suite():
+    """Пустой included_cases у bulk-copy копирует весь сьют upstream и потому отклоняется"""
+
+    class BulkClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            self.calls.append((method, path, json, operation))
+            return []
+
+        def close(self):
+            pass
+
+    client = BulkClient()
+    service = service_module.TestyService(client)
+
+    with pytest.raises(service_module.TestyError) as exc_info:
+        service.case_bulk_copy({"project": 13, "current_suite": 300, "included_cases": [], "dst_project": 13, "dst_suite": 300})
+
+    assert exc_info.value.code == "validation_error"
+    assert "whole suite" in str(exc_info.value)
+    assert not client.calls
+
+
+def test_bulk_copy_accepts_an_explicit_selection():
+    """Явный список кейсов проходит и не требует select_all"""
+
+    class BulkClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            self.calls.append((method, path, json, operation))
+            if operation == "case_bulk_copy":
+                return [{"id": 91}]
+            return {"id": 91, "name": "copy", "suite": {"id": 300}}
+
+        def close(self):
+            pass
+
+    client = BulkClient()
+    service = service_module.TestyService(client)
+
+    result = service.case_bulk_copy({"project": 13, "current_suite": 300, "included_cases": [51], "dst_project": 13, "dst_suite": 300})
+
+    assert result["copied_count"] == 1
+    assert result["verification_status"] == "verified"
 
 
 def test_plan_add_does_not_fall_back_to_membership_replacement():
@@ -8064,3 +8163,59 @@ def test_case_update_batch_is_not_retryable_after_a_partial_success():
 
     assert uncertain_info.value.retryable is False
     assert uncertain_info.value.data["completed_case_ids"] == []
+
+
+def test_first_message_names_the_missing_settings_and_the_file():
+    """Стартовая фраза называет недостающие ключи и путь к файлу, без значений"""
+
+    class Unconfigured:
+        configured = False
+        base_url = None
+        project_id = None
+        auth_mode = "none"
+
+    message = service_module._first_message(Unconfigured())
+
+    assert "не подключён" in message
+    assert "TESTY_URL" in message and "TESTY_PROJECT_ID" in message
+    assert str(transport_module.HOME_CONFIG_PATH) in message
+    assert "перезапустите сессию" in message
+
+
+def test_first_message_reports_a_connected_instance():
+    """Настроенный инстанс получает одну строку состояния без инструкции по настройке"""
+
+    class Configured:
+        configured = True
+        base_url = "https://stand.example"
+        project_id = 13
+        auth_mode = "password"
+
+    message = service_module._first_message(Configured())
+
+    assert "подключён" in message
+    assert "https://stand.example" in message
+    assert "проект 13" in message
+    assert "не подключён" not in message
+
+
+def test_config_and_overview_expose_the_setup_path_without_a_secret(monkeypatch, tmp_path):
+    """`testy_config` на неподключённом инстансе отдаёт готовую фразу, обзор — скилл онбординга"""
+
+    for name in transport_module.ENV_SETTING_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TESTY_ENV_FILE", str(tmp_path / "missing.env"))
+    monkeypatch.setattr(transport_module, "LOADED_ENV_FILE", None)
+    service = service_module.TestyService(transport_module.TestyClient(settings_without_credentials()))
+    server = server_module.build_server(lambda: service)
+
+    payload = invoke(server, "testy_config", {}).structured_content
+    config = payload["data"]
+    overview = service_module.TestyService(FakeService).overview()
+
+    assert config["configured"] is False
+    message = config["first_message"]
+    assert "не подключён" in message
+    assert str(transport_module.HOME_CONFIG_PATH) in message
+    assert "перезапустите сессию" in message
+    assert any(entry["name"] == "testy-onboarding" for entry in overview["skills"])

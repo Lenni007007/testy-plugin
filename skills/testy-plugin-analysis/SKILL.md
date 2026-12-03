@@ -1,7 +1,7 @@
 ---
 name: testy-plugin-analysis
-description: Repository tooling for the testy plugin source. Collect the artifacts available for one agent session, normalize them locally, measure how the plugin and its MCP surface were used, and report evidence-backed gaps. Use when a developer asks to analyze a session, a transcript export, or other plugin-usage evidence to improve the plugin. Read-only.
-compatibility: Requires the testy-plugin source repository: its git checkout, Python 3.12, and uv; reads only artifacts the caller names or the running host exposes.
+description: 'Repository tooling for the testy plugin source. Collect the artifacts available for one agent session, normalize them locally, measure how the plugin and its MCP surface were used, and report evidence-backed gaps. Use when a developer asks to analyze a session, a transcript export, or other plugin-usage evidence to improve the plugin. Read-only.'
+compatibility: 'Requires the testy-plugin source repository: its git checkout, Python 3.12, and uv; reads only artifacts the caller names or the running host exposes.'
 disable-model-invocation: true
 ---
 

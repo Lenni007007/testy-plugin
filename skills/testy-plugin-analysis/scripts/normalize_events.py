@@ -24,6 +24,11 @@ SECRET_KEY = re.compile(
     re.IGNORECASE,
 )
 URL_USERINFO = re.compile(r"(?<=//)[^/\s@]+@")
+# OMP mounts MCP tools as shell commands too (`mcp__testy_api_testy_case_get`), so a
+# Testy call arrives as a bash call whose command line names the tool. The name is
+# taken from the command text, because otherwise every MCP call is invisible in the
+# measurement and the plugin looks unused.
+MCP_COMMAND = re.compile(r"\bmcp__[A-Za-z0-9_]+")
 MAX_TEXT = 4000
 
 TOOL_NAME_KEYS = ("tool", "tool_name", "toolName", "name")
@@ -154,6 +159,13 @@ def normalize_record(record: dict[str, Any], source: str, index: int, evidence: 
     else:
         outcome = "error" if is_error else ("success" if result is not None else "unknown")
         result_chars = len(text) if result is not None else None
+    mcp_tools: list[str] = []
+    if event_kind == "tool_call" and isinstance(args, dict):
+        command = args.get("command")
+        if isinstance(command, str):
+            mcp_tools = sorted(
+                {name for name in map(canonical_tool, MCP_COMMAND.findall(command)) if name and name.startswith("testy_")}
+            )
     cleaned_args, removed_args = redact(args if isinstance(args, dict) else {"value": args}) if args is not None else ({}, 0)
     cleaned_text, removed_text = redact(text[:MAX_TEXT])
 
@@ -166,6 +178,7 @@ def normalize_record(record: dict[str, Any], source: str, index: int, evidence: 
         "kind": event_kind,
         "declared_kind": kind if isinstance(kind, str) else None,
         "tool": canonical_tool(tool),
+        "mcp_tools": mcp_tools,
         "raw_tool": str(tool) if tool is not None else None,
         "call_id": _find(record, CALL_KEYS),
         "outcome": outcome,
@@ -175,6 +188,123 @@ def normalize_record(record: dict[str, Any], source: str, index: int, evidence: 
         "evidence": evidence,
         "_redactions": removed_args + removed_text,
     }
+
+
+def flatten_omp(records: list[Any]) -> list[dict[str, Any]]:
+    """Разворачивает запись OMP-сессии в события канонического вида
+
+    OMP хранит одну строку на факт: `message` с массивом блоков (`text`,
+    `thinking`, `toolCall`) и `toolResult` с `toolName`/`toolCallId`, а также
+    `custom`-события с типом в `customType`. Родовой разбор видит в такой строке
+    `message` и не находит ни `name`, ни `call_id`, поэтому сессия теряла и
+    вызовы, и их связь с результатами. Здесь строки превращаются в плоские
+    события, которые родовой код нормализует как обычно.
+
+    Один вызов записан дважды: блок `toolCall` в ответе ассистента и событие
+    `tool_execution_start` с тем же `toolCallId`. Блок первичен — он несёт
+    аргументы, — поэтому событие с уже известным id пропускается, иначе вызов
+    считался бы дважды и портил и повторы, и долю ошибок.
+    """
+
+    session_id = next(
+        (
+            record["id"]
+            for record in records
+            if isinstance(record, dict) and record.get("type") == "session" and record.get("id")
+        ),
+        None,
+    )
+    recorded_calls = {
+        block.get("id")
+        for record in records
+        if isinstance(record, dict) and isinstance(record.get("message"), dict)
+        for block in record["message"].get("content") or []
+        if isinstance(block, dict) and block.get("type") == "toolCall" and block.get("id")
+    }
+    flattened: list[dict[str, Any]] = []
+    for record in records:
+        if not isinstance(record, dict):
+            flattened.append(record)
+            continue
+        if record.get("type") == "custom":
+            data = record.get("data") if isinstance(record.get("data"), dict) else {}
+            if record.get("customType") != "tool_execution_start" or not data.get("toolName"):
+                continue
+            if data.get("toolCallId") in recorded_calls:
+                continue
+            flattened.append(
+                {
+                    "type": "tool_call",
+                    "name": data.get("toolName"),
+                    "arguments": data.get("args"),
+                    "id": data.get("toolCallId"),
+                    "timestamp": record.get("timestamp"),
+                }
+            )
+            continue
+        if record.get("type") != "message":
+            continue
+        message = record.get("message") if isinstance(record.get("message"), dict) else {}
+        role = message.get("role")
+        blocks = message.get("content")
+        if not isinstance(blocks, list):
+            flipped = {"type": "message", "role": role, "text": blocks, "timestamp": record.get("timestamp")}
+            flattened.append(flipped)
+            continue
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+            kind = block.get("type")
+            if kind == "toolCall":
+                flattened.append(
+                    {
+                        "type": "tool_call",
+                        "name": block.get("name"),
+                        "arguments": block.get("arguments"),
+                        "id": block.get("id"),
+                        "timestamp": record.get("timestamp"),
+                    }
+                )
+            elif kind == "toolResult" or role == "toolResult":
+                flattened.append(
+                    {
+                        "type": "tool_result",
+                        "name": message.get("toolName"),
+                        "id": message.get("toolCallId"),
+                        "content": block.get("text"),
+                        "is_error": bool(message.get("isError")),
+                        "timestamp": record.get("timestamp"),
+                    }
+                )
+            elif kind == "text":
+                flattened.append(
+                    {"type": "message", "role": role, "text": block.get("text"), "timestamp": record.get("timestamp")}
+                )
+            elif kind == "thinking":
+                continue
+    if session_id:
+        for item in flattened:
+            if isinstance(item, dict) and item.get("session") is None:
+                item["session"] = session_id
+    return flattened
+
+
+def looks_like_omp(records: list[Any]) -> bool:
+    """Определяет собственный формат сессии OMP, не принимая чужой экспорт за него
+
+    Признак — запись `session` с id и хотя бы одна запись `message` с вложенным
+    объектом `message`. Одного `type` недостаточно: экспорт другого хоста тоже
+    называет записи `message` и был бы разобран не тем адаптером.
+    """
+
+    has_session = any(
+        isinstance(record, dict) and record.get("type") == "session" and record.get("id") for record in records
+    )
+    has_message = any(
+        isinstance(record, dict) and record.get("type") == "message" and isinstance(record.get("message"), dict)
+        for record in records
+    )
+    return has_session and has_message
 
 
 def read_records(path: Path) -> tuple[list[Any], str, int]:
@@ -190,6 +320,8 @@ def read_records(path: Path) -> tuple[list[Any], str, int]:
             except json.JSONDecodeError:
                 unparsed += 1
                 records.append({"kind": "unparsed", "text": line, "_line": line_number})
+        if looks_like_omp(records):
+            return flatten_omp(records), "jsonl:omp-session", unparsed
         return records, "jsonl", unparsed
 
     if path.suffix.lower() == ".json":
