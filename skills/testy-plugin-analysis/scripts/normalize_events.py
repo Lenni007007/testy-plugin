@@ -133,10 +133,10 @@ def normalize_record(record: dict[str, Any], source: str, index: int, evidence: 
     declared = kind.lower() if isinstance(kind, str) else ""
     if declared == "unparsed":
         event_kind = "unparsed"
+    elif declared in {"tool_result", "tool_response", "function_result", "command_output", "result"}:
+        event_kind = "tool_result"
     elif declared in {"tool_use", "tool_call", "function_call", "command"} or tool:
         event_kind = "tool_call"
-    elif declared in {"tool_result", "tool_response", "function_result", "command_output"}:
-        event_kind = "tool_result"
     elif isinstance(error, (str, bool)) and error not in (False, "", None):
         event_kind = "error"
     elif result is not None and tool is None and declared not in {"user", "assistant", "message", "human", "ai"}:
@@ -147,6 +147,13 @@ def normalize_record(record: dict[str, Any], source: str, index: int, evidence: 
     text = record.get("content") or record.get("text") or record.get("message") or ""
     if not isinstance(text, str):
         text = json.dumps(text, ensure_ascii=False)
+    is_error = error not in (None, False, "", 0)
+    if event_kind == "tool_result":
+        outcome = "error" if is_error else ("success" if (error is False or result is not None or text) else "unknown")
+        result_chars = len(text)
+    else:
+        outcome = "error" if is_error else ("success" if result is not None else "unknown")
+        result_chars = len(text) if result is not None else None
     cleaned_args, removed_args = redact(args if isinstance(args, dict) else {"value": args}) if args is not None else ({}, 0)
     cleaned_text, removed_text = redact(text[:MAX_TEXT])
 
@@ -161,10 +168,10 @@ def normalize_record(record: dict[str, Any], source: str, index: int, evidence: 
         "tool": canonical_tool(tool),
         "raw_tool": str(tool) if tool is not None else None,
         "call_id": _find(record, CALL_KEYS),
-        "outcome": "error" if error not in (None, False, "", 0) else ("success" if result is not None else "unknown"),
+        "outcome": outcome,
         "text": cleaned_text,
         "args": cleaned_args,
-        "result_chars": len(text) if result is not None else None,
+        "result_chars": result_chars,
         "evidence": evidence,
         "_redactions": removed_args + removed_text,
     }

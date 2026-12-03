@@ -299,9 +299,9 @@ uv run --project testy-mcp python skills/testy-create-skill/scripts/mcp_smoke.py
 Выпуск версии:
 
 1. Версии плагина и Python-пакета независимы. Для этого релиза plugin
-   distribution version — `0.2.75` в `.claude-plugin/plugin.json`, `package.json`,
+   distribution version — `0.2.76` в `.claude-plugin/plugin.json`, `package.json`,
    `plugin.json`, `gemini-extension.json` и в entry `plugins[0].version` каталога;
-   package version — `0.2.44` в `testy-mcp/pyproject.toml`.
+   package version — `0.2.45` в `testy-mcp/pyproject.toml`.
 2. Любое пользовательское изменение плагина — скиллы, документация, манифесты, раскладка — повышает версию плагина. Изменения только в `testy-mcp/tests/**` могут сопровождать skill-only релиз без повышения версии пакета.
    Изменения runtime или конфигурации `testy-mcp/` вне `tests/**`, а также изменения
    `.mcp.json`, `mcp.json` и `bin/testy-mcp-server` требуют scope `mcp-extension` и
@@ -309,8 +309,8 @@ uv run --project testy-mcp python skills/testy-create-skill/scripts/mcp_smoke.py
    skill-only релизе меняется только `version`.
 3. Версия плагина задаёт identity установки и кэш OMP:
    `<кеш>/mlg-qa___testy___<plugin version>/`. Handshake MCP сообщает версию
-   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.44`, а
-   identity установки и каталога — `0.2.75`.
+   Python-пакета, поэтому для этого релиза он должен сообщать `0.2.45`, а
+   identity установки и каталога — `0.2.76`.
 4. Добавить запись о релизе в `CHANGELOG.md` (тем же коммитом, что и повышение
    версий).
 5. Создать annotated tag `v<plugin version>` на коммите релиза. Опубликованный

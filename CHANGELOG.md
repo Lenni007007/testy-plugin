@@ -15,6 +15,30 @@
   tag `v<версия плагина>`;
 - опубликованный тег не переиспользуется и не переставляется: новая правка — новая версия.
 
+## 0.2.76 — 2026-12-03
+
+Плагин 0.2.76, пакет `testy-mcp` 0.2.45.
+
+- `testy_plan_tests_list`: `fields=["compact"]` отдаёт имя кейса — при пустом
+  `case_name` берётся имя записи плана; `compact` вместе с другими полями теперь
+  отклоняется как `validation_error` вместо прежнего `"compact": null` в ответе.
+- Описания list-инструментов называют форму ответа: `testy_attribute_list` отдаёт
+  массив прямо в `data`, `testy_plan_activity` — объект с `count`, `links`,
+  `pages` и `results`, у `testy_case_tests` нет total, а `next_page` — число в
+  plan-режиме и URL в project-wide.
+- `testy_case_history` больше не обещает дифф: в описании сказано, что запись
+  содержит только автора, версию, действие и дату, а изменения восстанавливаются
+  чтением версий через `testy_case_get`.
+- `testy-plugin-analysis`: `normalize_events.py` распознаёт записи хоста
+  `kind="result"` как результаты, а не как вызовы, и заполняет `outcome` и
+  `result_chars`, поэтому связка вызова с результатом по `callId` работает.
+- `source_adapters.md` снимает каталог с `UV_PROJECT_ENVIRONMENT` вне checkout:
+  иначе `uv run --project testy-mcp` создаёт `testy-mcp/.venv` в репозитории, что
+  запрещено правилом read-only.
+- `testy-manual-review` уточняет постраничный обход `testy_plan_tests_list`: в
+  plan-режиме `next_page` — номер страницы, а не URL.
+- Каталог MCP не изменился — 137 инструментов.
+
 ## 0.2.75 — 2026-12-02
 
 Плагин 0.2.75, пакет `testy-mcp` 0.2.44.

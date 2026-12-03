@@ -850,6 +850,47 @@ def test_plan_tests_list_direct_returns_only_own_records():
     ]
 
 
+def test_plan_tests_list_compact_shorthand_and_case_name_fallback():
+    """compact разворачивается в четыре поля и не смешивается с другими"""
+
+    class PlainClient:
+        config = type("Config", (), {"project_id": 13})()
+
+        def request(self, method, path, *, json=None, operation, params=None):
+            return {"id": 5, "project": 13}
+
+        def paginate(self, _path, *, page, **kwargs):
+            return {
+                "results": [
+                    {
+                        "id": 61,
+                        "plan": 5,
+                        "case": 11313,
+                        "case_name": None,
+                        "name": "Проверка работы поисковой строки",
+                    }
+                ],
+                "next_page": None,
+            }
+
+    service = service_module.TestyService(PlainClient())
+
+    shorthand = service.plan_tests_list(5, page_size=10, fields=["compact"])
+    assert shorthand["results"] == [
+        {
+            "id": 61,
+            "case": {"id": 11313, "name": "Проверка работы поисковой строки"},
+            "name": "Проверка работы поисковой строки",
+            "plan": 5,
+        }
+    ]
+
+    with pytest.raises(service_module.TestyError, match="compact cannot be combined") as error:
+        service.plan_tests_list(5, page_size=10, fields=["compact", "id"])
+    assert error.value.code == "validation_error"
+    assert error.value.operation == "plan_tests_list"
+
+
 def test_plan_tree_reports_a_missing_plan_as_not_found_without_reading_the_hierarchy():
     class MissingPlanClient:
         config = type("Config", (), {"project_id": 13})()
@@ -6592,7 +6633,7 @@ def test_project_wide_records_project_the_requested_fields():
 
     result = service.plan_tests_list(project_id=13, fields=["compact"])
 
-    assert result["results"][0] == {"id": 1, "case": {"id": 42, "name": None}, "name": "record", "plan": 233}
+    assert result["results"][0] == {"id": 1, "case": {"id": 42, "name": "record"}, "name": "record", "plan": 233}
 
 
 def test_project_wide_records_project_status_and_assignee_fields():

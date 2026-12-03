@@ -47,12 +47,13 @@ The only portable rule is that the host owns its history. Each host exposes it d
 
 ## Checkout
 
-- Read `git rev-parse HEAD`, `.claude-plugin/plugin.json`, `package.json`, `testy-mcp/pyproject.toml`, and the catalog through the gate's `catalog` command. Run it from the repository root:
+- Read `git rev-parse HEAD`, `.claude-plugin/plugin.json`, `package.json`, `testy-mcp/pyproject.toml`, and the catalog through the gate's `catalog` command. Run it from the repository root with the environment outside the checkout:
 
 ```
-uv run --project testy-mcp python skills/testy-create-skill/scripts/skill_gate.py catalog --repo-root .
+UV_PROJECT_ENVIRONMENT="${TMPDIR:-/tmp}/testy-plugin-catalog-venv" uv run --project testy-mcp python skills/testy-create-skill/scripts/skill_gate.py catalog --repo-root .
 ```
 
+- Keep `UV_PROJECT_ENVIRONMENT` set: without it `uv run --project testy-mcp` creates `testy-mcp/.venv` inside the checkout, which the read-only rule below forbids.
 - Treat the checkout as the code under investigation, not necessarily the code that ran. Compare its versions with the installed copy in the manifest.
 - Never modify the checkout. The analysis is read-only.
 

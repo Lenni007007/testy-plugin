@@ -111,6 +111,24 @@ class NormalizeEventsTests(unittest.TestCase):
         self.assertEqual(payload["unparsed"], 1)
         self.assertEqual(len(events), 2)
 
+    def test_host_result_records_stay_results(self) -> None:
+        host = [
+            {"kind": "call", "tool": "bash", "callId": "c1", "args": {"command": "ls"}, "text": None, "isError": None},
+            {"kind": "result", "tool": "bash", "callId": "c1", "args": None, "text": "ok", "isError": False},
+            {"kind": "result", "tool": "bash", "callId": "c2", "args": None, "text": "boom", "isError": True},
+        ]
+        events = [
+            normalize_events.normalize_record(record, "host", index, f"session:{index}")
+            for index, record in enumerate(host, 1)
+        ]
+        normalize_events.link_results(events)
+
+        self.assertEqual([event["kind"] for event in events], ["tool_call", "tool_result", "tool_result"])
+        self.assertEqual(events[1]["outcome"], "success")
+        self.assertEqual(events[1]["result_chars"], 2)
+        self.assertEqual(events[2]["outcome"], "error")
+        self.assertEqual(events[0]["outcome"], "success", "a successful result must attach to its call")
+
 
 class SummarizeEventsTests(unittest.TestCase):
     def test_repeats_and_retries_are_counted_per_session(self) -> None:

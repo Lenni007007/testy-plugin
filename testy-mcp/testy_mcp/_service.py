@@ -2362,7 +2362,15 @@ class TestyService:
                 f"Unsupported plan-test fields: {', '.join(unknown)}",
                 operation="plan_tests_list",
             )
-        return ("id", "case", "name", "plan") if fields == ["compact"] else tuple(fields)
+        if "compact" in fields:
+            if fields != ["compact"]:
+                raise TestyError(
+                    "validation_error",
+                    "compact cannot be combined with other plan-test fields",
+                    operation="plan_tests_list",
+                )
+            return ("id", "case", "name", "plan")
+        return tuple(fields)
 
     def _project_plan_test(self, record: dict[str, Any], selected_fields: tuple[str, ...]) -> dict[str, Any]:
         """Оставляет в записи плана только запрошенные поля"""
@@ -2372,9 +2380,9 @@ class TestyService:
             if field == "case":
                 value = record.get("case")
                 if isinstance(value, dict):
-                    projected[field] = {"id": value.get("id"), "name": value.get("name")}
+                    projected[field] = {"id": value.get("id"), "name": value.get("name") or record.get("name")}
                 else:
-                    projected[field] = {"id": value, "name": record.get("case_name")}
+                    projected[field] = {"id": value, "name": record.get("case_name") or record.get("name")}
             else:
                 projected[field] = record.get(field)
         return projected

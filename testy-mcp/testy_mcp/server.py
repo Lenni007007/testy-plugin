@@ -488,7 +488,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_attribute_list",
-            "List the custom attributes of a project with their type, choices, and the content types they apply to. `type` is returned as the upstream numeric type code (for example 0 or 1), not a display-name string.",
+            "List the custom attributes of a project with their type, choices, and the content types they apply to. `type` is returned as the upstream numeric type code (for example 0 or 1), not a display-name string. The response `data` is the upstream array of attributes itself: there is no `results` wrapper and no total, while `meta.next_page` stays null.",
             _schema({"project_id": ID}),
             read_only=True,
         ),
@@ -814,7 +814,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_activity",
-            'Get the activity feed of one Testy plan, or with `statuses_only` only the statuses it used.',
+            'Get the activity feed of one Testy plan, or with `statuses_only` only the statuses it used. The response `data` is the upstream page object with `count`, `links`, `pages`, and `results`; records live under `data.results`, not at the top of `data`.',
             _schema({"plan_id": ID, "statuses_only": {"type": "boolean", "default": False, "description": "Return only the statuses used by the plan activity"}}, ["plan_id"]),
             read_only=True,
         ),
@@ -1027,7 +1027,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_history",
-            "Get immutable Testy case history.",
+            "Get immutable Testy case history. Each entry carries `user`, `version`, `action`, and `history_date` only: there is no field-level diff, so reconstruct changes by reading versions with `testy_case_get`. The response envelope is `{ok, data, meta}` with `data.results` and `data.next_page`; `next_page` is the upstream URL string or null.",
             _schema({"case_id": ID, "page": PAGE, "page_size": PAGE_SIZE}, ["case_id"]),
             read_only=True,
         ),
@@ -1054,7 +1054,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_tests_list",
-            "List plan-test records of the whole plan subtree, or of one plan when `direct` is true. Without `plan_id` the records of the whole `project_id` are listed through the project collection; `direct` is refused in that mode. The response envelope is `{ok, data, meta}`: `data.results`, `data.next_page`, and `data.total` are siblings of `meta`, while `meta` repeats project scope/source and paging totals. With `plan_id`, `status` is resolved from the project status dictionary and filtered locally. Without `plan_id`, `status` is forwarded unchanged upstream, so verify it against returned `last_status`/`last_status_name`; the upstream `status` field itself may be null. For compact project-wide status/count work use `fields=[\"id\",\"plan\",\"name\",\"last_status\",\"last_status_name\",\"assignee\"]` and page_size up to 200; these fields are direct projections and avoid downloading unused case payload. `testy_plan_statuses` is plan-scoped only. `assignee` filters by user id, `search` matches the record name and case name, and `ordering` sorts by id, name, status, or assignee with an optional leading minus. `fields=[\"compact\"]` expands to id, case (id and name), name, and plan; allowed projections also include `last_status`, `last_status_name`, `assignee`, and `assignee_username`. A plan-scoped list is paginated locally; the project-wide list is paginated by upstream. In both modes `meta.total` is the number of matching records and `plan_id` or `project_id` is required.",
+            "List plan-test records of the whole plan subtree, or of one plan when `direct` is true. Without `plan_id` the records of the whole `project_id` are listed through the project collection; `direct` is refused in that mode. The response envelope is `{ok, data, meta}`: `data.results`, `data.next_page`, and `data.total` are siblings of `meta`, while `meta` repeats project scope/source and paging totals. With `plan_id`, `status` is resolved from the project status dictionary and filtered locally. Without `plan_id`, `status` is forwarded unchanged upstream, so verify it against returned `last_status`/`last_status_name`; the upstream `status` field itself may be null. For compact project-wide status/count work use `fields=[\"id\",\"plan\",\"name\",\"last_status\",\"last_status_name\",\"assignee\"]` and page_size up to 200; these fields are direct projections and avoid downloading unused case payload. `testy_plan_statuses` is plan-scoped only. `assignee` filters by user id, `search` matches the record name and case name, and `ordering` sorts by id, name, status, or assignee with an optional leading minus. `fields=[\"compact\"]` expands to id, case (id and name), name, and plan; allowed projections also include `last_status`, `last_status_name`, `assignee`, and `assignee_username`. A plan-scoped list is paginated locally, so `next_page` is the next page number as an integer; the project-wide list is paginated by upstream, so `next_page` is the upstream URL string. `next_page` is null on the last page. In both modes `meta.total` is the number of matching records and `plan_id` or `project_id` is required. `compact` is a shorthand for [`id`, `case`, `name`, `plan`] and cannot be combined with other field names.",
             _schema(
                 {
                     "plan_id": {**ID, "description": "Plan whose subtree is read; omit to list the whole project"},
@@ -1070,7 +1070,7 @@ def tool_definitions() -> list[types.Tool]:
                     "fields": {
                         "type": "array",
                         "items": {"type": "string", "enum": ["compact", "id", "case", "name", "plan", "status", "last_status", "last_status_name", "assignee", "assignee_username"]},
-                        "description": "Project onto direct record keys; compact returns id, case (id and name), name, and plan. Use last_status/last_status_name rather than upstream status, which may be null.",
+                        "description": "Project onto direct record keys; compact returns id, case (id and name), name, and plan and cannot be combined with other field names. Use last_status/last_status_name rather than upstream status, which may be null.",
                     },
                 },
                 [],
@@ -1752,7 +1752,7 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_tests",
-            "List plan-test records that contain a case. The search scope is the project from settings, and this tool has no `project_id` argument; it cannot inspect a case in another project. Filtering by label id is not supported by `testy_label_list`.",
+            "List plan-test records that contain a case. The search scope is the project from settings, and this tool has no `project_id` argument; it cannot inspect a case in another project. The response envelope is `{ok, data, meta}` with `data.results` and `data.next_page`, but no total in either `data` or `meta`; `next_page` is the upstream URL string or null.",
             _schema({"case_id": ID, "page": PAGE, "page_size": PAGE_SIZE}, ["case_id"]),
             read_only=True,
         ),
