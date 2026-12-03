@@ -118,6 +118,7 @@ OVERVIEW: Final[dict[str, object]] = {
         ),
     },
     "skills": [
+        {"name": "testy-capabilities", "purpose": "answer what the plugin and this server can do"},
         {"name": "testy-case-search", "purpose": "find cases by lifecycle mode or by project label"},
         {"name": "testy-case-contract", "purpose": "the canonical case contract: fields, labels, links, offline snapshot"},
         {"name": "testy-manual-review", "purpose": "review one manual record or testcase for design quality"},

@@ -302,6 +302,20 @@ def test_overview_describes_the_integration_without_credentials():
     assert "testy-create-skill" not in skills and "testy-plugin-analysis" not in skills
 
 
+def test_overview_lists_exactly_the_shipped_consumer_skills():
+    """Новый потребительский скилл обязан попасть в обзор, contributor — нет"""
+
+    skills_root = Path(__file__).resolve().parents[2] / "skills"
+    consumer = {
+        path.parent.name
+        for path in skills_root.glob("*/SKILL.md")
+        if "disable-model-invocation" not in path.read_text(encoding="utf-8").split("---")[1]
+    }
+    listed = {entry["name"] for entry in service_module.TestyService(FakeService).overview()["skills"]}
+
+    assert listed == consumer
+
+
 def test_overview_is_identical_between_calls_and_profiles():
     """Одинаковый ответ: модель не синтезирует группы заново"""
 

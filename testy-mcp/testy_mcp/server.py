@@ -943,7 +943,8 @@ def tool_definitions() -> list[types.Tool]:
             (
                 "Describe everything the testy integration can do, grouped by area in fixed prose: cases, plans and "
                 "their records, results and review, suites and dictionaries, comments and attachments, projects and "
-                "access, plus the write-safety guarantees, the boundaries, the profiles, and the consumer skills. Call "
+                "access, plus the write-safety guarantees, the boundaries, the profiles, and one line per shipped "
+                "consumer skill. Call "
                 "this before answering any question about what the plugin or the server can do; do not inspect the "
                 "repository or walk tools/list for that. It needs no credentials and makes no HTTP call. Use "
                 "testy_capabilities instead only when exact operation names are required."
