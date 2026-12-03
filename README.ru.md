@@ -10,9 +10,10 @@ QA-скиллы и MCP-сервер для self-hosted инстанса сист
 Вставьте в OMP, Claude Code или любой хост с маркетплейсом:
 
 ```text
-Установи плагин `testy` из маркетплейса `Lenni007007/testy-plugin` (имя маркетплейса `mlg-qa`),
-затем запусти `testy-mcp-server configure` (лаунчер из каталога установленного плагина) и проверь
-`testy-mcp-server doctor --live`. Если инструмент отвечает `configuration_error`, передай мне его поле `help`.
+Установи плагин `testy` из маркетплейса `Lenni007007/testy-plugin` как `testy@mlg-qa` — не по голому
+имени `testy`, оно ставит посторонний npm-пакет. Затем запусти `testy-mcp-server configure` лаунчером из
+каталога установленного плагина, проверь `testy-mcp-server doctor --live` и, если инструмент отвечает
+`configuration_error`, передай мне его поле `help`.
 ```
 
 <details>
@@ -36,6 +37,12 @@ gemini extensions install https://github.com/Lenni007007/testy-plugin
 ```
 
 </details>
+
+`testy@mlg-qa` — единственная правильная цель. Установка по голому имени плагина ставит
+посторонний npm-пакет `testy@0.0.8`, после чего `omp plugin doctor` сообщает `No omp
+manifest (not an omp plugin)`: скиллы и MCP-сервер не подключаются. Квалификатор
+маркетплейса нужен всегда; проверяйте установленную версию через `omp plugin list` —
+там должно быть `testy@mlg-qa (0.2.85)`.
 
 ## Настройка
 
@@ -186,7 +193,7 @@ omp -p --auto-approve --cwd . '/skill:testy-create-skill <описание во�
 нормативные правила — в
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Текущий релиз: plugin version — `0.2.84`, package version — `0.2.51`.
+Текущий релиз: plugin version — `0.2.85`, package version — `0.2.51`.
 
 Выпуск: поднять патч плагина (и патч пакета с `uv.lock` для любых изменений в
 `testy-mcp/` вне тестов), добавить запись в `CHANGELOG.md`, пройти

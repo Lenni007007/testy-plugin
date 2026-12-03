@@ -52,6 +52,8 @@ FORBIDDEN_SKILL_PATTERNS = (
     (re.compile(r"\.config/testy"), "home settings file access"),
     (re.compile(r"TESTY_PROJECT_ID\s*[:=]\s*\d"), "fixed project id"),
 )
+INSTALL_TARGET = re.compile(r"omp plugin install ([^\s`]+)")
+INLINE_CODE = re.compile(r"`[^`\n]*`")
 RUSSIAN_OUTPUT_MARKER = re.compile(r"\b(?:in|Report in|printed in|answered in)\s+Russian\b|на русском", re.IGNORECASE)
 ARGUMENT_PLACEHOLDER_PATTERNS = (
     (re.compile(r"\$ARGUMENTS\b"), "the Claude Code $ARGUMENTS placeholder"),
@@ -1183,7 +1185,34 @@ def validate_release(
             report.fail("changelog", f"the {plugin_version} entry must state {expected_line!r}")
     if f"v{plugin_version}" in set(_run_git(repo_root, "tag", "--list").split()):
         report.fail("changelog", f"the tag v{plugin_version} already exists")
+    for name in readmes:
+        _check_install_targets(report, name, (repo_root / name).read_text(encoding="utf-8"))
     return report
+
+
+def _check_install_targets(report: Report, name: str, readme: str) -> None:
+    """Требует квалифицированную цель установки в каждом README
+
+    Голое имя `testy` разрешается в посторонний npm-пакет, поэтому README обязан
+    называть `testy@mlg-qa` и предупреждать о ловушке: без квалификатора агент,
+    читающий README, воспроизводит именно сломанную установку.
+    """
+
+    report.check("docs")
+    # The qualifier must be on the command itself: the warning paragraph also names
+    # `testy@mlg-qa`, so a mere substring check would pass on prose alone.
+    # An inline backtick span is prose quoting a command (often the wrong one in a
+    # warning); only a fenced command block is an instruction the reader will run.
+    prose_stripped = INLINE_CODE.sub("", readme)
+    targets = INSTALL_TARGET.findall(prose_stripped)
+    if not targets:
+        report.fail("docs", f"{name} must show `omp plugin install <plugin>@<marketplace>`")
+    missing = sorted(target for target in targets if "@" not in target)
+    if missing:
+        report.fail(
+            "docs",
+            f"{name} installs a bare plugin name ({', '.join(missing)}); the target must carry the marketplace qualifier, `testy@mlg-qa`",
+        )
 
 
 def _pyproject_description(repo_root: Path) -> str:

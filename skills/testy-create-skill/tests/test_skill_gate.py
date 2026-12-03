@@ -238,6 +238,12 @@ README_TEMPLATE = """# testy
 
 Current release: plugin version — `@PLUGIN_VERSION@`, package version — `@PACKAGE_VERSION@`.
 
+## Install
+
+```bash
+omp plugin install testy@mlg-qa
+```
+
 ## Skills
 
 | Skill | Purpose |
@@ -254,6 +260,12 @@ Skills are also invoked by name: @AUTOCOMPLETE@.
 README_RU_TEMPLATE = """# testy
 
 Текущий релиз: plugin version — `@PLUGIN_VERSION@`, package version — `@PACKAGE_VERSION@`.
+
+## Установка
+
+```bash
+omp plugin install testy@mlg-qa
+```
 
 ## Скиллы
 
@@ -1007,6 +1019,17 @@ class SkillOnlyReleaseTests(GateTestCase):
         self.edit("README.md", f"| `{SKILL_NAME}` | Fixture capability |", "| `testy-other` | Fixture capability |")
 
         self.assertIn("README.md needs a skills-table row", self.errors("skill-only", phase="release"))
+
+    def test_skill_only_release_blocks_a_readme_without_the_qualified_install_target(self) -> None:
+        """Голое имя testy ставит посторонний npm-пакет: README обязан называть testy@mlg-qa"""
+
+        self.build("skill-only")
+        self.edit("README.md", "omp plugin install testy@mlg-qa", "omp plugin install testy")
+
+        self.assertIn(
+            "README.md installs a bare plugin name (testy); the target must carry the marketplace qualifier",
+            self.errors("skill-only", phase="release"),
+        )
 
     def test_skill_only_release_blocks_a_missing_changelog_entry(self) -> None:
         self.build("skill-only")

@@ -10,9 +10,10 @@ instance. Distributed as a plugin from the `mlg-qa` marketplace.
 Paste this into OMP, Claude Code, or any host with a marketplace:
 
 ```text
-Install the `testy` plugin from the `Lenni007007/testy-plugin` marketplace (marketplace name `mlg-qa`),
-then run `testy-mcp-server configure` (the launcher from the installed plugin cache) and verify with
-`testy-mcp-server doctor --live`. If a tool answers `configuration_error`, relay its `help` field to me.
+Install the `testy` plugin from the `Lenni007007/testy-plugin` marketplace as `testy@mlg-qa` — never the
+bare name `testy`, which resolves to an unrelated npm package. Then run `testy-mcp-server configure` from
+the launcher in the installed plugin cache, verify with `testy-mcp-server doctor --live`, and if a tool
+answers `configuration_error`, relay its `help` field to me.
 ```
 
 <details>
@@ -36,6 +37,12 @@ gemini extensions install https://github.com/Lenni007007/testy-plugin
 ```
 
 </details>
+
+`testy@mlg-qa` is the only correct target. Installing by the bare plugin name resolves to
+the unrelated npm package `testy@0.0.8`, and `omp plugin doctor` then reports `No omp
+manifest (not an omp plugin)`: the skills and the MCP server never load. Always keep the
+marketplace qualifier, and check the installed version with `omp plugin list` — it must
+show `testy@mlg-qa (0.2.85)`.
 
 ## Configure
 
@@ -184,7 +191,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.84`, package version — `0.2.51`.
+Current release: plugin version — `0.2.85`, package version — `0.2.51`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass
