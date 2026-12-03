@@ -426,7 +426,9 @@ def test_config_reports_an_unauthenticated_instance_as_unconfigured(monkeypatch,
     settings_file = tmp_path / ".env"
     settings_file.write_text("TESTY_URL=https://testy.example\nTESTY_PROJECT_ID=13\n", encoding="utf-8")
     monkeypatch.setenv("TESTY_ENV_FILE", str(settings_file))
-    for name in ("TESTY_API_TOKEN", "TESTY_USERNAME", "TESTY_PASSWORD"):
+    # `load_dotenv` never overrides a variable that is already set, and an earlier
+    # test leaves one behind, so drop every setting before reading the file.
+    for name in transport_module.ENV_SETTING_NAMES:
         monkeypatch.delenv(name, raising=False)
 
     settings = transport_module.TestyConfig.from_env()
