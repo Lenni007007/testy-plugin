@@ -2436,6 +2436,11 @@ def _cli_parser() -> argparse.ArgumentParser:
         help="Write the user settings file with 0600 permissions without echoing secrets",
     )
     settings.add_argument("--url", required=True, help="Base URL of the Testy instance")
+    settings.add_argument(
+        "--dev-url",
+        default=None,
+        help="Pin the plugin to one stand: this URL wins over --url and every other host is rejected",
+    )
     settings.add_argument("--project-id", required=True, help="Default Testy project id")
     settings.add_argument("--username", default=None, help="Testy login; the password comes from the environment or a prompt")
     settings.add_argument("--path", default=None, help="Settings file to write; defaults to the per-user plugin.env")
@@ -2512,6 +2517,7 @@ def _run_configure(arguments: argparse.Namespace) -> int:
             return 2
     values = {
         "TESTY_URL": arguments.url.strip(),
+        "TESTY_DEV_URL": (arguments.dev_url or "").strip(),
         "TESTY_PROJECT_ID": str(arguments.project_id).strip(),
         "TESTY_USERNAME": (arguments.username or "").strip(),
         "TESTY_PASSWORD": secrets.get("TESTY_PASSWORD", ""),

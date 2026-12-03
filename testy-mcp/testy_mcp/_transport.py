@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from os import environ, getenv
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from dotenv import dotenv_values, load_dotenv
@@ -26,6 +26,8 @@ LOADED_ENV_FILE: Path | None = None
 SETTINGS_TEMPLATE = """\
 # Настройки плагина testy. Заполните значения и держите файл закрытым: chmod 600.
 # Пустой файл допустим: плагин поднимется, но обращения к Тейсти будут падать с configuration_error.
+# TESTY_DEV_URL wins over TESTY_URL: while it is set, the plugin rejects every other host.
+TESTY_DEV_URL=
 TESTY_URL=
 TESTY_PROJECT_ID=
 TESTY_USERNAME=
@@ -41,6 +43,7 @@ ERROR_DETAIL_LIMIT = 2_000
 MutationState = dict[str, bool]
 _MUTATION_STATE: ContextVar[MutationState | None] = ContextVar("testy_mcp_mutation_state", default=None)
 ENV_SETTING_NAMES = (
+    "TESTY_DEV_URL",
     "TESTY_URL",
     "TESTY_PROJECT_ID",
     "TESTY_USERNAME",
@@ -292,6 +295,7 @@ class TestyConfig:
     verify_ssl: bool
     timeout: float
     page_size: int
+    _dev_url: str | None = None
 
     @classmethod
     def from_env(cls) -> TestyConfig:
@@ -331,8 +335,12 @@ class TestyConfig:
             timeout = float(read("TESTY_API_TIMEOUT", None) or "30")
         except ValueError:
             timeout = 30.0
+        # TESTY_DEV_URL wins over TESTY_URL. The override is deliberate: a checkout
+        # carries the stand it may be tested against, and a stale TESTY_URL in the
+        # home file must never route plugin testing onto another contour. See
+        # `pinned_base_url` for the guard that keeps the process on that host.
         return cls(
-            base_url=read("TESTY_URL", None),
+            base_url=read("TESTY_DEV_URL", None) or read("TESTY_URL", None),
             project_id=int(project) if project and project.isdigit() else None,
             token=read("TESTY_API_TOKEN", None),
             auth_scheme=read("TESTY_AUTH_SCHEME", None) or "Bearer",
@@ -341,7 +349,14 @@ class TestyConfig:
             verify_ssl=as_bool(read("TESTY_VERIFY_SSL", None), True),
             timeout=max(timeout, 0.1),
             page_size=as_int(read("TESTY_PAGE_SIZE", None), 100, maximum=200),
+            _dev_url=read("TESTY_DEV_URL", None),
         )
+
+    @property
+    def dev_url(self) -> str | None:
+        """Сообщает закреплённый контур, если TESTY_DEV_URL его задал"""
+
+        return self._dev_url
 
     @property
     def auth_mode(self) -> str:
@@ -448,6 +463,35 @@ class TestyClient:
             )
         return self.config.base_url.rstrip("/")
 
+    def _assert_allowed_host(self, url: str) -> None:
+        """Запрещает запрос на любой хост, кроме закреплённого TESTY_DEV_URL
+
+        Пин призван гарантировать, что тестирование плагина не уйдёт на прод.
+        Проверка стоит здесь, а не только при сборке конфигурации, потому что
+        адрес может приехать в `path_or_url` уже абсолютным; такой запрос
+        миновал бы `base_url` и обошёл пин. Ошибка не повторяется автоматически
+        и не содержит адреса.
+        """
+
+        pinned = self.config.dev_url
+        if not pinned:
+            return
+        try:
+            expected = urlsplit(pinned)
+            actual = urlsplit(url)
+        except ValueError:
+            raise TestyError(
+                "configuration_error",
+                "TESTY_DEV_URL is set but a request URL cannot be parsed",
+                operation="settings",
+            ) from None
+        if (actual.scheme, actual.hostname, actual.port) != (expected.scheme, expected.hostname, expected.port):
+            raise TestyError(
+                "configuration_error",
+                "Refusing a request outside TESTY_DEV_URL: the plugin is pinned to that stand",
+                operation="settings",
+            )
+
     @property
     def headers(self) -> dict[str, str]:
         """Возвращает заголовки для выбранного способа авторизации"""
@@ -515,9 +559,11 @@ class TestyClient:
         headers = self.headers if include_auth else {}
         mutating = _is_mutation(method, operation)
         try:
+            target = self._url(path_or_url)
+            self._assert_allowed_host(target)
             response = self.session.request(
                 method,
-                self._url(path_or_url),
+                target,
                 params=params,
                 json=json,
                 data=data,

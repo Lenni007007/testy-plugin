@@ -169,7 +169,9 @@ def test_configure_reads_secrets_only_from_the_process_environment(monkeypatch, 
 
     assert code == 0
     assert payload["auth"] == "password"
-    assert (tmp_path / "plugin.env").read_text(encoding="utf-8").splitlines()[3] == "TESTY_PASSWORD=pw-secret"
+    written = (tmp_path / "plugin.env").read_text(encoding="utf-8")
+    assert "TESTY_PASSWORD=pw-secret" in written.splitlines()
+    assert "pw-secret" not in json.dumps(payload)
 
 
 def test_configure_reads_a_secret_from_stdin_without_argv(monkeypatch, capsys, tmp_path):

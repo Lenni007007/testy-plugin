@@ -16,6 +16,7 @@ from testy_mcp._transport import TestyClient, TestyConfig, TestyError
 PROBE_OPERATION = "doctor"
 REPO_MARKER = Path(".git")
 SETTING_FIELDS = (
+    "TESTY_DEV_URL",
     "TESTY_URL",
     "TESTY_PROJECT_ID",
     "TESTY_USERNAME",
@@ -54,6 +55,11 @@ def _validated(values: dict[str, str], path: Path) -> None:
     url = values.get("TESTY_URL", "")
     if not url.startswith(("http://", "https://")):
         raise TestyError("configuration_error", "TESTY_URL must be an absolute http(s) URL", operation="configure")
+    dev_url = values.get("TESTY_DEV_URL", "")
+    if dev_url and not dev_url.startswith(("http://", "https://")):
+        raise TestyError(
+            "configuration_error", "TESTY_DEV_URL must be an absolute http(s) URL", operation="configure"
+        )
     project = values.get("TESTY_PROJECT_ID", "")
     if not project.isdigit() or int(project) < 1:
         raise TestyError("configuration_error", "TESTY_PROJECT_ID must be a positive integer", operation="configure")
@@ -280,6 +286,7 @@ def describe(config: TestyConfig, *, path: Path | None = None) -> dict[str, obje
         "file_mode": f"{mode:04o}" if mode is not None else None,
         "file_permissions_ok": mode is None or mode & 0o077 == 0,
         "base_url": config.base_url,
+        "pinned_to_dev_url": bool(config.dev_url),
         "project_id": config.project_id,
         "auth": config.auth_mode,
         "configured": config.configured,

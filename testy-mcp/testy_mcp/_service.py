@@ -98,15 +98,22 @@ def _first_message(settings: Any) -> str:
         )
         return (
             f"Тейсти ещё не подключён — не хватает: {missing}. "
-            f"Откройте {template} в любом редакторе и заполните TESTY_URL, TESTY_PROJECT_ID "
+            f"Откройте {template} в любом редакторе: если в файле задан TESTY_DEV_URL, он "
+            f"перекрывает TESTY_URL, и плагин работает только на этом контуре. Заполните "
+            f"TESTY_PROJECT_ID "
             f"и TESTY_USERNAME с TESTY_PASSWORD (вместо пары можно указать TESTY_API_TOKEN), "
             "затем перезапустите сессию. Файл создаётся с шаблоном при первом старте и не "
             "принимается внутри git-репозитория."
         )
     project = f"проект {settings.project_id}" if settings.project_id else "проект по умолчанию не задан"
     auth = {"password": "логин и пароль", "token": "API-токен"}.get(settings.auth_mode, settings.auth_mode)
+    pinned = (
+        " Контур закреплён через TESTY_DEV_URL: тестирование только на нём, любой другой адрес отклоняется."
+        if settings.dev_url
+        else ""
+    )
     return (
-        f"Тейсти подключён: {settings.base_url} ({auth}), {project}. "
+        f"Тейсти подключён: {settings.base_url} ({auth}), {project}.{pinned} "
         "Доступны кейсы, планы и их записи, результаты, сьюты, метки, статусы, комментарии, "
         "вложения, пользователи и доступ — как инструменты MCP, плюс поставляемые скиллы."
     )
@@ -919,6 +926,7 @@ class TestyService:
             "settings_template": str(transport.HOME_CONFIG_PATH),
             "setup_command": transport.setup_command(),
             "base_url": settings.base_url,
+            "pinned_to_dev_url": bool(settings.dev_url),
             "project_id": settings.project_id,
             "auth": settings.auth_mode,
             "configured": settings.configured,

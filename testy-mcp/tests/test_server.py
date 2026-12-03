@@ -433,7 +433,7 @@ def test_unexpanded_placeholders_do_not_count_as_settings(monkeypatch, tmp_path)
     monkeypatch.setattr(transport_module, "HOME_CONFIG_PATH", tmp_path / "home" / "plugin.env")
     monkeypatch.setattr(transport_module, "PACKAGE_ROOT", tmp_path / "package")
     monkeypatch.chdir(tmp_path)
-    for name in ("TESTY_URL", "TESTY_PROJECT_ID", "TESTY_PASSWORD"):
+    for name in ("TESTY_DEV_URL", "TESTY_URL", "TESTY_PROJECT_ID", "TESTY_PASSWORD"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TESTY_ENV_FILE", "${user_config.testy_env_file}")
     monkeypatch.setenv("TESTY_URL", "${user_config.testy_url}")
@@ -538,8 +538,8 @@ def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
     settings_file = tmp_path / ".env"
     settings_file.write_text("TESTY_URL=https://testy.example\nTESTY_PROJECT_ID=13\n", encoding="utf-8")
     monkeypatch.setenv("TESTY_ENV_FILE", str(settings_file))
-    monkeypatch.delenv("TESTY_URL", raising=False)
-    monkeypatch.delenv("TESTY_PROJECT_ID", raising=False)
+    for name in ("TESTY_DEV_URL", "TESTY_URL", "TESTY_PROJECT_ID"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TESTY_USERNAME", "qa")
     monkeypatch.setenv("TESTY_PASSWORD", "secret")
 
@@ -552,6 +552,7 @@ def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
         "settings_template": str(tmp_path / "home" / "plugin.env"),
         "setup_command": f"uvx --from {transport_module.PACKAGE_ROOT} testy-mcp-server configure",
         "base_url": "https://testy.example",
+        "pinned_to_dev_url": False,
         "project_id": 13,
         "auth": "password",
         "configured": True,
@@ -560,6 +561,70 @@ def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
     }
     assert payload["first_message"].startswith("Тейсти подключён: https://testy.example")
     assert "secret" not in json.dumps(payload)
+
+
+def test_dev_url_wins_over_the_url_of_another_contour(monkeypatch):
+    """TESTY_DEV_URL закрепляет контур: адрес из TESTY_URL не должен его перебивать"""
+
+    for name in transport_module.ENV_SETTING_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TESTY_URL", "https://prod.example")
+    monkeypatch.setenv("TESTY_DEV_URL", "https://dev.example")
+    monkeypatch.setenv("TESTY_PROJECT_ID", "13")
+    monkeypatch.setenv("TESTY_API_TOKEN", "token")
+
+    settings = transport_module.TestyConfig.from_values()
+
+    assert settings.base_url == "https://dev.example"
+    assert settings.dev_url == "https://dev.example"
+    assert settings.configured is True
+
+
+def test_a_pinned_dev_url_rejects_every_other_host(monkeypatch):
+    """Пин не даёт тестированию уйти на прод, даже если адрес пришёл абсолютным"""
+
+    for name in transport_module.ENV_SETTING_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TESTY_URL", "https://prod.example")
+    monkeypatch.setenv("TESTY_DEV_URL", "https://dev.example")
+    monkeypatch.setenv("TESTY_PROJECT_ID", "13")
+    monkeypatch.setenv("TESTY_API_TOKEN", "token")
+
+    client = transport_module.TestyClient(transport_module.TestyConfig.from_values())
+    allowed = [
+        "https://dev.example/api/v2/cases/",
+        "https://dev.example/",
+    ]
+    rejected = [
+        "https://prod.example/api/v2/cases/",
+        # a lookalike host must not pass a prefix check
+        "https://dev.example.evil.test/api/v2/cases/",
+        # nor may a scheme or port change reach another listener
+        "http://dev.example/api/v2/cases/",
+        "https://dev.example:8443/api/v2/cases/",
+    ]
+    for url in allowed:
+        client._assert_allowed_host(url)
+    for url in rejected:
+        with pytest.raises(transport_module.TestyError) as failure:
+            client._assert_allowed_host(url)
+        assert failure.value.code == "configuration_error"
+        assert "TESTY_DEV_URL" in str(failure.value)
+
+
+def test_an_unpinned_configuration_still_allows_any_host(monkeypatch):
+    """Без TESTY_DEV_URL поведение прежнее: пин — явный выбор человека"""
+
+    for name in transport_module.ENV_SETTING_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TESTY_URL", "https://prod.example")
+    monkeypatch.setenv("TESTY_PROJECT_ID", "13")
+    monkeypatch.setenv("TESTY_API_TOKEN", "token")
+
+    client = transport_module.TestyClient(transport_module.TestyConfig.from_values())
+
+    assert client.config.dev_url is None
+    client._assert_allowed_host("https://prod.example/api/v2/cases/")
 
 
 def test_config_reports_an_unauthenticated_instance_as_unconfigured(monkeypatch, tmp_path):
@@ -8190,6 +8255,7 @@ def test_first_message_reports_a_connected_instance():
         base_url = "https://stand.example"
         project_id = 13
         auth_mode = "password"
+        dev_url = None
 
     message = service_module._first_message(Configured())
 

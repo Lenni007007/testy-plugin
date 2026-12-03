@@ -73,6 +73,13 @@ instance. Other keys (`TESTY_ENV_FILE`, `TESTY_MCP_PROFILE`, `TESTY_VERIFY_SSL`,
 `TESTY_API_TIMEOUT`, `TESTY_PAGE_SIZE`, `TESTY_REVIEW_CALIBRATION`) are optional, and a
 hand-kept key survives every later write.
 
+**Pin the contour.** `TESTY_DEV_URL` overrides `TESTY_URL` and holds the plugin on one
+stand: while it is set, every request to any other host — another scheme, port, or a
+lookalike name — fails with `configuration_error` before it leaves the process. A checkout
+that may be tested only against one contour sets this key, so a stale `TESTY_URL` can
+never route plugin testing onto production. Leave it empty to keep the plain `TESTY_URL`
+behaviour.
+
 **Project `.env`.** A `.env` in the working directory (or any parent) configures that
 repository without touching the home file — useful when projects point at different
 stands.
@@ -191,7 +198,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.85`, package version — `0.2.51`.
+Current release: plugin version — `0.2.86`, package version — `0.2.52`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass
