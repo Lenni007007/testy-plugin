@@ -63,6 +63,12 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 # Он спросит «Enable all 138 tools? [Y/n/select]»: неинтерактивного флага нет.
 # Вместо копирования скиллов укажите тот же каталог в ~/.hermes/config.yaml:
 #   skills: {external_dirs: ["$P/skills"]}
+
+# Cursor и VS Code / Copilot: ставьте сам бандл, а не отдельные записи сервера.
+# Cursor  — Customize > Plugins > установка из источника либо маркетплейс команды/импорта
+# VS Code — Chat: Install Plugin from Source либо chat.plugins.marketplaces в настройках
+# Оба читают переносимые plugin.json + skills/ + mcp.json, поэтому закреплённый контур
+# и 9 скиллов приезжают вместе. Рукописный mcp.json — запасной путь, если их нет:
 ```
 
 </details>
@@ -71,7 +77,32 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 посторонний npm-пакет `testy@0.0.8`, после чего `omp plugin doctor` сообщает `No omp
 manifest (not an omp plugin)`: скиллы и MCP-сервер не подключаются. Квалификатор
 маркетплейса нужен всегда; проверяйте установленную версию через `omp plugin list` —
-там должно быть `testy@mlg-qa (0.2.89)`.
+там должно быть `testy@mlg-qa (0.2.90)`.
+
+### Рукописная настройка, без плагина
+
+Если хост умеет принимать только запись MCP, сервер — это один объект `mcp.json`.
+Эти файлы: `~/.cursor/mcp.json` для Cursor и `~/.copilot/mcp-config.json` для VS Code
+Copilot; оба читают ключ `mcpServers` верхнего уровня. В VS Code вместо этого можно
+делиться `.mcp.json` в корне рабочего каталога.
+
+```json
+{
+  "mcpServers": {
+    "testy": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["--from", "<путь к плагину>/testy-mcp", "testy-mcp-server"],
+      "env": { "TESTY_ENV_FILE": "~/.config/testy/plugin.env" }
+    }
+  }
+}
+```
+
+Относительный `./bin/testy-mcp-server` — переносимая форма, которую использует сам бандл:
+он разрешается от корня плагина, а не от рабочего каталога редактора, поэтому в рукописном
+файле оставляйте абсолютный `uvx`. Ни один из редакторов не раскрывает `${PLUGIN_ROOT}`
+в пользовательской конфигурации.
 
 ## Настройка
 
@@ -231,7 +262,7 @@ omp -p --auto-approve --cwd . '/skill:testy-create-skill <описание во�
 нормативные правила — в
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Текущий релиз: plugin version — `0.2.89`, package version — `0.2.53`.
+Текущий релиз: plugin version — `0.2.90`, package version — `0.2.53`.
 
 Выпуск: поднять патч плагина (и патч пакета с `uv.lock` для любых изменений в
 `testy-mcp/` вне тестов), добавить запись в `CHANGELOG.md`, пройти

@@ -63,6 +63,12 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 # It asks "Enable all 138 tools? [Y/n/select]": there is no non-interactive flag.
 # Instead of copying the skills, point Hermes at the same folder in ~/.hermes/config.yaml:
 #   skills: {external_dirs: ["$P/skills"]}
+
+# Cursor and VS Code / Copilot: install the bundle itself, not loose server entries.
+# Cursor  -- Customize > Plugins > install from source, or a team/imported marketplace
+# VS Code -- Chat: Install Plugin from Source, or chat.plugins.marketplaces in Settings
+# Both read the portable plugin.json + skills/ + mcp.json, so the pinned contour and the
+# 9 skills arrive together. A hand-written mcp.json is the fallback when neither is available:
 ```
 
 </details>
@@ -71,7 +77,31 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 the unrelated npm package `testy@0.0.8`, and `omp plugin doctor` then reports `No omp
 manifest (not an omp plugin)`: the skills and the MCP server never load. Always keep the
 marketplace qualifier, and check the installed version with `omp plugin list` — it must
-show `testy@mlg-qa (0.2.89)`.
+show `testy@mlg-qa (0.2.90)`.
+
+### Written by hand, without a plugin
+
+If a host can only take a raw MCP entry, the server is one `mcp.json` object. These go to
+`~/.cursor/mcp.json` (Cursor) and `~/.copilot/mcp-config.json` (VS Code Copilot); both read
+the top-level `mcpServers` key. In VS Code, a workspace-root `.mcp.json` is shared instead.
+
+```json
+{
+  "mcpServers": {
+    "testy": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["--from", "<path to the plugin>/testy-mcp", "testy-mcp-server"],
+      "env": { "TESTY_ENV_FILE": "~/.config/testy/plugin.env" }
+    }
+  }
+}
+```
+
+A relative `./bin/testy-mcp-server` is the portable form that the plugin bundle itself uses;
+it resolves against the plugin root, not the editor's working directory, so keep the absolute
+`uvx` form in a hand-written file. Neither editor expands `${PLUGIN_ROOT}` in a user-level
+configuration.
 
 ## Configure
 
@@ -228,7 +258,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.89`, package version — `0.2.53`.
+Current release: plugin version — `0.2.90`, package version — `0.2.53`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass
