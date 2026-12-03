@@ -3,9 +3,14 @@
     "api": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["--from", "${CLAUDE_PLUGIN_ROOT}/testy-mcp", "testy-mcp-server"],
+      "args": [
+        "--from",
+        "${CLAUDE_PLUGIN_ROOT}/testy-mcp",
+        "testy-mcp-server"
+      ],
       "env": {
         "TESTY_URL": "${user_config.testy_url}",
+        "TESTY_DEV_URL": "${user_config.testy_dev_url}",
         "TESTY_PROJECT_ID": "${user_config.testy_project_id}",
         "TESTY_USERNAME": "${user_config.testy_username}",
         "TESTY_PASSWORD": "${user_config.testy_password}",

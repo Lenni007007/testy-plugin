@@ -69,6 +69,7 @@ def main() -> int:
     assert_all(sorted(gemini["mcpServers"]) == ["api"], "gemini-extension must declare only 'api'")
     assert_all(sorted(claude_mcp["mcpServers"]) == ["api"], ".mcp.json must declare only 'api'")
     assert_all(set(plugin.get("userConfig", {})) == {
+        "testy_dev_url",
         "testy_url",
         "testy_project_id",
         "testy_username",

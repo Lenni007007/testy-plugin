@@ -5,6 +5,19 @@ instance. Distributed as a plugin from the `mlg-qa` marketplace.
 
 **Русская версия: [README.ru.md](README.ru.md).**
 
+## Requirements
+
+| Need | Why |
+|---|---|
+| `git` | the marketplace is a git repository |
+| `uv` on `PATH` | `bin/testy-mcp-server` runs `uvx --from <plugin>/testy-mcp testy-mcp-server`; without `uv` the plugin installs but the server never starts |
+| Python 3.12+ | the `testy-mcp` package requires it; `uv` fetches an interpreter when none is present |
+| network to GitHub | `marketplace add`, `update`, and `upgrade` |
+| Testy credentials | the plugin starts without them, but reaches the API only after the settings file is filled |
+
+The repository is public, so nobody has to be given access to it: `marketplace add` clones it
+anonymously into the plugin cache. Copying the checkout is never part of setup.
+
 ## Install with an agent
 
 Paste this into OMP, Claude Code, or any host with a marketplace:
@@ -51,8 +64,9 @@ and every call that needs HTTP returns `configuration_error` with a ready-to-run
 `help`. Nothing else breaks.
 
 Claude Code asks for values itself (`userConfig` in `.claude-plugin/plugin.json`,
-secrets in its credential store). Gemini CLI fills declared `settings`. Every other host
-reads a plain settings file, and there are two ways to feed it.
+secrets in its credential store). Gemini CLI fills declared `settings`. Both expose the
+optional dev-URL pin alongside the URL, so a contour lock is available there too. Every
+other host reads a plain settings file, and there are two ways to feed it.
 
 **Edit the file (default).** The file is `~/.config/testy/plugin.env`, mode `0600`,
 created with a commented template on the first start. Open it and fill four lines:
@@ -198,7 +212,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.86`, package version — `0.2.52`.
+Current release: plugin version — `0.2.87`, package version — `0.2.53`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

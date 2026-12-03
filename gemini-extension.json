@@ -1,6 +1,6 @@
 {
   "name": "testy",
-  "version": "0.2.86",
+  "version": "0.2.87",
   "description": "Testy MCP server + Testy-specific autonomous skills",
   "mcpServers": {
     "api": {
@@ -18,6 +18,11 @@
       "name": "Testy settings file",
       "description": "Optional settings file with the Testy connection values, for example the one written by testy-mcp-server configure.",
       "envVar": "TESTY_ENV_FILE"
+    },
+    {
+      "name": "Testy dev URL",
+      "description": "Optional. While set, it overrides Testy URL and every request to another host is rejected, so testing cannot reach another contour.",
+      "envVar": "TESTY_DEV_URL"
     },
     {
       "name": "Testy URL",
