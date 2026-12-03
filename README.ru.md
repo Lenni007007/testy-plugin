@@ -42,8 +42,13 @@ omp plugin install testy@mlg-qa
 /plugin marketplace add Lenni007007/testy-plugin
 /plugin install testy@mlg-qa
 
-# Codex
-codex plugin marketplace add Lenni007007/testy-plugin
+# Codex (проверено на codex-cli 0.111.0: подкоманды `plugin` нет, поэтому сервер
+# регистрируется командой mcp, а скиллы копируются в обнаруженный каталог)
+P=$(ls -d ~/.omp/plugins/cache/plugins/mlg-qa___testy___* | sort -V | tail -1)
+codex mcp add testy --env TESTY_ENV_FILE=~/.config/testy/plugin.env -- "$P/bin/testy-mcp-server"
+cp -r "$P"/skills/testy-* ~/.codex/skills/
+# Лаунчер собирает Python-пакет при первом старте, и это может превысить дефолтные
+# 10 секунд MCP в Codex: добавьте `startup_timeout_sec = 90.0` в `[mcp_servers.testy]`.
 
 # Gemini CLI
 gemini extensions install https://github.com/Lenni007007/testy-plugin
@@ -55,7 +60,7 @@ gemini extensions install https://github.com/Lenni007007/testy-plugin
 посторонний npm-пакет `testy@0.0.8`, после чего `omp plugin doctor` сообщает `No omp
 manifest (not an omp plugin)`: скиллы и MCP-сервер не подключаются. Квалификатор
 маркетплейса нужен всегда; проверяйте установленную версию через `omp plugin list` —
-там должно быть `testy@mlg-qa (0.2.85)`.
+там должно быть `testy@mlg-qa (0.2.88)`.
 
 ## Настройка
 
@@ -215,7 +220,7 @@ omp -p --auto-approve --cwd . '/skill:testy-create-skill <описание во�
 нормативные правила — в
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Текущий релиз: plugin version — `0.2.87`, package version — `0.2.53`.
+Текущий релиз: plugin version — `0.2.88`, package version — `0.2.53`.
 
 Выпуск: поднять патч плагина (и патч пакета с `uv.lock` для любых изменений в
 `testy-mcp/` вне тестов), добавить запись в `CHANGELOG.md`, пройти
