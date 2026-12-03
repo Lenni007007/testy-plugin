@@ -52,6 +52,17 @@ cp -r "$P"/skills/testy-* ~/.codex/skills/
 
 # Gemini CLI
 gemini extensions install https://github.com/Lenni007007/testy-plugin
+
+# OpenClaw (detects the bundle: skills + the `api` MCP server)
+openclaw plugins install --link "$P" --force --accept-capabilities
+openclaw plugins inspect testy          # Format: bundle / Bundle capabilities: skills, mcpServers
+
+# Hermes (no plugin installer: MCP entry plus a shared skills directory)
+hermes mcp add testy --command "$P/bin/testy-mcp-server" \
+  --env TESTY_ENV_FILE=~/.config/testy/plugin.env --args
+# It asks "Enable all 138 tools? [Y/n/select]": there is no non-interactive flag.
+# Instead of copying the skills, point Hermes at the same folder in ~/.hermes/config.yaml:
+#   skills: {external_dirs: ["$P/skills"]}
 ```
 
 </details>
@@ -60,7 +71,7 @@ gemini extensions install https://github.com/Lenni007007/testy-plugin
 the unrelated npm package `testy@0.0.8`, and `omp plugin doctor` then reports `No omp
 manifest (not an omp plugin)`: the skills and the MCP server never load. Always keep the
 marketplace qualifier, and check the installed version with `omp plugin list` — it must
-show `testy@mlg-qa (0.2.88)`.
+show `testy@mlg-qa (0.2.89)`.
 
 ## Configure
 
@@ -217,7 +228,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.88`, package version — `0.2.53`.
+Current release: plugin version — `0.2.89`, package version — `0.2.53`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

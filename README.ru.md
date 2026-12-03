@@ -52,6 +52,17 @@ cp -r "$P"/skills/testy-* ~/.codex/skills/
 
 # Gemini CLI
 gemini extensions install https://github.com/Lenni007007/testy-plugin
+
+# OpenClaw (распознаёт бандл: скиллы и MCP-сервер `api`)
+openclaw plugins install --link "$P" --force --accept-capabilities
+openclaw plugins inspect testy          # Format: bundle / Bundle capabilities: skills, mcpServers
+
+# Hermes (установщика плагинов нет: запись MCP плюс общий каталог скиллов)
+hermes mcp add testy --command "$P/bin/testy-mcp-server" \
+  --env TESTY_ENV_FILE=~/.config/testy/plugin.env --args
+# Он спросит «Enable all 138 tools? [Y/n/select]»: неинтерактивного флага нет.
+# Вместо копирования скиллов укажите тот же каталог в ~/.hermes/config.yaml:
+#   skills: {external_dirs: ["$P/skills"]}
 ```
 
 </details>
@@ -60,7 +71,7 @@ gemini extensions install https://github.com/Lenni007007/testy-plugin
 посторонний npm-пакет `testy@0.0.8`, после чего `omp plugin doctor` сообщает `No omp
 manifest (not an omp plugin)`: скиллы и MCP-сервер не подключаются. Квалификатор
 маркетплейса нужен всегда; проверяйте установленную версию через `omp plugin list` —
-там должно быть `testy@mlg-qa (0.2.88)`.
+там должно быть `testy@mlg-qa (0.2.89)`.
 
 ## Настройка
 
@@ -220,7 +231,7 @@ omp -p --auto-approve --cwd . '/skill:testy-create-skill <описание во�
 нормативные правила — в
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Текущий релиз: plugin version — `0.2.88`, package version — `0.2.53`.
+Текущий релиз: plugin version — `0.2.89`, package version — `0.2.53`.
 
 Выпуск: поднять патч плагина (и патч пакета с `uv.lock` для любых изменений в
 `testy-mcp/` вне тестов), добавить запись в `CHANGELOG.md`, пройти
