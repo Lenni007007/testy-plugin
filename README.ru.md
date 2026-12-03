@@ -155,7 +155,7 @@ omp -p --auto-approve --cwd . '/skill:testy-create-skill <описание во�
 нормативные правила — в
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Текущий релиз: plugin version — `0.2.77`, package version — `0.2.46`.
+Текущий релиз: plugin version — `0.2.78`, package version — `0.2.46`.
 
 Выпуск: поднять патч плагина (и патч пакета с `uv.lock` для любых изменений в
 `testy-mcp/` вне тестов), добавить запись в `CHANGELOG.md`, пройти
@@ -168,4 +168,4 @@ omp plugin marketplace update mlg-qa && omp plugin upgrade testy@mlg-qa
 
 ## Лицензия
 
-Лицензия для этого репозитория не публикуется: он приватный и внутренний.
+[MIT](LICENSE) © Gregory Shayahmetov.

@@ -1,12 +1,16 @@
 {
   "$schema": "https://<internal host>/claude-code/marketplace.schema.json",
   "name": "mlg-qa",
-  "owner": { "name": "Gregory Shayahmetov" },
-  "metadata": { "description": "MLG QA: Testy skills and MCP server" },
+  "owner": {
+    "name": "Gregory Shayahmetov"
+  },
+  "metadata": {
+    "description": "MLG QA: Testy skills and MCP server"
+  },
   "plugins": [
     {
       "name": "testy",
-      "version": "0.2.77",
+      "version": "0.2.78",
       "description": "Testy MCP server + Testy-specific autonomous skills",
       "repository": "https://github.com/Lenni007007/testy-plugin",
       "homepage": "https://github.com/Lenni007007/testy-plugin#readme",

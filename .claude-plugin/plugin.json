@@ -1,13 +1,19 @@
 {
   "name": "testy",
-  "version": "0.2.77",
+  "version": "0.2.78",
   "description": "Testy MCP server + Testy-specific autonomous skills",
   "author": {
     "name": "Gregory Shayahmetov"
   },
   "homepage": "https://github.com/Lenni007007/testy-plugin#readme",
   "repository": "https://github.com/Lenni007007/testy-plugin",
-  "keywords": ["testy", "qa", "mcp", "testing"],
+  "license": "MIT",
+  "keywords": [
+    "testy",
+    "qa",
+    "mcp",
+    "testing"
+  ],
   "userConfig": {
     "testy_url": {
       "type": "string",

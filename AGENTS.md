@@ -33,11 +33,11 @@
 - Publishing means adding the remote and pushing `main` with tags; installs then use the marketplace URL instead of a local path, and no layout change is involved.
 
 ## Release
-- Versions are independent: plugin distribution version lives in `.claude-plugin/plugin.json`, `package.json`, `plugin.json`, `gemini-extension.json`, and the marketplace entry; package version lives in `testy-mcp/pyproject.toml`. Current release: plugin `0.2.77`, package `0.2.46`.
+- Versions are independent: plugin distribution version lives in `.claude-plugin/plugin.json`, `package.json`, `plugin.json`, `gemini-extension.json`, and the marketplace entry; package version lives in `testy-mcp/pyproject.toml`. Current release: plugin `0.2.78`, package `0.2.46`.
 - Any user-facing change bumps the plugin version: skills, documentation, manifests, layout. Test-only changes under `testy-mcp/tests/**` may accompany a `skill-only` release without a package bump. MCP runtime or package configuration changes under `testy-mcp/` outside tests, and any change to `mcp.json`, `.mcp.json`, or `bin/testy-mcp-server`, require `mcp-extension` plus package and plugin version bumps; a `skill-only` release may touch only the `version` field of `plugin.json` and `gemini-extension.json`.
 - A release is one commit: it raises the versions, adds the `CHANGELOG.md` entry, and passes `scripts/release_check.py`.
-- Tag the release commit with an annotated `v<plugin version>`. A published tag is never moved, re-created, or reused — a further change gets a new version and a new tag (`v0.2.16` … `v0.2.76` are published).
-- The plugin version controls the OMP install/cache identity (`<plugins cache>/mlg-qa___testy___<plugin version>/`); the MCP handshake reports the Python package version, so install/catalog identity and handshake legitimately differ (`0.2.77` and `0.2.46` for the current release).
+- Tag the release commit with an annotated `v<plugin version>`. A published tag is never moved, re-created, or reused — a further change gets a new version and a new tag (`v0.2.16` … `v0.2.77` are published).
+- The plugin version controls the OMP install/cache identity (`<plugins cache>/mlg-qa___testy___<plugin version>/`); the MCP handshake reports the Python package version, so install/catalog identity and handshake legitimately differ (`0.2.78` and `0.2.46` for the current release).
 - After publishing, verify the release by installing it from the marketplace URL in a fresh OMP session.
 
 ## Skill identity
