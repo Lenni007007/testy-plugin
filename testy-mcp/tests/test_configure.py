@@ -374,3 +374,29 @@ def test_testy_config_names_the_setup_command_and_the_auth_mode(monkeypatch, tmp
     assert payload["setup_command"].startswith("uvx --from ")
     assert payload["setup_command"].endswith("testy-mcp-server configure")
     assert "tok-secret" not in json.dumps(payload)
+
+
+def test_setup_command_stays_runnable_for_an_installed_copy(monkeypatch, tmp_path):
+    """Установленная копия лежит в site-packages: `uvx --from` по ней падает, нужен свой скрипт"""
+
+    installed = tmp_path / "site-packages"
+    (installed / "testy_mcp").mkdir(parents=True)
+    monkeypatch.setattr(transport, "PACKAGE_ROOT", installed)
+
+    command = transport.setup_command()
+
+    assert "uvx" not in command
+    assert command.endswith("testy-mcp-server configure")
+    assert command.startswith(str(Path(sys.executable).parent))
+    assert transport.launcher_command() == command[: -len(" configure")]
+
+
+def test_setup_command_uses_uvx_only_for_a_project_checkout(monkeypatch, tmp_path):
+    """Из клона и кэша плагина рядом с пакетом лежит pyproject.toml — тогда работает uvx"""
+
+    checkout = tmp_path / "testy-mcp"
+    (checkout / "testy_mcp").mkdir(parents=True)
+    (checkout / "pyproject.toml").write_text("[project]\nname = 'testy-mcp'\n", encoding="utf-8")
+    monkeypatch.setattr(transport, "PACKAGE_ROOT", checkout)
+
+    assert transport.setup_command() == f"uvx --from {checkout} testy-mcp-server configure"

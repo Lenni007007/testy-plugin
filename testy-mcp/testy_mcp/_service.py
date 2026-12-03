@@ -772,6 +772,7 @@ class TestyService:
         """Возвращает подтверждённые и явно неподдерживаемые возможности сервиса"""
 
         return {
+            "config": ["get"],
             "case": [
                 "list",
                 "stats",
@@ -868,7 +869,7 @@ class TestyService:
         return {
             "settings_file": str(transport.LOADED_ENV_FILE) if transport.LOADED_ENV_FILE else None,
             "settings_template": str(transport.HOME_CONFIG_PATH),
-            "setup_command": f"uvx --from {transport.PACKAGE_ROOT} testy-mcp-server configure",
+            "setup_command": transport.setup_command(),
             "base_url": settings.base_url,
             "project_id": settings.project_id,
             "auth": settings.auth_mode,

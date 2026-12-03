@@ -943,8 +943,10 @@ def tool_definitions() -> list[types.Tool]:
                 "Return the resolved non-secret Testy configuration: the settings file that supplied values, the "
                 "settings template path, the command that writes it (`setup_command`), the instance base URL, the "
                 "default project id, the active `auth` mode (token, password, or none), whether the integration is "
-                "`configured`, and the `missing` setting names. Call it before the first Testy call and stop when "
-                "`configured` is false, naming `setup_command` and `settings_template`."
+                "`configured`, and the `missing` setting names. `setup_command` is runnable verbatim with a shell: "
+                "`uvx --from` only while the package sits next to a `pyproject.toml`, otherwise the installed "
+                "`testy-mcp-server` launcher. Call it before the first Testy call and stop when `configured` is "
+                "false, naming `setup_command` and `settings_template`."
             ),
             _schema({}),
             read_only=True,

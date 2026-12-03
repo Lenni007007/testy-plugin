@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
@@ -61,6 +62,26 @@ def configuration_hint() -> str:
     )
 
 
+def launcher_command() -> str:
+    """Возвращает исполняемую команду запуска `testy-mcp-server`, а не только имя
+
+    Установленная копия плагина лежит в site-packages, и `uvx --from` по такому
+    каталогу падает: он не проект. Пока рядом с пакетом есть `pyproject.toml`
+    (кэш плагина, `pip install .` из клона), работает форма с `uvx`. Иначе
+    запускается тот же консольный скрипт, что уже обслуживает MCP-сессию.
+    """
+
+    if (PACKAGE_ROOT / "pyproject.toml").is_file():
+        return f"uvx --from {PACKAGE_ROOT} testy-mcp-server"
+    return str(Path(sys.executable).parent / "testy-mcp-server")
+
+
+def setup_command() -> str:
+    """Возвращает готовую команду записи файла настроек"""
+
+    return f"{launcher_command()} configure"
+
+
 def setup_help() -> str:
     """Возвращает готовые команды настройки, чтобы агент передал их человеку дословно
 
@@ -69,7 +90,7 @@ def setup_help() -> str:
     выводиться агентом из догадок.
     """
 
-    launcher = f"uvx --from {PACKAGE_ROOT} testy-mcp-server"
+    launcher = launcher_command()
     return (
         "Testy credentials are not configured. Ask the user to run one of these, then retry:\n"
         f"  {launcher} configure --url https://<testy-host> --project-id <id> --username <login>\n"

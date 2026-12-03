@@ -174,7 +174,7 @@ def describe(config: TestyConfig, *, path: Path | None = None) -> dict[str, obje
         "settings_file": str(loaded) if loaded else None,
         "settings_path": str(loaded) if loaded else None,
         "file_exists": loaded.is_file() if loaded else None,
-        "setup_command": f"uvx --from {transport.PACKAGE_ROOT} testy-mcp-server configure",
+        "setup_command": transport.setup_command(),
         "file_mode": f"{mode:04o}" if mode is not None else None,
         "file_permissions_ok": mode is None or mode & 0o077 == 0,
         "base_url": config.base_url,

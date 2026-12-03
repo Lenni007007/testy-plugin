@@ -1705,6 +1705,20 @@ def test_public_client_maps_automation_coverage_arguments(monkeypatch):
     }
 
 
+def test_public_client_returns_the_runnable_setup_command(monkeypatch):
+    captured = {}
+
+    def fake_call_tool(_self, name, arguments):
+        captured.update(name=name, arguments=arguments)
+        return {"configured": False, "missing": ["TESTY_URL"]}
+
+    monkeypatch.setattr(McpClient, "call_tool", fake_call_tool)
+    client = object.__new__(McpClient)
+
+    assert client.config() == {"configured": False, "missing": ["TESTY_URL"]}
+    assert captured == {"name": "testy_config", "arguments": {}}
+
+
 def test_official_in_memory_client_initializes_and_lists_tools():
     async def run_check():
         async with Client(server_module.build_server(FakeService)) as client:
