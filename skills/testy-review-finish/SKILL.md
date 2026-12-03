@@ -28,7 +28,7 @@ Refuse instead of guessing:
 
 ## Testy access
 
-Read the connection context with `testy_config` before the first call. If `configured` is `false`, name the returned `settings_template` and tell the user to fill `TESTY_URL` and `TESTY_PROJECT_ID` there, then stop. Agent-side Testy access is this plugin only: never issue direct HTTP requests, never read `.env`, the home settings file, or environment variables, and never use a Testy client, script, or cache owned by the consuming repository.
+Read the connection context with `testy_config` before the first call. If `configured` is `false`, name the returned `settings_template` and `setup_command` and tell the user to run it, then stop. Agent-side Testy access is this plugin only: never issue direct HTTP requests, never read `.env`, the home settings file, or environment variables, and never use a Testy client, script, or cache owned by the consuming repository.
 
 There is no fallback transport. When a tool is unavailable or fails, report that exact failure immediately and stop: never close the review through another tool, another client, or an HTTP call.
 
@@ -46,7 +46,7 @@ The server owns the write: it re-reads the case, checks the `expected_version` y
 
 ## Workflow
 
-1. Call `testy_config`. When `configured` is `false`, name `settings_template`, `TESTY_URL`, and `TESTY_PROJECT_ID`, then stop.
+1. Call `testy_config`. When `configured` is `false`, name `setup_command` and `settings_template`, then stop.
 2. Fresh read the case with `testy_case_get`; record its `version` and its actual project label names.
 3. Label gate: use the server's project-scoped semantic resolution. The expected transition removes the resolved `manual_unreviewed` label and adds the resolved `reviewed` label; show the user every unrelated actual label and require explicit confirmation, and ask a separate question when the resolved `automation` label is present. Missing or ambiguous role resolution blocks before any write.
 4. Call `testy_case_tests(case_id)`. One record: use it. More than one: show the plans and ask. None: stop.

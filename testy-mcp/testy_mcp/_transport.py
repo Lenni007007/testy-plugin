@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from os import environ, getenv
@@ -56,16 +56,40 @@ def configuration_hint() -> str:
     """Перечисляет места поиска настроек и подсказывает, куда их вписать"""
 
     return (
-        f"Searched: TESTY_ENV_FILE, nearest .env from {Path.cwd()}, {HOME_CONFIG_PATH}, {PACKAGE_ROOT / '.env'}. "
-        f"Fill {HOME_CONFIG_PATH} or set TESTY_ENV_FILE."
+        f"Searched: TESTY_ENV_FILE, {HOME_CONFIG_PATH}, nearest .env from {Path.cwd()}, {PACKAGE_ROOT / '.env'}. "
+        f"Run `testy-mcp-server configure` to write {HOME_CONFIG_PATH}, or set TESTY_ENV_FILE."
+    )
+
+
+def setup_help() -> str:
+    """Возвращает готовые команды настройки, чтобы агент передал их человеку дословно
+
+    Хосты без нативного prompt кредов не могут спросить значения сами, поэтому
+    actionable-инструкция должна приезжать в ошибке `configuration_error`, а не
+    выводиться агентом из догадок.
+    """
+
+    launcher = f"uvx --from {PACKAGE_ROOT} testy-mcp-server"
+    return (
+        "Testy credentials are not configured. Ask the user to run one of these, then retry:\n"
+        f"  {launcher} configure --url https://<testy-host> --project-id <id> --username <login>\n"
+        f"  TESTY_API_TOKEN=<token> {launcher} configure --url https://<testy-host> --project-id <id>\n"
+        f"  echo <token> | {launcher} configure --token-stdin --url https://<testy-host> --project-id <id>\n"
+        f"Then verify with `{launcher} doctor --live`. The file is written to {HOME_CONFIG_PATH} with 0600; "
+        "never place it inside a repository."
     )
 
 
 def _clear_empty_testy_env() -> None:
-    """Удаляет пустые значения настроек, чтобы они не блокировали файлы цепочки"""
+    """Удаляет пустые и нераскрытые значения, чтобы они не блокировали файлы цепочки
+
+    Хост, не раскрывающий `${...}`, передаёт плейсхолдер буквально; такое значение
+    не должно выглядеть как заданный URL, токен или путь к файлу настроек.
+    """
 
     for name in (*ENV_SETTING_NAMES, "TESTY_ENV_FILE"):
-        if getenv(name) == "":
+        value = getenv(name)
+        if value is not None and (value == "" or "${" in value):
             environ.pop(name, None)
 
 
@@ -151,7 +175,13 @@ def _ensure_home_config() -> None:
 
 
 def load_project_env() -> bool:
-    """Загружает настройки по цепочке: явный файл, ближайший .env, домашний конфиг, .env пакета"""
+    """Загружает настройки: явный файл, затем домашний конфиг, затем файлы рабочего каталога
+
+    Пользовательский файл идёт раньше `.env` из рабочего каталога: склонированный
+    репозиторий не должен подменять креды, которые человек задал у себя. Процессное
+    окружение по-прежнему перекрывает любой файл, а явный `TESTY_ENV_FILE` заменяет
+    всю цепочку.
+    """
 
     global LOADED_ENV_FILE
 
@@ -163,8 +193,8 @@ def load_project_env() -> bool:
         return LOADED_ENV_FILE is not None
     _ensure_home_config()
     LOADED_ENV_FILE = None
-    nearest = _nearest_project_env(Path.cwd())
-    for candidate in (nearest, HOME_CONFIG_PATH, PACKAGE_ROOT / ".env"):
+    candidates = (HOME_CONFIG_PATH, _nearest_project_env(Path.cwd()), PACKAGE_ROOT / ".env")
+    for candidate in candidates:
         if candidate is not None and candidate.is_file() and _apply_env_file(candidate):
             if LOADED_ENV_FILE is None:
                 LOADED_ENV_FILE = candidate
@@ -243,6 +273,17 @@ class TestyConfig:
         """Собирает настройки из переменных окружения с безопасными ограничениями"""
 
         load_project_env()
+        return cls.from_values()
+
+    @classmethod
+    def from_values(cls) -> TestyConfig:
+        """Собирает настройки из уже загруженных переменных без повторного чтения файлов"""
+
+        return cls.from_mapping(getenv)
+
+    @classmethod
+    def from_mapping(cls, read: Callable[[str, str | None], str | None]) -> TestyConfig:
+        """Собирает настройки из произвольного источника без затрагивания окружения процесса"""
 
         def as_bool(value: str | None, default: bool) -> bool:
             """Преобразует строку окружения в булево значение с безопасным дефолтом"""
@@ -260,22 +301,38 @@ class TestyConfig:
                 parsed = default
             return max(1, min(parsed, maximum))
 
-        project = getenv("TESTY_PROJECT_ID")
+        project = read("TESTY_PROJECT_ID", None)
         try:
-            timeout = float(getenv("TESTY_API_TIMEOUT", "30"))
+            timeout = float(read("TESTY_API_TIMEOUT", None) or "30")
         except ValueError:
             timeout = 30.0
         return cls(
-            base_url=getenv("TESTY_URL"),
+            base_url=read("TESTY_URL", None),
             project_id=int(project) if project and project.isdigit() else None,
-            token=getenv("TESTY_API_TOKEN"),
-            auth_scheme=getenv("TESTY_AUTH_SCHEME", "Bearer"),
-            username=getenv("TESTY_USERNAME"),
-            password=getenv("TESTY_PASSWORD"),
-            verify_ssl=as_bool(getenv("TESTY_VERIFY_SSL"), True),
+            token=read("TESTY_API_TOKEN", None),
+            auth_scheme=read("TESTY_AUTH_SCHEME", None) or "Bearer",
+            username=read("TESTY_USERNAME", None),
+            password=read("TESTY_PASSWORD", None),
+            verify_ssl=as_bool(read("TESTY_VERIFY_SSL", None), True),
             timeout=max(timeout, 0.1),
-            page_size=as_int(getenv("TESTY_PAGE_SIZE"), 100, maximum=200),
+            page_size=as_int(read("TESTY_PAGE_SIZE", None), 100, maximum=200),
         )
+
+    @property
+    def auth_mode(self) -> str:
+        """Сообщает выбранный непустой способ авторизации или none"""
+
+        if self.token:
+            return "token"
+        if self.username and self.password:
+            return "password"
+        return "none"
+
+    @property
+    def configured(self) -> bool:
+        """Сообщает, достаточно ли настроек для обращения к Testy"""
+
+        return bool(self.base_url and self.project_id and self.auth_mode != "none")
 
 
 def _counted(total: Any, include_total: bool) -> dict[str, Any]:
@@ -346,6 +403,7 @@ class TestyClient:
             raise TestyError(
                 "configuration_error",
                 f"Testy is not configured: TESTY_URL is missing. {configuration_hint()}",
+                data={"help": setup_help()},
             )
         return self.config.base_url.rstrip("/")
 
@@ -381,6 +439,7 @@ class TestyClient:
                 "configuration_error",
                 "Configure TESTY_USERNAME and TESTY_PASSWORD "
                 "(or TESTY_API_TOKEN for a token-based instance)",
+                data={"help": setup_help()},
             )
         self._raw_request(
             "POST",

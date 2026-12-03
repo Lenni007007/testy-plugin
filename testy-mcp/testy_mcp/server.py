@@ -5,27 +5,32 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import json
 import sys
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from importlib.metadata import PackageNotFoundError, version as package_version
-from os import getenv
+from os import environ, getenv
 from typing import Any
 
 from jsonschema import Draft202012Validator
 from mcp import types
 from mcp.server import Server, stdio
 
+from testy_mcp import _configure as configure
 from testy_mcp import _transport as transport
 from testy_mcp._service import CASE_LIST_FIELDS, CASE_MUTABLE_FIELDS, CASE_STATS_GROUPS, TestyService
 from testy_mcp._transport import TestyError, load_project_env
 
 
+PROCESS_SECRETS = {name: getenv(name) for name in ("TESTY_PASSWORD", "TESTY_API_TOKEN") if getenv(name)}
 load_project_env()
 
 INSTRUCTIONS = (
     "This server is the sole supported Testy interface; direct HTTP and compatibility fallbacks are prohibited. "
+    "When a tool returns configuration_error, relay the `help` field to the user verbatim and stop: the user runs "
+    "the setup command, not the agent. "
     "Safety rules: never replace plan membership when asked to add cases; "
     "read the current resource before every write; for plan membership writes pass its complete case ID snapshot; "
     "verify every write by "
@@ -936,8 +941,10 @@ def tool_definitions() -> list[types.Tool]:
             "testy_config",
             (
                 "Return the resolved non-secret Testy configuration: the settings file that supplied values, the "
-                "settings template path, the instance base URL, the default project id, and whether the integration "
-                "is configured."
+                "settings template path, the command that writes it (`setup_command`), the instance base URL, the "
+                "default project id, the active `auth` mode (token, password, or none), whether the integration is "
+                "`configured`, and the `missing` setting names. Call it before the first Testy call and stop when "
+                "`configured` is false, naming `setup_command` and `settings_template`."
             ),
             _schema({}),
             read_only=True,
@@ -2321,8 +2328,8 @@ def build_server(
     )
 
 
-def _cli_profile(argv: list[str]) -> str | None:
-    """Читает явно указанный профиль из аргументов командной строки"""
+def _cli_parser() -> argparse.ArgumentParser:
+    """Собирает CLI сервера: STDIO по умолчанию плюс configure и doctor"""
 
     parser = argparse.ArgumentParser(prog="testy-mcp-server", description="Serve the Testy MCP catalog over STDIO")
     parser.add_argument(
@@ -2331,7 +2338,131 @@ def _cli_profile(argv: list[str]) -> str | None:
         default=None,
         help="Tool catalog to expose: full (default) or core. Overrides TESTY_MCP_PROFILE.",
     )
-    return parser.parse_args(argv).profile
+    commands = parser.add_subparsers(dest="command")
+
+    settings = commands.add_parser(
+        "configure",
+        help="Write the user settings file with 0600 permissions without echoing secrets",
+    )
+    settings.add_argument("--url", required=True, help="Base URL of the Testy instance")
+    settings.add_argument("--project-id", required=True, help="Default Testy project id")
+    settings.add_argument("--username", default=None, help="Testy login; the password comes from the environment or a prompt")
+    settings.add_argument("--path", default=None, help="Settings file to write; defaults to the per-user plugin.env")
+    settings.add_argument("--password-stdin", action="store_true", help="Read the password from stdin instead of the environment or a prompt")
+    settings.add_argument("--token-stdin", action="store_true", help="Read the API token from stdin instead of the environment or a prompt")
+    settings.add_argument("--live", action="store_true", help="Verify the credentials against Testy after writing")
+
+    report = commands.add_parser("doctor", help="Report the resolved configuration and, with --live, its validity")
+    report.add_argument("--path", default=None, help="Settings file to report; defaults to the per-user plugin.env")
+    report.add_argument("--live", action="store_true", help="Read the signed-in Testy account to verify the credentials")
+    return parser
+
+
+def _cli_profile(argv: list[str]) -> str | None:
+    """Читает явно указанный профиль из аргументов командной строки"""
+
+    return _cli_parser().parse_args(argv).profile
+
+
+def _credentials_from_environment() -> dict[str, str]:
+    """Берёт секреты из окружения процесса, никогда из argv и не из чужого файла настроек"""
+
+    return dict(PROCESS_SECRETS)
+
+
+def _prompt_secret(name: str, label: str) -> str:
+    """Запрашивает секрет у терминала без эха и отказывает вне интерактивной сессии"""
+
+    if not sys.stdin.isatty():
+        print(
+            f"testy-mcp-server: {name} is not set and stdin is not a terminal; export {name} instead",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    try:
+        return getpass.getpass(f"{label}: ")
+    except (EOFError, KeyboardInterrupt):
+        print(f"testy-mcp-server: {name} was not provided", file=sys.stderr)
+        raise SystemExit(2)
+
+
+def _read_secret_stdin(name: str) -> str:
+    """Читает секрет одной строкой из stdin: так его передаёт менеджер секретов без argv"""
+
+    value = sys.stdin.readline().rstrip("\r\n")
+    if not value:
+        print(f"testy-mcp-server: stdin carried no {name}", file=sys.stderr)
+        raise SystemExit(2)
+    return value
+
+
+def _run_configure(arguments: argparse.Namespace) -> int:
+    """Записывает настройки и печатает безопасный отчёт без секретов"""
+
+    if arguments.password_stdin and arguments.token_stdin:
+        print("testy-mcp-server: use either --password-stdin or --token-stdin", file=sys.stderr)
+        return 2
+    secrets = _credentials_from_environment()
+    if arguments.password_stdin:
+        secrets["TESTY_PASSWORD"] = _read_secret_stdin("TESTY_PASSWORD")
+        secrets.pop("TESTY_API_TOKEN", None)
+    elif arguments.token_stdin:
+        secrets["TESTY_API_TOKEN"] = _read_secret_stdin("TESTY_API_TOKEN")
+        secrets.pop("TESTY_PASSWORD", None)
+        if arguments.username:
+            print("testy-mcp-server: --token-stdin does not take --username", file=sys.stderr)
+            return 2
+    values = {
+        "TESTY_URL": arguments.url.strip(),
+        "TESTY_PROJECT_ID": str(arguments.project_id).strip(),
+        "TESTY_USERNAME": (arguments.username or "").strip(),
+        "TESTY_PASSWORD": secrets.get("TESTY_PASSWORD", ""),
+        "TESTY_API_TOKEN": secrets.get("TESTY_API_TOKEN", ""),
+    }
+    if not values["TESTY_PASSWORD"] and not values["TESTY_API_TOKEN"]:
+        if values["TESTY_USERNAME"]:
+            values["TESTY_PASSWORD"] = _prompt_secret("TESTY_PASSWORD", "Testy password")
+        else:
+            values["TESTY_API_TOKEN"] = _prompt_secret("TESTY_API_TOKEN", "Testy API token")
+    try:
+        path = configure.write_settings(values, target=arguments.path)
+    except TestyError as error:
+        print(json.dumps({"status": "error", **error.as_dict()}), file=sys.stderr)
+        return 2
+    saved = {name: environ.get(name) for name in configure.SETTING_ENVIRONMENT}
+    try:
+        config = configure.load_file(path)
+        report = configure.describe(config, path=path)
+        if arguments.live:
+            report["live"] = configure.live_check(config)
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                environ.pop(name, None)
+            else:
+                environ[name] = value
+    report["status"] = "configured"
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if report["configured"] and report.get("live", {"ok": True})["ok"] else 1
+
+
+def _run_doctor(arguments: argparse.Namespace) -> int:
+    """Печатает разрешённую конфигурацию и, по запросу, результат живой проверки"""
+
+    report = configure.doctor(target=arguments.path, live=arguments.live)
+    report["status"] = "ok" if report["configured"] else "unconfigured"
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    if not report["configured"]:
+        return 1
+    return 0 if report.get("live", {"ok": True})["ok"] else 1
+
+
+def _run_command(arguments: argparse.Namespace) -> int:
+    """Выполняет подкоманду CLI до запуска STDIO"""
+
+    if arguments.command == "configure":
+        return _run_configure(arguments)
+    return _run_doctor(arguments)
 
 
 def _entry_profile(cli_profile: str | None) -> str:
@@ -2358,7 +2489,10 @@ async def main(profile: str | None = None) -> None:
 def main_sync(argv: list[str] | None = None) -> None:
     """Точка входа консольного скрипта testy-mcp-server"""
 
-    asyncio.run(main(_cli_profile(sys.argv[1:] if argv is None else argv)))
+    arguments = _cli_parser().parse_args(sys.argv[1:] if argv is None else argv)
+    if arguments.command is not None:
+        raise SystemExit(_run_command(arguments))
+    asyncio.run(main(_entry_profile(arguments.profile)))
 
 
 if __name__ == "__main__":

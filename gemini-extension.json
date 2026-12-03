@@ -1,15 +1,24 @@
 {
   "name": "testy",
-  "version": "0.2.76",
+  "version": "0.2.77",
   "description": "Testy MCP server + Testy-specific autonomous skills",
   "mcpServers": {
     "api": {
       "command": "uvx",
-      "args": ["--from", "${extensionPath}/testy-mcp", "testy-mcp-server"],
+      "args": [
+        "--from",
+        "${extensionPath}/testy-mcp",
+        "testy-mcp-server"
+      ],
       "cwd": "${extensionPath}"
     }
   },
   "settings": [
+    {
+      "name": "Testy settings file",
+      "description": "Optional settings file with the Testy connection values, for example the one written by testy-mcp-server configure.",
+      "envVar": "TESTY_ENV_FILE"
+    },
     {
       "name": "Testy URL",
       "description": "Base URL of the Testy instance.",

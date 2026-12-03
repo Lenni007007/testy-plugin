@@ -26,16 +26,16 @@ When the input is a testcase ID and it appears in several plans, state which res
 Resolve the rule sources before forming findings:
 
 - When the request supplies `rules_root`, read `<rules_root>/review_standard.md` and, when present, `<rules_root>/calibration.md`. These files replace the bundled references; do not merge them.
-- Otherwise read `references/review_standard.md` and, only when the reviewed plan belongs to the `a client project` project, `references/a client project-calibration.md`.
+- Otherwise read `references/review_standard.md`. A project calibration, when needed, arrives only through `rules_root` as `calibration.md`.
 - Read the `testy-case-contract` skill — canonical field meanings, status-label lifecycle, and user-facing links.
 
-Available instructions for the reviewed project may be used only as confirmed additional evidence; no consumer checkout is required. The bundled `a client project` calibration is optional and applies only to that project.
+Available instructions for the reviewed project may be used only as confirmed additional evidence; no consumer checkout is required. No project calibration ships with the plugin: it is caller-supplied through `rules_root`.
 
 ## Testy access
 
 `testy_config` returns the resolved connection context — the settings file that supplied values, the settings template path, the instance base URL, the default project id, and whether the integration is configured. It is the only source of the plugin's external parameters; never read `.env`, the home settings file, or environment variables from a skill.
 
-Read `testy_config` before any Testy call. If `configured` is `false`, tell the user to fill `TESTY_URL` and `TESTY_PROJECT_ID` in the returned `settings_template` and do not run a review with incomplete configuration.
+Read `testy_config` before any Testy call. If `configured` is `false`, name the returned `settings_template` and `setup_command` and tell the user to run it; do not run a review with incomplete configuration.
 
 Use `testy_review_bundle` for the selected record, target case, hierarchy, bounded membership, history, comments, and attachment metadata. For a complete default plan comparison, page `testy_plan_tests_list` with the selected `plan_id`, its `project_id`, and `direct=true`; retrieve case bodies with `testy_case_get`. Use the narrower reads for user-defined comparison scopes or project-wide analog search.
 
@@ -76,7 +76,7 @@ Use the exact report layout defined by the resolved review standard, including t
 
 - caller-supplied `rules_root` — optional external `review_standard.md` and `calibration.md`; replaces the bundled references for that review
 - `references/review_standard.md`
-- `references/a client project-calibration.md` — project vocabulary, reference model, baseline findings, and analog axes for `a client project`
+- caller-supplied `<rules_root>/calibration.md` — optional project vocabulary, reference model, baseline findings, and analog axes; never bundled
 - `testy-case-contract` — canonical Testy field, lifecycle, and link contract
 - instructions for the current project, only when available and used as confirmed additional evidence
 - `testy-review-finish` — the plugin skill that closes a reviewed case through the project-resolved `manual_unreviewed` → `reviewed` transition and the plan-test status

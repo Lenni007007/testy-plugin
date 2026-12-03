@@ -1,8 +1,47 @@
 {
   "name": "testy",
-  "version": "0.2.76",
+  "version": "0.2.77",
   "description": "Testy MCP server + Testy-specific autonomous skills",
   "author": {
     "name": "Gregory Shayahmetov"
+  },
+  "homepage": "https://github.com/Lenni007007/testy-plugin#readme",
+  "repository": "https://github.com/Lenni007007/testy-plugin",
+  "keywords": ["testy", "qa", "mcp", "testing"],
+  "userConfig": {
+    "testy_url": {
+      "type": "string",
+      "title": "Testy URL",
+      "description": "Base URL of the Testy instance, for example https://<internal host>",
+      "required": true
+    },
+    "testy_project_id": {
+      "type": "string",
+      "title": "Testy project id",
+      "description": "Default project id for the Testy tools.",
+      "required": true
+    },
+    "testy_username": {
+      "type": "string",
+      "title": "Testy username",
+      "description": "Testy account login. Fill this with the password, or leave both empty and set an API token."
+    },
+    "testy_password": {
+      "type": "string",
+      "title": "Testy password",
+      "description": "Testy account password; stored in the secure credential store.",
+      "sensitive": true
+    },
+    "testy_api_token": {
+      "type": "string",
+      "title": "Testy API token",
+      "description": "Token for an instance that accepts a static API token instead of a login and password.",
+      "sensitive": true
+    },
+    "testy_env_file": {
+      "type": "string",
+      "title": "Settings file",
+      "description": "Optional settings file to use instead of these values, for example the one written by testy-mcp-server configure."
+    }
   }
 }

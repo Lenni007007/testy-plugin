@@ -330,7 +330,28 @@ def test_transport_loads_env_from_cwd_then_package(monkeypatch, tmp_path):
     assert "TESTY_PROJECT_ID" not in os.environ
 
 
-def test_transport_creates_home_config_once_and_project_env_wins(monkeypatch, tmp_path):
+def test_unexpanded_placeholders_do_not_count_as_settings(monkeypatch, tmp_path):
+    """Хост без подстановки передаёт `${...}` буквально: это не значение настройки"""
+
+    monkeypatch.setattr(transport_module, "HOME_CONFIG_PATH", tmp_path / "home" / "plugin.env")
+    monkeypatch.setattr(transport_module, "PACKAGE_ROOT", tmp_path / "package")
+    monkeypatch.chdir(tmp_path)
+    for name in ("TESTY_URL", "TESTY_PROJECT_ID", "TESTY_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TESTY_ENV_FILE", "${user_config.testy_env_file}")
+    monkeypatch.setenv("TESTY_URL", "${user_config.testy_url}")
+    monkeypatch.setenv("TESTY_PROJECT_ID", "${user_config.testy_project_id}")
+    monkeypatch.setenv("TESTY_PASSWORD", "${user_config.testy_password}")
+
+    assert transport_module.load_project_env() is False
+    settings = transport_module.TestyConfig.from_values()
+    assert settings.base_url is None
+    assert settings.project_id is None
+    assert settings.auth_mode == "none"
+    assert settings.configured is False
+
+
+def test_transport_creates_home_config_once_and_the_user_file_wins(monkeypatch, tmp_path):
     home = tmp_path / "home" / "plugin.env"
     monkeypatch.setattr(transport_module, "HOME_CONFIG_PATH", home)
     monkeypatch.setattr(transport_module, "PACKAGE_ROOT", tmp_path / "package")
@@ -350,12 +371,28 @@ def test_transport_creates_home_config_once_and_project_env_wins(monkeypatch, tm
     (tmp_path / ".env").write_text("TESTY_PROJECT_ID=13\n", encoding="utf-8")
 
     assert transport_module.load_project_env() is True
-    assert transport_module.LOADED_ENV_FILE == tmp_path / ".env"
+    assert transport_module.LOADED_ENV_FILE == home
     assert home.parent.stat().st_mode & 0o777 == 0o700
     assert home.stat().st_mode & 0o777 == 0o600
-    assert os.environ["TESTY_PROJECT_ID"] == "13"
+    # A cloned repository must not redirect the credentials the user set for themselves.
+    assert os.environ["TESTY_PROJECT_ID"] == "99"
     assert os.environ["TESTY_PAGE_SIZE"] == "50"
     assert home.read_text(encoding="utf-8") == "TESTY_PROJECT_ID=99\nTESTY_PAGE_SIZE=50\n"
+
+
+def test_transport_lets_the_process_environment_override_every_file(monkeypatch, tmp_path):
+    home = tmp_path / "home" / "plugin.env"
+    monkeypatch.setattr(transport_module, "HOME_CONFIG_PATH", home)
+    monkeypatch.setattr(transport_module, "PACKAGE_ROOT", tmp_path / "package")
+    monkeypatch.setenv("TESTY_ENV_FILE", "")
+    monkeypatch.chdir(tmp_path)
+    home.parent.mkdir(parents=True)
+    home.write_text("TESTY_PROJECT_ID=99\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("TESTY_PROJECT_ID=13\n", encoding="utf-8")
+    monkeypatch.setenv("TESTY_PROJECT_ID", "7")
+
+    assert transport_module.load_project_env() is True
+    assert os.environ["TESTY_PROJECT_ID"] == "7"
 
 
 def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
@@ -375,11 +412,29 @@ def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
     assert payload == {
         "settings_file": str(settings_file),
         "settings_template": str(tmp_path / "home" / "plugin.env"),
+        "setup_command": f"uvx --from {transport_module.PACKAGE_ROOT} testy-mcp-server configure",
         "base_url": "https://testy.example",
         "project_id": 13,
+        "auth": "password",
         "configured": True,
+        "missing": [],
     }
     assert "secret" not in json.dumps(payload)
+
+
+def test_config_reports_an_unauthenticated_instance_as_unconfigured(monkeypatch, tmp_path):
+    settings_file = tmp_path / ".env"
+    settings_file.write_text("TESTY_URL=https://testy.example\nTESTY_PROJECT_ID=13\n", encoding="utf-8")
+    monkeypatch.setenv("TESTY_ENV_FILE", str(settings_file))
+    for name in ("TESTY_API_TOKEN", "TESTY_USERNAME", "TESTY_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+
+    settings = transport_module.TestyConfig.from_env()
+    payload = service_module.TestyService(type("Client", (), {"config": settings})()).config()
+
+    assert payload["configured"] is False
+    assert payload["auth"] == "none"
+    assert payload["missing"] == ["TESTY_USERNAME/TESTY_PASSWORD or TESTY_API_TOKEN"]
 
 
 def test_client_close_joins_thread_after_stop_failure(monkeypatch):
@@ -1681,7 +1736,9 @@ def test_public_client_honors_the_settings_file_named_by_the_environment(tmp_pat
     ):
         monkeypatch.delenv(name, raising=False)
     settings = tmp_path / "plugin.env"
-    settings.write_text("TESTY_URL=https://testy.example\nTESTY_PROJECT_ID=13\n", encoding="utf-8")
+    settings.write_text(
+        "TESTY_URL=https://testy.example\nTESTY_PROJECT_ID=13\nTESTY_API_TOKEN=test-token\n", encoding="utf-8"
+    )
     monkeypatch.setenv("TESTY_ENV_FILE", str(settings))
 
     with McpClient() as client:
@@ -1690,6 +1747,7 @@ def test_public_client_honors_the_settings_file_named_by_the_environment(tmp_pat
     assert config["settings_file"] == str(settings)
     assert config["base_url"] == "https://testy.example"
     assert config["project_id"] == 13
+    assert config["auth"] == "token"
     assert config["configured"] is True
 
 

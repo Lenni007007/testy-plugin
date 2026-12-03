@@ -371,6 +371,7 @@ class TestyService:
             raise TestyError(
                 "configuration_error",
                 f"Testy is not configured: TESTY_PROJECT_ID is missing. {transport.configuration_hint()}",
+                data={"help": transport.setup_help()},
             )
         return resolved
 
@@ -867,9 +868,20 @@ class TestyService:
         return {
             "settings_file": str(transport.LOADED_ENV_FILE) if transport.LOADED_ENV_FILE else None,
             "settings_template": str(transport.HOME_CONFIG_PATH),
+            "setup_command": f"uvx --from {transport.PACKAGE_ROOT} testy-mcp-server configure",
             "base_url": settings.base_url,
             "project_id": settings.project_id,
-            "configured": bool(settings.base_url and settings.project_id),
+            "auth": settings.auth_mode,
+            "configured": settings.configured,
+            "missing": [
+                name
+                for name, present in (
+                    ("TESTY_URL", bool(settings.base_url)),
+                    ("TESTY_PROJECT_ID", bool(settings.project_id)),
+                    ("TESTY_USERNAME/TESTY_PASSWORD or TESTY_API_TOKEN", settings.auth_mode != "none"),
+                )
+                if not present
+            ],
         }
 
     def _route_fingerprint(self) -> dict[str, Any]:

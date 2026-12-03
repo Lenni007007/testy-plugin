@@ -5,13 +5,12 @@
       "command": "uvx",
       "args": ["--from", "${CLAUDE_PLUGIN_ROOT}/testy-mcp", "testy-mcp-server"],
       "env": {
-        "TESTY_URL": "${TESTY_URL:-}",
-        "TESTY_PROJECT_ID": "${TESTY_PROJECT_ID:-}",
-        "TESTY_USERNAME": "${TESTY_USERNAME:-}",
-        "TESTY_PASSWORD": "${TESTY_PASSWORD:-}",
-        "TESTY_API_TOKEN": "${TESTY_API_TOKEN:-}",
-        "TESTY_ENV_FILE": "${TESTY_ENV_FILE:-}",
-        "TESTY_MCP_PROFILE": "${TESTY_MCP_PROFILE:-}"
+        "TESTY_URL": "${user_config.testy_url}",
+        "TESTY_PROJECT_ID": "${user_config.testy_project_id}",
+        "TESTY_USERNAME": "${user_config.testy_username}",
+        "TESTY_PASSWORD": "${user_config.testy_password}",
+        "TESTY_API_TOKEN": "${user_config.testy_api_token}",
+        "TESTY_ENV_FILE": "${user_config.testy_env_file}"
       }
     }
   }

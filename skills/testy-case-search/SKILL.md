@@ -61,7 +61,7 @@ Read before running:
 
 ## Testy access
 
-Read the connection context with `testy_config` before the first call. If `configured` is `false`, name the returned `settings_template` and tell the user to fill `TESTY_URL` and `TESTY_PROJECT_ID` there, then stop. Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, never read `.env`, the home settings file, or environment variables, and never use a Testy client, script, or cache owned by the consuming repository. There is no fallback transport: when a tool is unavailable or fails, report that exact failure immediately and stop instead of completing the run another way.
+Read the connection context with `testy_config` before the first call. If `configured` is `false`, name the returned `settings_template` and `setup_command` and tell the user to run it, then stop. Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, never read `.env`, the home settings file, or environment variables, and never use a Testy client, script, or cache owned by the consuming repository. There is no fallback transport: when a tool is unavailable or fails, report that exact failure immediately and stop instead of completing the run another way.
 
 - `testy_label_list` — the project label dictionary; resolve every label name in the request against it before calling `testy_case_list`, because the names are defined by the project and carry no prefix contract;
 - `testy_suite_list` — resolve a suite name to its id inside that project;

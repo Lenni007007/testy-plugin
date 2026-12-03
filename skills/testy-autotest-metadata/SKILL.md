@@ -22,7 +22,7 @@ Accept exactly three inputs and refuse the request when one is missing instead o
 
 ## Testy access
 
-Read the connection context with `testy_config` before the first call. If `configured` is `false`, tell the user to fill `TESTY_URL` and `TESTY_PROJECT_ID` in the returned `settings_template` and stop. Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, never read `.env`, the home settings file, or environment variables, and never use a Testy client, script, or cache owned by the consuming repository.
+Read the connection context with `testy_config` before the first call. If `configured` is `false`, give the user the returned `setup_command` (it writes `settings_template` with `TESTY_URL`, `TESTY_PROJECT_ID`, and credentials) and stop. Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, never read `.env`, the home settings file, or environment variables, and never use a Testy client, script, or cache owned by the consuming repository.
 
 There is no fallback transport. When the tool is unavailable, returns `configuration_error`, or fails, report that exact failure immediately and stop: never finish the sync through another tool, another client, or an HTTP call.
 

@@ -21,7 +21,7 @@ Read `references/case_contract.md` before interpreting any case payload. It is n
 
 ## Testy access
 
-Read the connection context with `testy_config` before the first call. If `configured` is `false`, name the returned `settings_template` and tell the user to fill `TESTY_URL` and `TESTY_PROJECT_ID` there, then stop. Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, never read `.env`, the home settings file, or environment variables, and never use a Testy client, script, or cache owned by the consuming repository.
+Read the connection context with `testy_config` before the first call. If `configured` is `false`, name the returned `settings_template` and `setup_command` and tell the user to run it, then stop. Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, never read `.env`, the home settings file, or environment variables, and never use a Testy client, script, or cache owned by the consuming repository.
 
 - `testy_case_get` — read the live case this skill interprets;
 - `testy_case_snapshot` — the only producer of the offline-snapshot envelope.

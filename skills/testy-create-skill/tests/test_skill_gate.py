@@ -38,7 +38,7 @@ Accept one case id and refuse the request when it is missing.
 
 ## Testy access
 
-Read the connection context with `testy_config` first. If `configured` is `false`, tell the user to fill `TESTY_URL` and `TESTY_PROJECT_ID` in the returned `settings_template` and stop. Never call Testy HTTP endpoints.
+Read the connection context with `testy_config` first. If `configured` is `false`, name the returned `settings_template` and `setup_command` and stop. Never call Testy HTTP endpoints.
 
 - `testy_fixture_read` — read the fixture resource.
 
@@ -78,7 +78,7 @@ Accept one case id and one status; refuse the request when either is missing.
 
 ## Testy access
 
-Read the connection context with `testy_config` first. If `configured` is `false`, tell the user to fill `TESTY_URL` and `TESTY_PROJECT_ID` in the returned `settings_template` and stop. Never call Testy HTTP endpoints.
+Read the connection context with `testy_config` first. If `configured` is `false`, name the returned `settings_template` and `setup_command` and stop. Never call Testy HTTP endpoints.
 
 - `testy_fixture_read` — read the current fixture resource;
 - `testy_fixture_op` — set the fixture status in one verified write.
@@ -228,24 +228,38 @@ PACKAGE_TESTS_TEMPLATE = '''"""Fixture package tests."""
 @TESTS@
 '''
 
-README_TEMPLATE = """# Плагин `testy`
+README_TEMPLATE = """# testy
 
-### Скиллы
+Current release: plugin version — `@PLUGIN_VERSION@`, package version — `@PACKAGE_VERSION@`.
+
+## Skills
+
+| Skill | Purpose |
+|---|---|
+@SKILL_ROW@
+
+## MCP server
+
+`testy-mcp-server` exposes @TOOL_COUNT@ tools over the Testy REST API.
+
+Skills are also invoked by name: @AUTOCOMPLETE@.
+"""
+
+README_RU_TEMPLATE = """# testy
+
+Текущий релиз: plugin version — `@PLUGIN_VERSION@`, package version — `@PACKAGE_VERSION@`.
+
+## Скиллы
 
 | Скилл | Назначение |
 |---|---|
 @SKILL_ROW@
 
-### Testy MCP-сервер
+## MCP-сервер
 
 `testy-mcp-server` — stdio-сервер с @TOOL_COUNT@ инструментами над REST API Тейсти.
 
-## Разработка и релиз
-
-Для этого релиза plugin distribution version — `@PLUGIN_VERSION@` в `.claude-plugin/plugin.json`.
-package version — `@PACKAGE_VERSION@` в `testy-mcp/pyproject.toml`.
-
-В автодополнении доступны @AUTOCOMPLETE@.
+Скиллы вызываются и по имени: @AUTOCOMPLETE@.
 """
 
 CHANGELOG_HEADER = """# История изменений
@@ -257,8 +271,28 @@ MCP_CONFIG = """{
     "api": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["--from", "${CLAUDE_PLUGIN_ROOT}/testy-mcp", "testy-mcp-server"]
+      "args": ["--from", "${CLAUDE_PLUGIN_ROOT}/testy-mcp", "testy-mcp-server"],
+      "env": {
+        "TESTY_URL": "${user_config.testy_url}",
+        "TESTY_PROJECT_ID": "${user_config.testy_project_id}",
+        "TESTY_USERNAME": "${user_config.testy_username}",
+        "TESTY_PASSWORD": "${user_config.testy_password}",
+        "TESTY_API_TOKEN": "${user_config.testy_api_token}"
+      }
     }
+  }
+}
+"""
+
+CLAUDE_MANIFEST = """{
+  "name": "testy",
+  "version": "@PLUGIN_VERSION@",
+  "userConfig": {
+    "testy_url": {"type": "string", "title": "Testy URL", "description": "Base URL of the instance."},
+    "testy_project_id": {"type": "string", "title": "Project", "description": "Default project id."},
+    "testy_username": {"type": "string", "title": "Login", "description": "Account login."},
+    "testy_password": {"type": "string", "title": "Password", "description": "Account password.", "sensitive": true},
+    "testy_api_token": {"type": "string", "title": "Token", "description": "Static API token.", "sensitive": true}
   }
 }
 """
@@ -482,9 +516,12 @@ def _package_tests_source(tools: list[ToolSpec]) -> str:
     return PACKAGE_TESTS_TEMPLATE.replace("@TESTS@", tests)
 
 
-def _readme(*, skill_row: str, tool_count: int, plugin_version: str, package_version: str, autocomplete: str) -> str:
+def _readme(
+    *, skill_row: str, tool_count: int, plugin_version: str, package_version: str, autocomplete: str, name: str = "README.md"
+) -> str:
+    template = README_TEMPLATE if name == "README.md" else README_RU_TEMPLATE
     return (
-        README_TEMPLATE.replace("@SKILL_ROW@", skill_row)
+        template.replace("@SKILL_ROW@", skill_row)
         .replace("@TOOL_COUNT@", str(tool_count))
         .replace("@PLUGIN_VERSION@", plugin_version)
         .replace("@PACKAGE_VERSION@", package_version)
@@ -546,7 +583,7 @@ def build_repo(
     _write(root, "testy-mcp/tests/test_server.py", _package_tests_source(base_tools))
     _write(root, "testy-mcp/pyproject.toml", _pyproject("0.2.18", len(base_tools)))
     _write(root, "testy-mcp/uv.lock", _uv_lock("0.2.18"))
-    _write(root, ".claude-plugin/plugin.json", '{"name": "testy", "version": "0.2.24"}\n')
+    _write(root, ".claude-plugin/plugin.json", CLAUDE_MANIFEST.replace("@PLUGIN_VERSION@", "0.2.24"))
     _write(
         root,
         ".claude-plugin/marketplace.json",
@@ -560,6 +597,14 @@ def build_repo(
     _write(root, "gemini-extension.json", GEMINI_MANIFEST.replace("@PLUGIN_VERSION@", "0.2.24"))
     _write(root, ".gitignore", "__pycache__/\n*.py[cod]\n")
     _write(root, "README.md", base_readme)
+    _write(root, "README.ru.md", _readme(
+        skill_row="",
+        tool_count=2,
+        plugin_version="0.2.24",
+        package_version="0.2.18",
+        autocomplete="`$testy-fixture-read`",
+        name="README.ru.md",
+    ))
     _write(root, "CHANGELOG.md", _changelog("0.2.24", "0.2.18"))
     _write(root, "AGENTS.md", "Current release: plugin `0.2.24`, package `0.2.18`.\n")
     _git(root, "init")
@@ -584,7 +629,7 @@ def build_repo(
         capabilities = []
         skill_body = READ_ONLY_SKILL
     tool_count = len(current_tools) if scope == "mcp-extension" else len(base_tools)
-    _write(root, ".claude-plugin/plugin.json", f'{{"name": "testy", "version": "{resolved_plugin}"}}\n')
+    _write(root, ".claude-plugin/plugin.json", CLAUDE_MANIFEST.replace("@PLUGIN_VERSION@", resolved_plugin))
     _write(root, "plugin.json", AGENT_PLUGIN_MANIFEST.replace("@PLUGIN_VERSION@", resolved_plugin))
     _write(root, "gemini-extension.json", GEMINI_MANIFEST.replace("@PLUGIN_VERSION@", resolved_plugin))
     _write(
@@ -592,17 +637,25 @@ def build_repo(
         ".claude-plugin/marketplace.json",
         f'{{"plugins": [{{"name": "testy", "version": "{resolved_plugin}", "source": "./"}}]}}\n',
     )
-    _write(
-        root,
-        "README.md",
-        _readme(
+    updates = {
+        "README.md": _readme(
             skill_row=f"| `{skill_name}` | Fixture capability |",
             tool_count=tool_count,
             plugin_version=resolved_plugin,
             package_version=resolved_package,
             autocomplete=f"`${skill_name}`",
         ),
-    )
+        "README.ru.md": _readme(
+            skill_row=f"| `{skill_name}` | Fixture capability |",
+            tool_count=tool_count,
+            plugin_version=resolved_plugin,
+            package_version=resolved_package,
+            autocomplete=f"`${skill_name}`",
+            name="README.ru.md",
+        ),
+    }
+    for name, content in updates.items():
+        _write(root, name, content)
     _write(
         root,
         "CHANGELOG.md",
@@ -883,14 +936,15 @@ class SkillOnlyReleaseTests(GateTestCase):
 
     def test_skill_only_release_blocks_a_stale_readme_tool_count(self) -> None:
         self.build("skill-only")
-        self.edit("README.md", "сервер с 2 инструментами", "сервер с 4 инструментами")
+        self.edit("README.md", "exposes 2 tools", "exposes 4 tools")
 
         self.assertIn("README.md declares 4 tools; the catalog has 2", self.errors("skill-only", phase="release"))
 
     def test_skill_only_release_allows_a_file_relocated_into_the_skill_tree(self) -> None:
         self.build("skill-only")
         _write(self.root, ".omp/skills/relocated/notes.md", "notes\n")
-        _git(self.root, "add", ".omp/skills/relocated/notes.md")
+        # The workstation's global excludes may ignore .omp; the fixture must control its own repo.
+        _git(self.root, "add", "-f", ".omp/skills/relocated/notes.md")
         _git(
             self.root,
             "-c",
@@ -1032,7 +1086,7 @@ class McpExtensionReleaseTests(GateTestCase):
 
     def test_mcp_extension_blocks_a_stale_readme_tool_count(self) -> None:
         self.build("mcp-extension")
-        self.edit("README.md", "сервер с 3 инструментами", "сервер с 4 инструментами")
+        self.edit("README.md", "exposes 3 tools", "exposes 4 tools")
 
         self.assertIn("README.md declares 4 tools; the catalog has 3", self.errors("mcp-extension", phase="release"))
 
@@ -1070,6 +1124,40 @@ class McpExtensionReleaseTests(GateTestCase):
         )
 
         self.assertIn("env TESTY_MCP_PROFILE must not use a placeholder", self.errors("mcp-extension"))
+
+    def test_mcp_extension_blocks_an_env_value_claude_code_would_not_expand(self) -> None:
+        self.build("mcp-extension")
+        _write(
+            self.root,
+            ".mcp.json",
+            '{"mcpServers": {"api": {"command": "uvx", "args": ["--from", "${CLAUDE_PLUGIN_ROOT}/testy-mcp", "x"],'
+            ' "env": {"TESTY_URL": "${TESTY_URL:-}"}}}}\n',
+        )
+
+        self.assertIn("may reference user_config only", self.errors("mcp-extension"))
+
+    def test_mcp_extension_blocks_a_settings_variable_without_a_prompt(self) -> None:
+        self.build("mcp-extension")
+        _write(
+            self.root,
+            ".mcp.json",
+            '{"mcpServers": {"api": {"command": "uvx", "args": ["--from", "${CLAUDE_PLUGIN_ROOT}/testy-mcp", "x"],'
+            ' "env": {"TESTY_URL": "${user_config.testy_url}"}}}}\n',
+        )
+
+        self.assertIn("must map TESTY_PROJECT_ID", self.errors("mcp-extension"))
+
+    def test_mcp_extension_blocks_a_user_config_option_without_a_description(self) -> None:
+        self.build("mcp-extension")
+        _write(
+            self.root,
+            ".claude-plugin/plugin.json",
+            CLAUDE_MANIFEST.replace("@PLUGIN_VERSION@", "0.2.25").replace(
+                '"description": "Default project id."', '"description": ""'
+            ),
+        )
+
+        self.assertIn("userConfig testy_project_id must declare description", self.errors("mcp-extension"))
 
     def test_mcp_extension_blocks_a_portable_absolute_command(self) -> None:
         self.build("mcp-extension")

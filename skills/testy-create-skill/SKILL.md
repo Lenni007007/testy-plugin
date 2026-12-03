@@ -70,8 +70,8 @@ uv run --project testy-mcp python skills/testy-create-skill/scripts/skill_gate.p
   --tool testy_<name> --capability <domain>:<operation> --phase draft --base-ref HEAD
 ```
 
-Fix every reported error and re-run until `status` is `ready`. Then update the release surface: `README.md` (skill table row, `$testy-<name>` autocomplete mention, and the tool count when it changed), `CHANGELOG.md`, and the current-release values in `AGENTS.md` and `README.md`. `skill-only` raises only the plugin patch; `mcp-extension` raises the package patch and the plugin patch, updates `testy-mcp/uv.lock`, the `testy-mcp/pyproject.toml` tool count, and the server and client documentation.
-9. Run the release gate, then the authoring-gate unit tests, the package suite, and the README release-metadata check:
+Fix every reported error and re-run until `status` is `ready`. Then update the release surface: both `README.md` and `README.ru.md` (skill table row, `$testy-<name>` mention, the tool count when it changed, and the current-release values), `CHANGELOG.md`, and `AGENTS.md`. `skill-only` raises only the plugin patch; `mcp-extension` raises the package patch and the plugin patch, updates `testy-mcp/uv.lock`, the `testy-mcp/pyproject.toml` tool count, and the server and client documentation.
+9. Run the release gate, then the authoring-gate unit tests, the package suite, and the release-metadata check:
 
 ```
 uv run --project testy-mcp python skills/testy-create-skill/scripts/skill_gate.py check \
@@ -82,7 +82,7 @@ cd testy-mcp && uv run --extra dev pytest tests -q && cd ..
 git diff --check
 ```
 
-Then run the README heredoc "release metadata" verbatim. For `mcp-extension` run the live smoke runner, which drives the checkout as a STDIO MCP server over the protocol:
+Then run the release-metadata check verbatim. For `mcp-extension` run the live smoke runner, which drives the checkout as a STDIO MCP server over the protocol:
 
 ```
 uv run --project testy-mcp python skills/testy-create-skill/scripts/mcp_smoke.py --repo-root .
@@ -124,5 +124,5 @@ A blocked request is one JSON object and no file change:
 
 - `references/skill_authoring_standard.md`
 - `AGENTS.md` (marketplace mechanics, release rules, skill identity)
-- `README.md` (install, settings chain, release and update flow)
+- `README.md` and `README.ru.md` (install, settings chain, release and update flow)
 - `testy-mcp/testy_mcp/server.py` (the canonical tool catalog, closed schemas, annotations, and dispatch shapes)

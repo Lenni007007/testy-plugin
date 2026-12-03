@@ -81,12 +81,17 @@ AGENT_PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.jso
 AGENT_PLUGIN_MCP_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
 AGENT_PLUGIN_LAUNCHER = "bin/testy-mcp-server"
 GEMINI_MANIFEST_PATH = "gemini-extension.json"
+CLAUDE_MANIFEST_PATH = ".claude-plugin/plugin.json"
+SETTINGS_VARIABLES = ("TESTY_URL", "TESTY_PROJECT_ID", "TESTY_USERNAME", "TESTY_PASSWORD", "TESTY_API_TOKEN")
 PACKAGE_TESTS_PATH = "testy-mcp/tests/test_server.py"
 ALIAS_MARKERS = ("deprecated", "alias", "legacy")
 COMMON_RELEASE_PATHS = (
     "skills/",
     "README.md",
+    "README.ru.md",
+    "LICENSE",
     "CHANGELOG.md",
+    "scripts/",
     "AGENTS.md",
     ".gitignore",
     ".claude-plugin/plugin.json",
@@ -549,7 +554,7 @@ def _validate_sections(report: Report, parsed: SkillBody, text: str, *, contribu
     access = parsed.sections.get("Testy access", "")
     if "testy_config" not in access:
         report.fail("sections", "'## Testy access' must read the connection context with testy_config")
-    for marker in ("configured", "settings_template", "TESTY_URL", "TESTY_PROJECT_ID"):
+    for marker in ("configured", "settings_template", "setup_command"):
         if marker not in access:
             report.fail("sections", f"'## Testy access' must name {marker} for the unconfigured stop path")
     for pattern, description in FORBIDDEN_SKILL_PATTERNS:
@@ -780,10 +785,47 @@ def _validate_portable_manifest(report: Report, repo_root: Path) -> None:
         )
 
 
+def _validate_claude_manifest(report: Report, repo_root: Path) -> None:
+    """Проверяет нативный prompt Claude Code и его подстановку в env сервера"""
+
+    manifest = _load_manifest(report, repo_root, CLAUDE_MANIFEST_PATH)
+    if manifest is None:
+        return
+    options = manifest.get("userConfig") or {}
+    if not isinstance(options, dict):
+        report.fail("mcp-surfaces", f"{CLAUDE_MANIFEST_PATH} userConfig must be an object")
+        return
+    for key, option in options.items():
+        if not isinstance(option, dict):
+            report.fail("mcp-surfaces", f"{CLAUDE_MANIFEST_PATH} userConfig {key} must be an object")
+            continue
+        for field in ("type", "title", "description"):
+            if not option.get(field):
+                report.fail("mcp-surfaces", f"{CLAUDE_MANIFEST_PATH} userConfig {key} must declare {field}")
+    config = _load_manifest(report, repo_root, MCP_CONFIG_PATH)
+    if config is None:
+        return
+    servers = config.get("mcpServers") or {}
+    env = (servers.get("api") or {}).get("env") or {}
+    missing = [name for name in SETTINGS_VARIABLES if f"${{user_config." not in str(env.get(name, ""))]
+    if missing:
+        report.fail(
+            "mcp-surfaces",
+            f"{MCP_CONFIG_PATH} must map {', '.join(missing)} from the {CLAUDE_MANIFEST_PATH} userConfig prompt",
+        )
+    for name, value in env.items():
+        if "${" in str(value) and not str(value).startswith("${user_config."):
+            report.fail(
+                "mcp-surfaces",
+                f"{MCP_CONFIG_PATH} env {name} may reference user_config only: Claude Code expands no other placeholder",
+            )
+
+
 def _validate_mcp_config(report: Report, repo_root: Path) -> None:
     config = _load_manifest(report, repo_root, MCP_CONFIG_PATH)
     if config is not None:
         _reference(report, MCP_CONFIG_PATH, config.get("mcpServers") or {}, "${CLAUDE_PLUGIN_ROOT}/testy-mcp")
+    _validate_claude_manifest(report, repo_root)
     _validate_portable_mcp(report, repo_root)
     _validate_portable_manifest(report, repo_root)
     gemini = _load_manifest(report, repo_root, GEMINI_MANIFEST_PATH)
@@ -1037,11 +1079,15 @@ def validate_release(
     report.check("docs")
     report.check("versions")
     report.check("changelog")
-    readme = (repo_root / "README.md").read_text(encoding="utf-8")
-    if f"`{skill_name}`" not in readme:
-        report.fail("docs", f"README.md needs a skills-table row for `{skill_name}`")
-    if f"${skill_name}" not in readme:
-        report.fail("docs", f"README.md needs the ${skill_name} autocomplete mention")
+    readmes = [name for name in ("README.md", "README.ru.md") if (repo_root / name).is_file()]
+    if "README.md" not in readmes:
+        report.fail("docs", "README.md is missing")
+    for name in readmes:
+        readme_text = (repo_root / name).read_text(encoding="utf-8")
+        if f"`{skill_name}`" not in readme_text:
+            report.fail("docs", f"{name} needs a skills-table row for `{skill_name}`")
+        if f"${skill_name}" not in readme_text:
+            report.fail("docs", f"{name} needs the ${skill_name} autocomplete mention")
     plugin_version = _plugin_version(repo_root)
     marketplace_version = _marketplace_version(repo_root)
     package_version = _package_version(repo_root)
@@ -1064,17 +1110,20 @@ def validate_release(
     pyproject_count = _tool_count(re.compile(r"(\d+)\s+tools"), _pyproject_description(repo_root))
     if pyproject_count != expected:
         report.fail("versions", f"pyproject.toml declares {pyproject_count} tools; the catalog has {expected}")
-    readme_count = _tool_count(re.compile(r"(\d+)\s+инструмент"), readme)
-    if readme_count != expected:
-        report.fail("versions", f"README.md declares {readme_count} tools; the catalog has {expected}")
+    for name in readmes:
+        readme_text = (repo_root / name).read_text(encoding="utf-8")
+        readme_count = _tool_count(re.compile(r"(\d+)\s+(?:tools|инструмент)"), readme_text)
+        if readme_count != expected:
+            report.fail("versions", f"{name} declares {readme_count} tools; the catalog has {expected}")
     agents = " ".join((repo_root / "AGENTS.md").read_text(encoding="utf-8").split())
     if f"plugin `{plugin_version}`" not in agents or f"package `{package_version}`" not in agents:
         report.fail("versions", f"AGENTS.md current release must state plugin `{plugin_version}` and package `{package_version}`")
-    normalized_readme = " ".join(readme.split())
-    if f"plugin distribution version — `{plugin_version}`" not in normalized_readme:
-        report.fail("versions", f"README.md must state plugin distribution version `{plugin_version}`")
-    if f"package version — `{package_version}`" not in normalized_readme:
-        report.fail("versions", f"README.md must state package version `{package_version}`")
+    for name in readmes:
+        normalized = " ".join((repo_root / name).read_text(encoding="utf-8").split())
+        if f"plugin version — `{plugin_version}`" not in normalized:
+            report.fail("versions", f"{name} must state plugin version `{plugin_version}`")
+        if f"package version — `{package_version}`" not in normalized:
+            report.fail("versions", f"{name} must state package version `{package_version}`")
     changelog = (repo_root / "CHANGELOG.md").read_text(encoding="utf-8")
     headings = [line for line in changelog.splitlines() if line.startswith("## ")]
     if not headings or not headings[0].startswith(f"## {plugin_version} — "):
