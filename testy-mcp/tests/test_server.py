@@ -351,6 +351,47 @@ def test_unexpanded_placeholders_do_not_count_as_settings(monkeypatch, tmp_path)
     assert settings.configured is False
 
 
+def test_client_picks_up_settings_written_after_the_session_started(monkeypatch, tmp_path):
+    """Пользователь запускает configure в другом терминале: сессию не нужно перезапускать"""
+
+    home = tmp_path / "home" / "plugin.env"
+    monkeypatch.setattr(transport_module, "HOME_CONFIG_PATH", home)
+    monkeypatch.setattr(transport_module, "PACKAGE_ROOT", tmp_path / "package")
+    monkeypatch.setattr(transport_module, "LOADED_ENV_FILE", None)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TESTY_ENV_FILE", "")
+    for name in transport_module.ENV_SETTING_NAMES:
+        monkeypatch.delenv(name, raising=False)
+
+    client = transport_module.TestyClient()
+    assert client.config.configured is False
+
+    home.write_text(
+        "TESTY_URL=https://testy.example\nTESTY_PROJECT_ID=13\nTESTY_USERNAME=qa\nTESTY_PASSWORD=pw\n",
+        encoding="utf-8",
+    )
+
+    assert client.config.configured is False
+    client.refresh_settings()
+    assert client.config.configured is True
+    assert client.config.base_url == "https://testy.example"
+
+    monkeypatch.setenv("TESTY_URL", "https://other.example")
+    client.refresh_settings()
+    # A complete configuration is stable: a later export must not swap the instance
+    # under an already authenticated session.
+    assert client.config.base_url == "https://testy.example"
+
+
+def test_client_keeps_an_explicit_config_fixed(monkeypatch, tmp_path):
+    explicit = transport_module.TestyConfig.from_mapping(lambda name, default: default)
+    client = transport_module.TestyClient(explicit)
+
+    client.refresh_settings()
+
+    assert client.config is explicit
+
+
 def test_transport_creates_home_config_once_and_the_user_file_wins(monkeypatch, tmp_path):
     home = tmp_path / "home" / "plugin.env"
     monkeypatch.setattr(transport_module, "HOME_CONFIG_PATH", home)
@@ -406,7 +447,7 @@ def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
     monkeypatch.setenv("TESTY_PASSWORD", "secret")
 
     settings = transport_module.TestyConfig.from_env()
-    service = service_module.TestyService(type("Client", (), {"config": settings})())
+    service = service_module.TestyService(type("Client", (), {"config": settings, "refresh_settings": lambda _: None})())
 
     payload = service.config()
     assert payload == {
@@ -432,7 +473,8 @@ def test_config_reports_an_unauthenticated_instance_as_unconfigured(monkeypatch,
         monkeypatch.delenv(name, raising=False)
 
     settings = transport_module.TestyConfig.from_env()
-    payload = service_module.TestyService(type("Client", (), {"config": settings})()).config()
+    client = type("Client", (), {"config": settings, "refresh_settings": lambda _: None})()
+    payload = service_module.TestyService(client).config()
 
     assert payload["configured"] is False
     assert payload["auth"] == "none"

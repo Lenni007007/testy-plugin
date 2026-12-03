@@ -413,7 +413,23 @@ class TestyClient:
         """Создаёт HTTP-клиент с конфигурацией из окружения и собственной сессией"""
 
         self.config = config or TestyConfig.from_env()
+        # An explicit config belongs to the caller and stays fixed. One taken from the
+        # files is refreshed while it is incomplete, so a user who runs `configure`
+        # in another terminal does not have to restart the MCP session.
+        self._reloads_settings = config is None
         self.session = session or requests.Session()
+        self._authenticated = False
+
+    def refresh_settings(self) -> None:
+        """Перечитывает файлы настроек, пока конфигурация неполная, и сбрасывает сессию"""
+
+        if not self._reloads_settings or self.config.configured:
+            return
+        refreshed = TestyConfig.from_env()
+        if refreshed == self.config:
+            return
+        self.config = refreshed
+        self.session.cookies.clear()
         self._authenticated = False
 
     @property
@@ -614,6 +630,7 @@ class TestyClient:
     ) -> Any:
         """Выполняет один авторизованный запрос с одним восстановлением сессии после 401"""
 
+        self.refresh_settings()
         self._authenticate()
         try:
             return self._raw_request(

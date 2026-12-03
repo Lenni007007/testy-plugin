@@ -865,6 +865,7 @@ class TestyService:
     def config(self) -> dict[str, Any]:
         """Возвращает разрешённую нечувствительную конфигурацию подключения к Testy"""
 
+        self.client.refresh_settings()
         settings = self.client.config
         return {
             "settings_file": str(transport.LOADED_ENV_FILE) if transport.LOADED_ENV_FILE else None,
