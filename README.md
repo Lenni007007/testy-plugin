@@ -5,6 +5,8 @@ instance. Distributed as a plugin from the `mlg-qa` marketplace.
 
 **Русская версия: [README.ru.md](README.ru.md).**
 
+Machine-readable summary for agents: [llms.txt](llms.txt).
+
 ## Requirements
 
 | Need | Why |
@@ -20,13 +22,36 @@ anonymously into the plugin cache. Copying the checkout is never part of setup.
 
 ## Install with an agent
 
-Paste this into OMP, Claude Code, or any host with a marketplace:
+Paste this into any agent. It detects the host itself, so one text fits every harness:
 
 ```text
-Install the `testy` plugin from the `Lenni007007/testy-plugin` marketplace as `testy@mlg-qa` — never the
-bare name `testy`, which resolves to an unrelated npm package. Then run `testy-mcp-server configure` from
-the launcher in the installed plugin cache, verify with `testy-mcp-server doctor --live`, and if a tool
-answers `configuration_error`, relay its `help` field to me.
+Install the `testy` plugin for me from https://github.com/Lenni007007/testy-plugin
+
+Get the package first. Only OMP and Claude Code install it; on every other host clone it:
+`git clone --depth 1 https://github.com/Lenni007007/testy-plugin "$P"` into a directory that
+suits that host (for example `~/.codex/plugins/testy`), where `$P` is that directory.
+
+Pick the path for the host you are running in, and do not guess:
+- OMP or Claude Code: `omp plugin marketplace add Lenni007007/testy-plugin` then
+  `omp plugin install testy@mlg-qa` (Claude: `/plugin marketplace add`, `/plugin install testy@mlg-qa`).
+  Always keep the `@mlg-qa` qualifier: the bare name `testy` is an unrelated npm package.
+- Codex: no `plugin` subcommand exists. Register `codex mcp add testy --env
+  TESTY_ENV_FILE=~/.config/testy/plugin.env -- "$P/bin/testy-mcp-server"` and copy
+  `"$P"/skills/testy-*` into `~/.codex/skills/`.
+- Hermes: no plugin installer exists. Use `hermes mcp add`, and put `$P/skills` into
+  `skills.external_dirs` in `~/.hermes/config.yaml` instead of copying.
+- OpenClaw: `openclaw plugins install --link "$P" --force --accept-capabilities`.
+- Cursor or VS Code / Copilot: both install the bundle from a marketplace or a source folder.
+- None of these fit: write one `mcpServers` entry with an absolute
+  `uvx --from "$P/testy-mcp" testy-mcp-server`, and copy `"$P"/skills/testy-*` where the host
+  looks for skills.
+
+`$P` is that installed or cloned plugin directory — for OMP, for example,
+`~/.omp/plugins/cache/plugins/mlg-qa___testy___*/`. Requirements: `uv` on PATH, Python 3.12+.
+Never place credentials in the repository or in argv.
+
+Then run `testy-mcp-server doctor --live` and report the result. If a tool answers
+`configuration_error`, relay its `help` field to me. Tell me which path you took.
 ```
 
 <details>
@@ -77,7 +102,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 the unrelated npm package `testy@0.0.8`, and `omp plugin doctor` then reports `No omp
 manifest (not an omp plugin)`: the skills and the MCP server never load. Always keep the
 marketplace qualifier, and check the installed version with `omp plugin list` — it must
-show `testy@mlg-qa (0.2.90)`.
+show `testy@mlg-qa (0.2.91)`.
 
 ### Written by hand, without a plugin
 
@@ -258,7 +283,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.90`, package version — `0.2.53`.
+Current release: plugin version — `0.2.91`, package version — `0.2.53`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

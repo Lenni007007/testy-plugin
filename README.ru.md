@@ -5,6 +5,8 @@ QA-скиллы и MCP-сервер для self-hosted инстанса сист
 
 **English version: [README.md](README.md).**
 
+Машиночитаемая сводка для агентов: [llms.txt](llms.txt).
+
 ## Требования
 
 | Нужно | Зачем |
@@ -20,13 +22,36 @@ QA-скиллы и MCP-сервер для self-hosted инстанса сист
 
 ## Установка через агента
 
-Вставьте в OMP, Claude Code или любой хост с маркетплейсом:
+Вставьте это любому агенту. Он сам определяет хост, поэтому один текст годится для любого харнесса:
 
 ```text
-Установи плагин `testy` из маркетплейса `Lenni007007/testy-plugin` как `testy@mlg-qa` — не по голому
-имени `testy`, оно ставит посторонний npm-пакет. Затем запусти `testy-mcp-server configure` лаунчером из
-каталога установленного плагина, проверь `testy-mcp-server doctor --live` и, если инструмент отвечает
-`configuration_error`, передай мне его поле `help`.
+Установи мне плагин `testy` из https://github.com/Lenni007007/testy-plugin
+
+Сначала получи пакет. Его устанавливают только OMP и Claude Code; на всех остальных хостах
+склонируй: `git clone --depth 1 https://github.com/Lenni007007/testy-plugin "$P"` в каталог,
+подходящий этому хосту (например `~/.codex/plugins/testy`), где `$P` — этот каталог.
+
+Выбери путь для хоста, в котором ты работаешь, и не угадывай:
+- OMP или Claude Code: `omp plugin marketplace add Lenni007007/testy-plugin`, затем
+  `omp plugin install testy@mlg-qa` (Claude: `/plugin marketplace add`, `/plugin install testy@mlg-qa`).
+  Квалификатор `@mlg-qa` обязателен: голое имя `testy` — посторонний npm-пакет.
+- Codex: подкоманды `plugin` там нет. Зарегистрируй `codex mcp add testy --env
+  TESTY_ENV_FILE=~/.config/testy/plugin.env -- "$P/bin/testy-mcp-server"` и скопируй
+  `"$P"/skills/testy-*` в `~/.codex/skills/`.
+- Hermes: установщика плагинов нет. Используй `hermes mcp add`, а `$P/skills` впиши в
+  `skills.external_dirs` в `~/.hermes/config.yaml` вместо копирования.
+- OpenClaw: `openclaw plugins install --link "$P" --force --accept-capabilities`.
+- Cursor или VS Code / Copilot: оба ставят бандл из маркетплейса или из каталога-источника.
+- Ни один не подходит: создай одну запись `mcpServers` с абсолютным
+  `uvx --from "$P/testy-mcp" testy-mcp-server` и скопируй `"$P"/skills/testy-*` туда, где
+  хост ищет скиллы.
+
+`$P` — этот установленный или склонированный каталог плагина; для OMP, например,
+`~/.omp/plugins/cache/plugins/mlg-qa___testy___*/`. Требования: `uv` в PATH, Python 3.12+.
+Никогда не клади креды в репозиторий или в argv.
+
+Затем запусти `testy-mcp-server doctor --live` и покажи результат. Если инструмент отвечает
+`configuration_error`, передай мне его поле `help`. Скажи, какой путь выбрал.
 ```
 
 <details>
@@ -77,7 +102,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 посторонний npm-пакет `testy@0.0.8`, после чего `omp plugin doctor` сообщает `No omp
 manifest (not an omp plugin)`: скиллы и MCP-сервер не подключаются. Квалификатор
 маркетплейса нужен всегда; проверяйте установленную версию через `omp plugin list` —
-там должно быть `testy@mlg-qa (0.2.90)`.
+там должно быть `testy@mlg-qa (0.2.91)`.
 
 ### Рукописная настройка, без плагина
 
@@ -262,7 +287,7 @@ omp -p --auto-approve --cwd . '/skill:testy-create-skill <описание во�
 нормативные правила — в
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Текущий релиз: plugin version — `0.2.90`, package version — `0.2.53`.
+Текущий релиз: plugin version — `0.2.91`, package version — `0.2.53`.
 
 Выпуск: поднять патч плагина (и патч пакета с `uv.lock` для любых изменений в
 `testy-mcp/` вне тестов), добавить запись в `CHANGELOG.md`, пройти

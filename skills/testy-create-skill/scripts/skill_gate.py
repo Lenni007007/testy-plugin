@@ -92,6 +92,7 @@ COMMON_RELEASE_PATHS = (
     "skills/",
     "README.md",
     "README.ru.md",
+    "llms.txt",
     "LICENSE",
     "CHANGELOG.md",
     "scripts/",
