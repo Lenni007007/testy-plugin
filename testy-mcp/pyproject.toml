@@ -9,7 +9,7 @@ description = "Testy MCP server: 138 tools over the Testy (Тейсти) REST AP
 requires-python = ">=3.12"
 dependencies = [
     "mcp==2.0.0",
-    "requests==2.32.5",
+    "requests==2.34.2",
     "python-dotenv==1.2.1",
     "jsonschema==4.26.0",
 ]
