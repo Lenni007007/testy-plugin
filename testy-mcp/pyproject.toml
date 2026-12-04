@@ -8,7 +8,7 @@ version = "0.2.57"
 description = "Testy MCP server: 138 tools over the Testy (Тейсти) REST API for QA workflows"
 requires-python = ">=3.12"
 dependencies = [
-    "mcp==2.0.0",
+    "mcp==2.3.0",
     "requests==2.32.5",
     "python-dotenv==1.2.1",
     "jsonschema==4.26.0",
