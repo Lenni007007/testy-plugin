@@ -9,7 +9,9 @@ updates:
     commit-message:
       prefix: ci
 
-  - package-ecosystem: pip
+  # `uv`, not `pip`: the pip ecosystem edits pyproject.toml but never uv.lock, and CI runs
+  # with `--locked`, so every pip PR failed on a stale lockfile.
+  - package-ecosystem: uv
     directory: /testy-mcp
     schedule:
       interval: weekly
