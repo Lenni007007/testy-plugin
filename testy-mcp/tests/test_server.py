@@ -10,8 +10,15 @@ import importlib
 import json
 import os
 import re
+import io
+import logging
 import subprocess
 import sys
+import threading
+import time
+from types import SimpleNamespace
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
 from typing import ClassVar
 
@@ -320,8 +327,8 @@ def test_overview_is_identical_between_calls_and_profiles():
     """Одинаковый ответ: модель не синтезирует группы заново"""
 
     service = service_module.TestyService(transport_module.TestyClient(settings_without_credentials()))
-    full = server_module.build_server(lambda: service)
-    core = server_module.build_server(lambda: service, profile="core")
+    full = server_module.build_server(lambda: service, profile="full")
+    core = server_module.build_server(lambda: service)
 
     first = invoke(full, "testy_overview", {}).structured_content["data"]
     second = invoke(full, "testy_overview", {}).structured_content["data"]
@@ -373,7 +380,7 @@ def test_overview_capability_and_public_client_mapping(monkeypatch):
 def test_capabilities_meta_reports_the_configured_project_id():
     client = type("Client", (), {"config": type("Config", (), {"project_id": 13})()})()
     service = service_module.TestyService(client)
-    server = server_module.build_server(lambda: service)
+    server = server_module.build_server(lambda: service, profile="full")
 
     result = invoke(server, "testy_capabilities", {})
 
@@ -1856,7 +1863,7 @@ def test_writes_and_reads_return_structured_data():
     assert read.structured_content["data"]["id"] == 7
 
 def test_parameter_and_user_list_tools_return_page_data():
-    server = server_module.build_server(FakeService)
+    server = server_module.build_server(FakeService, profile="full")
 
     parameters = invoke(server, "testy_parameter_list", {"project_id": 13, "page": 2, "page_size": 10})
     users = invoke(server, "testy_user_list", {"page": 2, "page_size": 10})
@@ -3180,9 +3187,12 @@ def test_case_update_tool_requires_version_and_dispatches_batch():
     assert "existing ids must stay" in description
     assert "remove: true" in description
     assert "confirmation equal to case_id" in description
+    assert "full list" in description
     assert by_name["testy_case_update"].input_schema["properties"]["confirmation"] == {"type": "string"}
     step_item = by_name["testy_case_update"].input_schema["properties"]["patch"]["properties"]["step_patches"]["items"]
-    assert step_item["properties"]["remove"] == {"type": "boolean", "default": False}
+    assert step_item["properties"]["remove"]["type"] == "boolean"
+    assert step_item["properties"]["remove"]["default"] is False
+    assert "confirmation equal to case_id" in step_item["properties"]["remove"]["description"]
     assert step_item["required"] == ["step_id"]
     assert by_name["testy_case_update_batch"].input_schema["required"] == ["updates"]
     invalid = invoke(server, "testy_case_update", {"case_id": 7, "patch": {"name": "x"}})
@@ -4864,7 +4874,7 @@ def test_tool_catalog_dispatches_every_declared_schema():
             failures.append((tool.name, body.get("code"), body.get("message")))
     assert failures == []
 def test_write_schemas_expose_declared_fields_and_validate_required_values():
-    server = server_module.build_server(PermissiveService)
+    server = server_module.build_server(PermissiveService, profile="full")
     tools = {tool.name: tool for tool in asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools}
     expected = {
         "testy_case_create": ({"name", "project", "suite", "is_steps", "steps", "setup", "description", "attributes", "labels"}, ["name", "suite"]),
@@ -5510,7 +5520,7 @@ def test_comment_get_and_instance_info_survive_the_mcp_dispatch():
     expected = [item["path"] for item in payload["paths"] if item["expected_exists"]]
     probe = InstanceProbeClient(present=expected, statistics={"cases_count": 6006})
     attested = invoke(
-        server_module.build_server(lambda: service_module.TestyService(probe)),
+        server_module.build_server(lambda: service_module.TestyService(probe), profile="full"),
         "testy_instance_info",
         {},
     )
@@ -7038,9 +7048,18 @@ def test_mcp_surface_facts_are_documented():
         "testy_project_members": ("full permission objects",),
         "testy_project_progress": ("Plans without records are omitted",),
         "testy_user_get": ("does not include project-membership roles",),
-        "testy_case_update": ("patch.attributes", "custom attribute name", "current_version", "testy_case_version_restore"),
+        "testy_case_update": (
+            "patch.attributes",
+            "custom attribute name",
+            "current_version",
+            "testy_case_version_restore",
+            "step_patches",
+            "sort_order",
+            "may delete the attachment resource",
+            "full list",
+        ),
         "testy_attribute_delete": ("delete_customattribute",),
-        "testy_attribute_create": ("integer `type` id", "object-valued"),
+        "testy_attribute_create": ("integer `type` id", "object-valued", "applied_to"),
         "testy_case_list": ("not a recursive subtree filter", "configured project"),
         "testy_case_stats": ("directly attached cases",),
         "testy_plan_list": ("ordered by plan name", "no ordering argument"),
@@ -7048,7 +7067,6 @@ def test_mcp_surface_facts_are_documented():
         "testy_plan_tests_list": ("response envelope", "last_status_name", "direct projections", "status` field itself"),
         "testy_review_bundle": ("max_cases=100", "plan-membership bundle"),
         "testy_case_create": ("every step must include `name`", "case-level `scenario`/`expected`"),
-        "testy_case_update": ("step_patches", "sort_order", "may delete the attachment resource", "full list"),
         "testy_case_update_batch": ("stops at the first failure", "completed_case_ids"),
         "testy_comment_list": ("may omit `total`",),
         "testy_status_get": ("cannot provide the `expected_version`",),
@@ -7061,7 +7079,6 @@ def test_mcp_surface_facts_are_documented():
         "testy_user_list": ("global Testy user directory", "not filtered by project membership"),
         "testy_test_update": ("resource key is `test_id`",),
         "testy_plan_test_bulk_update": ("selection keys such as", "without local key validation"),
-        "testy_attribute_create": ("integer `type` id", "object-valued"),
         "testy_notification_settings": ("not the backend setting id",),
         "testy_notification_mark_as": ("non-empty `notification_ids`",),
         "testy_notification_disable": ("does not resolve action codes",),
@@ -7184,11 +7201,70 @@ def test_consumer_skills_use_only_core_tools():
 
 
 def test_full_profile_handshake_lists_every_tool():
-    """Без профиля сервер отдаёт полный каталог"""
+    """TESTY_MCP_PROFILE=full отдаёт полный каталог"""
 
-    listed, _ = stdio_probe(profile_env())
+    listed, _ = stdio_probe(profile_env(TESTY_MCP_PROFILE="full"))
     assert len(listed.tools) == 138
     assert "testy_project_delete" in {tool.name for tool in listed.tools}
+
+
+def test_default_profile_handshake_serves_the_core_catalog():
+    """Незаданный TESTY_MCP_PROFILE отдаёт core, а не весь каталог"""
+
+    listed, _ = stdio_probe(profile_env(TESTY_MCP_PROFILE=""))
+    assert {tool.name for tool in listed.tools} == set(server_module.CORE_TOOL_NAMES)
+    assert server_module.resolve_profile(None) == "core"
+
+
+def test_catalog_is_built_once_per_profile_and_access():
+    """Повторный handshake не пересобирает 138 описаний"""
+
+    first = server_module.tool_definitions()
+    assert server_module.tool_definitions() is first
+    assert server_module.select_tools("core") is server_module.select_tools("core")
+    assert server_module.select_tools("core") is not server_module.select_tools("full")
+
+
+def test_every_tool_declares_a_readable_title():
+    """Заголовок выводится из имени и совпадает у каталога и у handshake"""
+
+    titles = {tool.name: tool.title for tool in server_module.tool_definitions()}
+    assert titles["testy_plan_tests_list"] == "Plan tests list"
+    assert titles["testy_config"] == "Config"
+    assert all(title and "_" not in title for title in titles.values())
+
+
+def test_real_client_accepts_the_declared_output_schema():
+    """Клиент MCP валидирует structuredContent по outputSchema, поэтому ответ обязан совпасть"""
+
+    listed, result = stdio_probe(profile_env(), call=("testy_config", {}))
+    schema = next(tool for tool in listed.tools if tool.name == "testy_config").output_schema
+    assert schema["required"] == ["ok", "data", "meta"]
+    assert schema["properties"]["ok"] == {"const": True}
+    assert result.is_error is False
+    assert result.structured_content["ok"] is True
+    assert set(result.structured_content) == {"ok", "data", "meta"}
+
+
+def test_every_tool_declares_the_success_envelope():
+    """Ошибка схемы сломала бы все успешные ответы, поэтому конверт объявлен везде"""
+
+    for tool in server_module.tool_definitions():
+        assert tool.output_schema == server_module.SUCCESS_ENVELOPE_SCHEMA, tool.name
+
+
+def test_config_reports_the_active_profile_and_tool_count():
+    """testy_config называет профиль и размер активного каталога"""
+
+    service = service_module.TestyService(transport_module.TestyClient(settings_without_credentials()))
+    core = invoke(server_module.build_server(lambda: service), "testy_config", {}).structured_content["data"]
+    full = invoke(server_module.build_server(lambda: service, profile="full"), "testy_config", {}).structured_content["data"]
+
+    assert core["profile"] == "core"
+    assert core["tool_count"] == len(server_module.CORE_TOOL_NAMES)
+    assert full["profile"] == "full"
+    assert full["tool_count"] == len(server_module.tool_definitions())
+    assert core["access"] == "write"
 
 
 def test_core_profile_handshake_lists_only_the_core_catalog():
@@ -7258,10 +7334,10 @@ def test_cli_profile_wins_over_the_environment():
     assert len(listed.tools) == 63
 
 
-def test_public_client_runs_the_core_profile_and_the_default_full_profile():
-    """Python-клиент передаёт профиль серверу и получает его возможности"""
+def test_public_client_runs_the_default_core_and_the_full_profile():
+    """Незаданный профиль — core; full включает каталог целиком"""
 
-    with McpClient(env={"TESTY_ENV_FILE": "/nonexistent/testy-missing.env", "TESTY_MCP_PROFILE": "core"}) as client:
+    with McpClient(env={"TESTY_ENV_FILE": "/nonexistent/testy-missing.env", "TESTY_MCP_PROFILE": ""}) as client:
         core = client.call_tool("testy_capabilities")
         with pytest.raises(McpError) as refused:
             client.call_tool("testy_project_delete", {"project_id": 5, "confirmation": "5"})
@@ -7269,7 +7345,7 @@ def test_public_client_runs_the_core_profile_and_the_default_full_profile():
     assert sorted(core["active_tools"]) == sorted(server_module.CORE_TOOL_NAMES)
     assert refused.value.code == "unsupported"
 
-    with McpClient(env={"TESTY_ENV_FILE": "/nonexistent/testy-missing.env", "TESTY_MCP_PROFILE": ""}) as client:
+    with McpClient(env={"TESTY_ENV_FILE": "/nonexistent/testy-missing.env", "TESTY_MCP_PROFILE": "full"}) as client:
         full = client.call_tool("testy_capabilities")
     assert "active_profile" not in full
     assert "active_tools" not in full
@@ -7287,7 +7363,9 @@ def test_read_access_hides_every_write_tool_from_the_catalog():
     """TESTY_MCP_ACCESS=read объявляет только инструменты с readOnlyHint"""
 
     listed, _ = stdio_probe(read_only_env())
-    declared = {tool.name for tool in server_module.tool_definitions() if tool.annotations.read_only_hint}
+    declared = {
+        tool.name for tool in server_module.select_tools("core", "read")
+    }
     assert {tool.name for tool in listed.tools} == declared
     assert "testy_case_get" in declared
     assert "testy_case_update" not in {tool.name for tool in listed.tools}
@@ -7368,7 +7446,7 @@ def test_access_flag_wins_over_the_environment():
         read_only_env(TESTY_MCP_ACCESS="write"), ["-m", "testy_mcp.server", "--access", "read"]
     )
     assert {tool.name for tool in listed.tools} == {
-        tool.name for tool in server_module.tool_definitions() if tool.annotations.read_only_hint
+        tool.name for tool in server_module.select_tools("core", "read")
     }
 
     completed = subprocess.run(
@@ -7389,6 +7467,7 @@ class ProbeResponse:
         self.status_code = status_code
         self._payload = payload
         self.content = b"{}"
+        self.headers: dict[str, str] = {}
 
     def json(self):
         if self._payload is None:
@@ -7433,16 +7512,97 @@ def test_mutating_timeout_has_an_unknown_outcome_and_is_not_retryable():
     assert session.calls == [("POST", "https://testy/api/v2/results/")]
 
 
-@pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS"])
-def test_read_timeout_stays_retryable(method):
-    """Чтение сохраняет прежнюю повторяемость и не несёт исхода записи"""
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_read_timeout_is_retried_until_a_page_arrives(method, monkeypatch):
+    """Таймаут чтения повторяется: одна неудачная попытка не роняет вызов"""
 
+    monkeypatch.setattr(transport_module.time, "sleep", lambda _seconds: None)
     session = ProbeSession([requests.Timeout("slow")])
+    payload = probe_client(session).request(method, "/api/v2/results/", operation="result_list")
+
+    assert payload == {"id": 1}
+    assert len(session.calls) == 2
+
+
+def test_exhausted_read_retries_stay_retryable_without_a_write_outcome(monkeypatch):
+    """Исчерпание попыток чтения отдаёт прежнюю повторяемую ошибку"""
+
+    monkeypatch.setattr(transport_module.time, "sleep", lambda _seconds: None)
+    session = ProbeSession([requests.Timeout("slow"), requests.Timeout("slow"), requests.Timeout("slow")])
     with pytest.raises(transport_module.TestyError) as caught:
-        probe_client(session).request(method, "/api/v2/results/", operation="result_list")
+        probe_client(session).request("GET", "/api/v2/results/", operation="result_list")
 
     assert caught.value.retryable is True
     assert caught.value.data is None
+    assert len(session.calls) == 3
+
+
+def test_options_is_never_retried():
+    """Повторяется только чтение GET/HEAD; прочие методы идут один раз"""
+
+    session = ProbeSession([requests.Timeout("slow")])
+    with pytest.raises(transport_module.TestyError) as caught:
+        probe_client(session).request("OPTIONS", "/api/v2/results/", operation="result_list")
+
+    assert caught.value.data is None
+    assert session.calls == [("OPTIONS", "https://testy/api/v2/results/")]
+
+
+def test_rate_limited_read_waits_for_retry_after_and_succeeds(monkeypatch):
+    """429 с Retry-After повторяется после советованной паузы"""
+
+    slept = []
+    monkeypatch.setattr(transport_module.time, "sleep", slept.append)
+    limited = ProbeResponse(ok=False, status_code=429)
+    limited.headers = {"Retry-After": "1"}
+
+    payload = probe_client(ProbeSession([limited])).request("GET", "/api/v2/cases/", operation="case_list")
+
+    assert payload == {"id": 1}
+    assert slept == [1.0]
+
+
+def test_server_error_read_is_retried_and_the_dead_response_is_closed(monkeypatch):
+    """503, затем 200: промежуточный ответ закрывается, вызов succeeds"""
+
+    monkeypatch.setattr(transport_module.time, "sleep", lambda _seconds: None)
+    closed = []
+    failing = ProbeResponse(ok=False, status_code=503)
+    failing.close = lambda: closed.append(True)
+    session = ProbeSession([failing])
+
+    payload = probe_client(session).request("GET", "/api/v2/cases/", operation="case_list")
+
+    assert payload == {"id": 1}
+    assert closed == [True]
+    assert len(session.calls) == 2
+
+
+def test_retry_after_accepts_an_http_date_and_truncates_a_long_wait(monkeypatch):
+    """HTTP-date читается, а чрезмерная пауза обрезается до безопасной"""
+
+    monkeypatch.setattr(transport_module.random, "uniform", lambda _a, _b: 0.0)
+    moment = datetime.now(UTC) + timedelta(seconds=600)
+    header = format_datetime(moment, usegmt=True)
+
+    assert transport_module.retry_delay(0, type("R", (), {"headers": {"Retry-After": header}})()) == 2.0
+    assert transport_module.retry_delay(0, type("R", (), {"headers": {"Retry-After": "garbage"}})()) == 0.2
+    assert transport_module.retry_delay(3, type("R", (), {"headers": {}})()) == 0.4
+
+
+def test_write_is_never_retried(monkeypatch):
+    """Запись не повторяется даже при 503: исход записи неизвестен"""
+
+    slept = []
+    monkeypatch.setattr(transport_module.time, "sleep", slept.append)
+    session = ProbeSession([ProbeResponse(ok=False, status_code=503)])
+
+    with pytest.raises(transport_module.TestyError) as caught:
+        probe_client(session).request("POST", "/api/v2/results/", json={}, operation="result_create")
+
+    assert slept == []
+    assert len(session.calls) == 1
+    assert caught.value.data["partial_mutation"] == "possible"
 
 
 def test_mutating_server_error_is_not_retryable_and_stays_redacted():
@@ -7541,16 +7701,23 @@ def test_error_after_a_preview_post_keeps_the_original_error():
     assert "partial_mutation" not in (body.get("data") or {})
 
 
+ONE_WRITE_RECORD = {"written": False}
+
+
 class OneWriteService:
-    """Пишет один раз за всё время жизни сервиса"""
+    """Пишет один раз за всё время жизни сервиса
+
+    Чтение получает собственный сервис на вызов, поэтому «писать один раз» держится
+    на общем признаке класса: тест проверяет маркер записи между вызовами, а не
+    время жизни одного объекта.
+    """
 
     def __init__(self) -> None:
         self.client = probe_client(ProbeSession())
-        self.written = False
 
     def result_get(self, result_id):
-        if not self.written:
-            self.written = True
+        if not ONE_WRITE_RECORD["written"]:
+            ONE_WRITE_RECORD["written"] = True
             self.client.request("POST", "/api/v2/results/", json={}, operation="result_create")
         raise transport_module.TestyError("upstream_error", "Testy returned an unexpected error", operation="result_get")
 
@@ -7558,9 +7725,270 @@ class OneWriteService:
         pass
 
 
+def call_concurrently(server, calls):
+    """Выполняет несколько вызовов в одном событийном цикле, как хост в одной сессии"""
+
+    handler = server.get_request_handler("tools/call")
+
+    async def run_all():
+        return await asyncio.gather(
+            *[
+                handler.handler(
+                    SimpleNamespace(session=None),
+                    types.CallToolRequestParams(name=name, arguments=arguments),
+                )
+                for name, arguments in calls
+            ]
+        )
+
+    return asyncio.run(run_all())
+
+
+def test_two_reads_run_in_parallel_on_their_own_services():
+    """Два чтения не сериализуются: у каждого свой сервис и свой клиент"""
+
+    barrier = threading.Barrier(2, timeout=10)
+    services: list[object] = []
+
+    class SlowReadService:
+        def __init__(self) -> None:
+            services.append(self)
+
+        def case_get(self, case_id, *, version=None):
+            # Only a truly concurrent run gets past this barrier.
+            barrier.wait()
+            return {"id": case_id}
+
+        def close(self) -> None:
+            pass
+
+    server = server_module.build_server(SlowReadService)
+    first, second = call_concurrently(
+        server,
+        [("testy_case_get", {"case_id": 1}), ("testy_case_get", {"case_id": 2})],
+    )
+
+    assert first.structured_content["data"] == {"id": 1}
+    assert second.structured_content["data"] == {"id": 2}
+    # The shared service plus one service per read.
+    assert len(services) == 3
+
+
+def test_cancelled_read_waits_for_its_thread_before_closing_the_service():
+    """Отмена не рвёт сессию под работающим запросом: сервис закрывается после потока"""
+
+    events: list[str] = []
+
+    class BlockingReadService:
+        def __init__(self) -> None:
+            self.client = probe_client(ProbeSession())
+
+        def case_get(self, case_id, *, version=None):
+            events.append("work-start")
+            time.sleep(0.2)
+            events.append("work-end")
+            return {"id": case_id}
+
+        def close(self) -> None:
+            events.append("close")
+
+    server = server_module.build_server(BlockingReadService)
+    handler = server.get_request_handler("tools/call")
+
+    async def run_and_cancel():
+        task = asyncio.create_task(
+            handler.handler(
+                SimpleNamespace(session=None),
+                types.CallToolRequestParams(name="testy_case_get", arguments={"case_id": 1}),
+            )
+        )
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run_and_cancel())
+
+    # The worker finished before the session was closed, and it was closed exactly once.
+    assert events == ["work-start", "work-end", "close"]
+
+
+def test_two_writes_are_serialised_behind_one_lock():
+    """Записи идут по очереди: иначе две правки одного ресурса наложатся"""
+
+    order: list[str] = []
+    inside = threading.Lock()
+    overlaps = 0
+
+    class SlowWriteService:
+        def __init__(self) -> None:
+            self.client = probe_client(ProbeSession())
+
+        def case_update(self, case_id, patch, *, expected_version, dry_run=False, confirmation=None):
+            nonlocal overlaps
+            with inside:
+                order.append(f"start {case_id}")
+            time.sleep(0.15)
+            with inside:
+                order.append(f"end {case_id}")
+                if len(order) == 3:
+                    overlaps += 1
+            return {"id": case_id, "verification_status": "verified"}
+
+        def close(self) -> None:
+            pass
+
+    server = server_module.build_server(SlowWriteService)
+    call_concurrently(
+        server,
+        [
+            ("testy_case_update", {"case_id": 1, "patch": {}, "expected_version": 1}),
+            ("testy_case_update", {"case_id": 2, "patch": {}, "expected_version": 1}),
+        ],
+    )
+
+    assert overlaps == 0
+    assert len(order) == 4
+    assert order[0].startswith("start") and order[1].startswith("end")
+
+
+def test_each_read_closes_its_own_service_after_the_call():
+    """Сервис чтения закрывается сразу после вызова, чтобы сессии не копились"""
+
+    closed: list[int] = []
+
+    class ReadService:
+        def __init__(self) -> None:
+            self.index = len(closed)
+
+        def case_get(self, case_id, *, version=None):
+            return {"id": case_id}
+
+        def close(self) -> None:
+            closed.append(self.index)
+
+    server = server_module.build_server(ReadService)
+    call_concurrently(server, [("testy_case_get", {"case_id": case}) for case in (1, 2, 3)])
+
+    # One service per read; the shared one is closed by the lifespan, not by a call.
+    assert len(closed) == 3
+
+
+def test_read_service_is_closed_even_when_the_call_fails():
+    """Сервис чтения закрывается и при исключении, иначе сессии копятся"""
+
+    closed: list[int] = []
+
+    class FailingReadService:
+        def __init__(self) -> None:
+            self.index = len(closed)
+
+        def case_get(self, case_id, *, version=None):
+            raise transport_module.TestyError("upstream_error", "boom", operation="case_get")
+
+        def close(self) -> None:
+            closed.append(self.index)
+
+    server = server_module.build_server(FailingReadService)
+    result = invoke(server, "testy_case_get", {"case_id": 1})
+
+    assert result.is_error is True
+    # The failing read service and the shared service at shutdown are the same one here:
+    # only the per-call service is closed inside the call.
+    assert len(closed) == 1
+
+
+def test_progress_is_reported_per_page_only_when_the_host_asks():
+    """Отчёт о страницах идёт, только если хост прислал progress token"""
+
+    progress_module = importlib.import_module("testy_mcp._progress")
+    calls: list[tuple] = []
+    token = progress_module.begin_progress(lambda page, total: calls.append((page, total)))
+    try:
+        service_module.TestyService._all_results(
+            lambda page: {"results": [{"id": page}], "next_page": page + 1 if page < 2 else None}
+        )
+    finally:
+        progress_module.end_progress(token)
+
+    assert calls == [(1, None), (2, None)]
+    progress_module.report_page(3)
+    assert calls == [(1, None), (2, None)]
+
+
+def test_progress_callback_exists_only_with_a_progress_token():
+    """Без токена отчёт не отправляется; с токеном — по завершённой странице"""
+
+    session = SimpleNamespace(report_progress=lambda *arguments: None)
+
+    async def build(meta):
+        return server_module._progress_callback(
+            SimpleNamespace(session=session),
+            types.CallToolRequestParams(name="testy_case_list", arguments={}, _meta=meta),
+        )
+
+    with_token = asyncio.run(build({"progress_token": "token-1"}))
+    without = server_module._progress_callback(
+        SimpleNamespace(session=session),
+        types.CallToolRequestParams(name="testy_case_list", arguments={}),
+    )
+
+    assert callable(with_token)
+    assert without is None
+
+
+def test_transport_logs_a_retry_to_stderr_without_the_url():
+    """Диагностика идёт в stderr и не содержит адреса и аргументов"""
+
+    log_module = importlib.import_module("testy_mcp._log")
+    log = log_module.logger()
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(levelname)s testy-mcp %(message)s"))
+    previous = list(log.handlers)
+    log.handlers = [handler]
+    try:
+        transport_module._report_retry("case_list", 0, "429")
+    finally:
+        log.handlers = previous
+
+    written = stream.getvalue()
+    assert "case_list" in written
+    assert "testy" in written
+    assert "https://" not in written
+
+
+def test_log_level_setting_accepts_a_name_and_falls_back_on_a_typo():
+    """TESTY_LOG_LEVEL читает имя уровня; опечатка не включает отладку"""
+
+    log_module = importlib.import_module("testy_mcp._log")
+
+    assert log_module._level("debug") == logging.DEBUG
+    assert log_module._level("") == logging.WARNING
+    assert log_module._level("chatty") == logging.WARNING
+    assert log_module.logger().propagate is False
+
+
+def test_version_flag_prints_the_package_version_without_starting_mcp():
+    """--version отвечает без MCP-соединения и без настроек"""
+
+    completed = subprocess.run(
+        [sys.executable, "-m", "testy_mcp.server", "--version"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=profile_env(),
+    )
+
+    assert completed.returncode == 0
+    assert completed.stdout.strip() == server_module._server_version()
+    assert completed.stderr == ""
+
+
 def test_write_markers_do_not_leak_between_tool_calls():
     """Маркер записи живёт в пределах одного вызова инструмента"""
 
+    ONE_WRITE_RECORD["written"] = False
     server = server_module.build_server(OneWriteService)
     first = invoke(server, "testy_result_get", {"result_id": 1}).structured_content
     second = invoke(server, "testy_result_get", {"result_id": 1}).structured_content

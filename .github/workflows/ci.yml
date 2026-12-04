@@ -9,19 +9,60 @@ on:
 permissions:
   contents: read
 
+env:
+  # The package suite never reaches Testy: every transport test uses a stub session.
+  TESTY_ENV_FILE: /nonexistent/testy-ci-missing.env
+
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
-      - name: Package tests
-        run: uv run --project testy-mcp --extra dev pytest testy-mcp/tests -q
+          enable-cache: true
+      - name: Install
+        run: uv sync --project testy-mcp --locked --extra dev
+      - name: ruff
+        run: |
+          uv run --project testy-mcp --locked --extra dev ruff check \
+            testy-mcp/testy_mcp testy-mcp/tests scripts skills/testy-create-skill/scripts
+      - name: mypy
+        working-directory: testy-mcp
+        run: uv run --locked --extra dev mypy
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+      - name: Package tests with coverage
+        run: >
+          uv run --project testy-mcp --locked --extra dev
+          pytest testy-mcp/tests -q --cov=testy_mcp --cov-report=term --cov-fail-under=80
       - name: Authoring gate tests
-        run: uv run --project testy-mcp --extra dev python -m pytest skills/testy-create-skill/tests -q
+        run: uv run --project testy-mcp --locked --extra dev python -m pytest skills/testy-create-skill/tests -q
+
+  metadata:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The authoring gate compares the checkout against a base ref.
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
       - name: Release metadata
-        run: uv run --project testy-mcp python scripts/release_check.py
+        run: uv run --project testy-mcp --locked python scripts/release_check.py
       - name: MCP catalog smoke
-        run: uv run --project testy-mcp python scripts/catalog_smoke.py
+        run: uv run --project testy-mcp --locked python scripts/catalog_smoke.py

@@ -85,7 +85,8 @@ openclaw plugins inspect testy          # Format: bundle / Bundle capabilities: 
 # Hermes (no plugin installer: MCP entry plus a shared skills directory)
 hermes mcp add testy --command "$P/bin/testy-mcp-server" \
   --env TESTY_ENV_FILE=~/.config/testy/plugin.env --args
-# It asks "Enable all 138 tools? [Y/n/select]": there is no non-interactive flag.
+# It asks "Enable all tools? [Y/n/select]", naming the active catalog size in the prompt
+# (63 under the default profile). Answer Y. There is no non-interactive flag.
 # Instead of copying the skills, point Hermes at the same folder in ~/.hermes/config.yaml:
 #   skills: {external_dirs: ["$P/skills"]}
 
@@ -102,7 +103,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 the unrelated npm package `testy@0.0.8`, and `omp plugin doctor` then reports `No omp
 manifest (not an omp plugin)`: the skills and the MCP server never load. Always keep the
 marketplace qualifier, and check the installed version with `omp plugin list` — it must
-show `testy@mlg-qa (0.2.95)`.
+show `testy@mlg-qa (0.2.96)`.
 
 ### Written by hand, without a plugin
 
@@ -159,9 +160,11 @@ TESTY_PASSWORD=secret
 `TESTY_PROJECT_ID` is the number after `/projects/` in the project link; it selects the
 default project. Use the login and password for your Testy account, or set
 `TESTY_API_TOKEN` instead. Enter the secret in the settings, not in chat. Other keys
-(`TESTY_ENV_FILE`, `TESTY_MCP_PROFILE`, `TESTY_MCP_ACCESS`, `TESTY_VERIFY_SSL`, `TESTY_API_TIMEOUT`,
-`TESTY_PAGE_SIZE`, `TESTY_REVIEW_CALIBRATION`) are optional, and a
-hand-kept key survives every later write.
+(`TESTY_ENV_FILE`, `TESTY_MCP_PROFILE`, `TESTY_MCP_ACCESS`, `TESTY_LOG_LEVEL`, `TESTY_VERIFY_SSL`,
+`TESTY_API_TIMEOUT`, `TESTY_PAGE_SIZE`, `TESTY_REVIEW_CALIBRATION`) are optional, and a
+hand-kept key survives every later write. `TESTY_LOG_LEVEL` sets the stderr diagnostic
+level (`WARNING` by default): the plugin writes operation, duration, status, and attempt
+count there, never a URL, an argument, or a token.
 
 **Pin the contour.** `TESTY_DEV_URL` overrides `TESTY_URL` and holds the plugin on one
 stand: while it is set, every request to any other host — another scheme, port, or a
@@ -231,8 +234,9 @@ never a first match.
 Every response is the `{ok, data, meta}` envelope; read `structuredContent` of the MCP
 result. The Python client `testy_mcp.TestyMcpClient` returns `data` alone.
 
-`TESTY_MCP_PROFILE=core` narrows the catalog to the 63 tools the consumer skills need;
-everything else answers `unsupported` before reaching Testy. The CLI flag `--profile`
+`TESTY_MCP_PROFILE=core` is the default and exposes the 63 tools the consumer skills
+need; `TESTY_MCP_PROFILE=full` adds the remaining operations, and every tool outside the
+active profile answers `unsupported` before reaching Testy. The CLI flag `--profile`
 wins over the variable.
 
 `TESTY_MCP_ACCESS=read` (or `--access read`) makes the session read-only: the catalog
@@ -254,7 +258,8 @@ so it is the switch to use when the assistant must not change Testy.
 | `skills/` | shipped skills |
 | `testy-mcp/` | the `testy-mcp` Python package: server, service, transport, client |
 | `scripts/` | release gate and catalog smoke |
-| `.github/workflows/ci.yml` | CI on `main` and pull requests |
+| `.github/workflows/ci.yml`, `.github/dependabot.yml` | CI on `main` and pull requests; weekly dependency updates |
+| `ruff.toml`, `CONTRIBUTING.md`, `SECURITY.md` | lint rules, local development loop, vulnerability reporting |
 
 The repository root **is** the plugin directory, and `testy-mcp/` stays at the root:
 both the host cache and a direct package install pin that path.
@@ -274,8 +279,10 @@ uv run --project testy-mcp python scripts/release_check.py
 uv run --project testy-mcp python scripts/catalog_smoke.py
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same four checks on push to `main` and on pull
-requests.
+CI (`.github/workflows/ci.yml`) runs those checks on Python 3.12 and 3.13, plus `ruff.toml`
+linting, `mypy` over the transport and the server, and the package suite with
+`--cov-fail-under=80` — on push to `main` and on pull requests. See `CONTRIBUTING.md` for the
+local loop and `SECURITY.md` for the reporting path.
 
 Live surface check (needs reachable Testy):
 
@@ -295,7 +302,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.95`, package version — `0.2.56`.
+Current release: plugin version — `0.2.96`, package version — `0.2.57`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

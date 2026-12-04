@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "testy-mcp"
-version = "0.2.56"
+version = "0.2.57"
 description = "Testy MCP server: 138 tools over the Testy (Тейсти) REST API for QA workflows"
 requires-python = ">=3.12"
 dependencies = [
@@ -17,6 +17,10 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8,<9",
+    "pytest-cov>=5,<7",
+    "ruff>=0.9,<1",
+    "mypy>=1.13,<2",
+    "types-requests",
 ]
 
 [project.scripts]
@@ -30,3 +34,15 @@ testy_mcp = ["py.typed", "upstream_route_fingerprint.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["testy_mcp/_transport.py", "testy_mcp/server.py"]
+# The service layer builds its payloads from parsed JSON dicts; its own annotations are
+# not what this gate is about, and following the import would type-check it silently.
+follow_imports = "skip"
+# The MCP SDK and requests both ship partial annotations, and the service layer is
+# typed through dicts parsed from JSON; strict mode there would report the wire format.
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = true

@@ -85,7 +85,8 @@ openclaw plugins inspect testy          # Format: bundle / Bundle capabilities: 
 # Hermes (установщика плагинов нет: запись MCP плюс общий каталог скиллов)
 hermes mcp add testy --command "$P/bin/testy-mcp-server" \
   --env TESTY_ENV_FILE=~/.config/testy/plugin.env --args
-# Он спросит «Enable all 138 tools? [Y/n/select]»: неинтерактивного флага нет.
+# Он спросит «Enable all tools? [Y/n/select]», назвав размер активного каталога в вопросе
+# (63 в профиле по умолчанию). Ответьте Y. Неинтерактивного флага нет.
 # Вместо копирования скиллов укажите тот же каталог в ~/.hermes/config.yaml:
 #   skills: {external_dirs: ["$P/skills"]}
 
@@ -102,7 +103,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 посторонний npm-пакет `testy@0.0.8`, после чего `omp plugin doctor` сообщает `No omp
 manifest (not an omp plugin)`: скиллы и MCP-сервер не подключаются. Квалификатор
 маркетплейса нужен всегда; проверяйте установленную версию через `omp plugin list` —
-там должно быть `testy@mlg-qa (0.2.95)`.
+там должно быть `testy@mlg-qa (0.2.96)`.
 
 ### Рукописная настройка, без плагина
 
@@ -161,9 +162,12 @@ TESTY_PASSWORD=secret
 `TESTY_PROJECT_ID` — число после `/projects/` в ссылке на проект. Плагин использует
 этот проект по умолчанию. Укажите логин и пароль от Тейсти или `TESTY_API_TOKEN`
 вместо пары. Пароль или токен внесите в настройки, не отправляйте их в чат. Остальные ключи
-(`TESTY_ENV_FILE`, `TESTY_MCP_PROFILE`, `TESTY_MCP_ACCESS`,
+(`TESTY_ENV_FILE`, `TESTY_MCP_PROFILE`, `TESTY_MCP_ACCESS`, `TESTY_LOG_LEVEL`,
 `TESTY_VERIFY_SSL`, `TESTY_API_TIMEOUT`, `TESTY_PAGE_SIZE`, `TESTY_REVIEW_CALIBRATION`)
 необязательны, и ключ, добавленный руками, сохраняется при каждой следующей записи.
+`TESTY_LOG_LEVEL` задаёт уровень диагностики в stderr (`WARNING` по умолчанию): плагин
+пишет туда операцию, длительность, код и число попыток, но не адрес, не аргументы и не
+токен.
 
 **Закрепление контура.** `TESTY_DEV_URL` перекрывает `TESTY_URL` и удерживает плагин на
 одном стенде: пока ключ задан, любой запрос на другой хост — другая схема, порт или
@@ -231,9 +235,10 @@ git-репозитория отклоняется. Запущенная MCP-се
 Ответ любого инструмента — конверт `{ok, data, meta}`: читайте `structuredContent`
 результата MCP. Python-клиент `testy_mcp.TestyMcpClient` возвращает только `data`.
 
-`TESTY_MCP_PROFILE=core` сужает каталог до 63 инструментов, нужных потребительским
-скиллам; остальные отвечают `unsupported` до обращения к Тейсти. Флаг CLI `--profile`
-перекрывает переменную.
+`TESTY_MCP_PROFILE=core` действует по умолчанию и отдаёт 63 инструмента, нужных
+потребительским скиллам; `TESTY_MCP_PROFILE=full` добавляет остальные операции, а
+инструмент вне активного профиля отвечает `unsupported` до обращения к Тейсти. Флаг CLI
+`--profile` перекрывает переменную.
 
 `TESTY_MCP_ACCESS=read` (или `--access read`) делает сессию только для чтения: каталог
 объявляет лишь инструменты с `readOnlyHint`, а записывающий инструмент, вызванный по
@@ -259,7 +264,8 @@ git-репозитория отклоняется. Запущенная MCP-се
 | `skills/` | поставляемые скиллы |
 | `testy-mcp/` | пакет `testy-mcp`: сервер, сервис, транспорт, клиент |
 | `scripts/` | релизный гейт и catalog smoke |
-| `.github/workflows/ci.yml` | CI на `main` и в pull request |
+| `.github/workflows/ci.yml`, `.github/dependabot.yml` | CI на `main` и в pull request, еженедельные обновления зависимостей |
+| `ruff.toml`, `CONTRIBUTING.md`, `SECURITY.md` | правила линта, локальный цикл разработки, порядок сообщения об уязвимости |
 
 Корень репозитория — это и есть каталог плагина, а `testy-mcp/` остаётся в корне:
 и кэш хоста, и прямая установка пакета пиннят этот путь.
@@ -279,8 +285,10 @@ uv run --project testy-mcp python scripts/release_check.py
 uv run --project testy-mcp python scripts/catalog_smoke.py
 ```
 
-CI (`.github/workflows/ci.yml`) гоняет те же четыре проверки на push в `main` и в
-pull request.
+CI (`.github/workflows/ci.yml`) гоняет эти проверки на Python 3.12 и 3.13, плюс `ruff.toml`,
+`mypy` по транспорту и серверу и пакетные тесты с `--cov-fail-under=80` — на push в `main`
+и в pull request. Локальный цикл описан в `CONTRIBUTING.md`, порядок сообщения об
+уязвимости — в `SECURITY.md`.
 
 Проверка живой поверхности (нужен доступный Тейсти):
 
@@ -300,7 +308,7 @@ omp -p --auto-approve --cwd . '/skill:testy-create-skill <описание во�
 нормативные правила — в
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Текущий релиз: plugin version — `0.2.95`, package version — `0.2.56`.
+Текущий релиз: plugin version — `0.2.96`, package version — `0.2.57`.
 
 Выпуск: поднять патч плагина (и патч пакета с `uv.lock` для любых изменений в
 `testy-mcp/` вне тестов), добавить запись в `CHANGELOG.md`, пройти

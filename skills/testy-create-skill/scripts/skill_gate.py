@@ -95,6 +95,9 @@ COMMON_RELEASE_PATHS = (
     "llms.txt",
     "LICENSE",
     "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "ruff.toml",
     "scripts/",
     "AGENTS.md",
     ".gitignore",
@@ -858,15 +861,19 @@ def _validate_claude_manifest(report: Report, repo_root: Path) -> None:
         if not isinstance(option, dict):
             report.fail("mcp-surfaces", f"{CLAUDE_MANIFEST_PATH} userConfig {key} must be an object")
             continue
-        for field in ("type", "title", "description"):
-            if not option.get(field):
-                report.fail("mcp-surfaces", f"{CLAUDE_MANIFEST_PATH} userConfig {key} must declare {field}")
+        for option_field in ("type", "title", "description"):
+            if not option.get(option_field):
+                report.fail(
+                    "mcp-surfaces", f"{CLAUDE_MANIFEST_PATH} userConfig {key} must declare {option_field}"
+                )
     config = _load_manifest(report, repo_root, MCP_CONFIG_PATH)
     if config is None:
         return
     servers = config.get("mcpServers") or {}
     env = (servers.get("api") or {}).get("env") or {}
-    missing = [name for name in SETTINGS_VARIABLES if f"${{user_config." not in str(env.get(name, ""))]
+    # The literal is a placeholder prefix, not an f-string: braces are data here.
+    prefix = "${user_config."
+    missing = [name for name in SETTINGS_VARIABLES if prefix not in str(env.get(name, ""))]
     if missing:
         report.fail(
             "mcp-surfaces",

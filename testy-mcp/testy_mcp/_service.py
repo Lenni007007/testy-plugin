@@ -9,6 +9,7 @@ from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path
 from typing import Any
 
+from testy_mcp import _progress as progress
 from testy_mcp import _transport as transport
 from testy_mcp._endpoints import TestyApiEndpoints as EPs
 from testy_mcp._overview import OVERVIEW
@@ -673,6 +674,7 @@ class TestyService:
         for _ in range(MAX_PAGINATION_PAGES):
             payload = load_page(page)
             results.extend(payload["results"])
+            progress.report_page(page)
             next_page = payload["next_page"]
             if not next_page:
                 return results
@@ -1737,7 +1739,7 @@ class TestyService:
                 "diff": self._case_diff(before, merged, requested_fields),
                 "verification_status": "dry_run",
             }
-        updated = self.client.request(
+        self.client.request(
             "PUT", EPs.test_case_detail.format(case_id=case_id), json=case_payload(merged), operation="case_update"
         )
         after = self.case_get(case_id)

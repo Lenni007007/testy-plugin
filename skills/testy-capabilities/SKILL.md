@@ -40,8 +40,8 @@ Read the capabilities with `testy_overview`; it is read-only, idempotent, and ma
    order the overview gives them. When the user asked about one area, answer only that block.
 4. Add the `write_safety` bullets that apply to what you reported, so the user knows a write is verified and
    which arguments it requires. Add the relevant `boundaries` entries when the question is about limits.
-5. State the active profile from `profiles`/`active_profile`: `full` exposes the whole catalog, `core`
-   exposes the consumer subset and answers `unsupported` for the rest. When `access` is `read`, say that
+5. State the active profile from `profile`/`active_profile`: `core` is the default and exposes the consumer
+   subset, answering `unsupported` for the rest; `full` exposes the whole catalog. When `access` is `read`, say that
    the session is read-only: every changing operation is absent from the catalog and refused, and
    `TESTY_MCP_ACCESS` in the settings file is the switch. Name the consumer `skills` when the user asks
    what the plugin adds beyond raw Testy calls.

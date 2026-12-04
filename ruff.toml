@@ -1,0 +1,8 @@
+# One lint gate for the whole repository: the plugin root, its scripts, and the package.
+target-version = "py312"
+line-length = 120
+
+[lint]
+# Real errors only. Style opinions here would fail on untouched code and push
+# contributors into churn instead of fixes.
+select = ["E4", "E7", "E9", "F"]

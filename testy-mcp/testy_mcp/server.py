@@ -10,8 +10,11 @@ import json
 import stat
 import subprocess
 import sys
-from collections.abc import Callable
-from contextlib import asynccontextmanager
+import time
+from collections.abc import Callable, Sequence
+from contextlib import asynccontextmanager, suppress
+from contextvars import copy_context
+from functools import lru_cache
 from importlib.metadata import PackageNotFoundError, version as package_version
 from os import environ, getenv
 from typing import Any
@@ -21,6 +24,8 @@ from mcp import types
 from mcp.server import Server, stdio
 
 from testy_mcp import _configure as configure
+from testy_mcp import _log
+from testy_mcp import _progress as progress
 from testy_mcp import _transport as transport
 from testy_mcp._service import CASE_LIST_FIELDS, CASE_MUTABLE_FIELDS, CASE_STATS_GROUPS, TestyService
 from testy_mcp._transport import TestyConfig, TestyError, load_project_env
@@ -41,6 +46,10 @@ INSTRUCTIONS = (
     "configuration is not proof of live access: confirm access only after a successful live read. "
     "When a configuration_error includes a `help` field, relay it verbatim and stop. The user changes the "
     "settings, not the agent. "
+    "PROFILE: the default catalog is `core`, the QA subset; `testy_config` reports the active "
+    "`profile` and `tool_count`, and a tool outside it answers `unsupported`. Do not tell the user an "
+    "operation is missing from the plugin before checking the profile: `TESTY_MCP_PROFILE=full` "
+    "exposes the whole catalog. "
     "ACCESS MODE: when `testy_config` reports `access: read`, this session cannot change Testy. Write tools "
     "are not declared and are refused with read_only; do not craft a workaround, and tell the user the switch "
     "is TESTY_MCP_ACCESS in the settings file. "
@@ -78,8 +87,14 @@ INSTRUCTIONS = (
 
 
 PROFILES = ("full", "core")
-DEFAULT_PROFILE = "full"
+# `core` is the default catalog: a fresh install should not hand the model 138 tools it will
+# never use. `full` stays one variable away for the integrations that need every operation.
+DEFAULT_PROFILE = "core"
+FULL_PROFILE = "full"
 PROFILE_ENV_NAME = "TESTY_MCP_PROFILE"
+# Параллельные чтения ограничены: Testy — не наш сервис, и обрушивать его пачкой
+# запросов из одного вызова нельзя.
+READ_CONCURRENCY = 4
 
 # Core profile: the tools the five consumer skills need, plus the
 # capabilities/config/coverage/review/hierarchy/lifecycle-restore entries and the members,
@@ -154,13 +169,17 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset(
 )
 
 
-def select_tools(profile: str, access: str = transport.ACCESS_WRITE) -> list[types.Tool]:
+def select_tools(profile: str, access: str = transport.ACCESS_WRITE) -> tuple[types.Tool, ...]:
     """Строит каталог инструментов выбранного профиля один раз на процесс
 
     Режим доступа сужает каталог до инструментов с `readOnlyHint=true`: в режиме
     `read` изменяющий инструмент не объявляется вовсе, поэтому агент не может
     выбрать его по ошибке. Проверка в диспетчере и в транспорте остаётся второй
     линией защиты на случай прямого вызова по имени.
+
+    Каталог из 138 описаний собирается дорого, а меняется только при смене профиля
+    или режима, поэтому результат кэшируется и отдаётся неизменяемым: вызывающий не
+    может испортить общий кэш.
     """
 
     if profile not in PROFILES:
@@ -169,8 +188,15 @@ def select_tools(profile: str, access: str = transport.ACCESS_WRITE) -> list[typ
             f"Unknown Testy MCP profile: {profile}. Use one of: {', '.join(PROFILES)}",
             operation="profile",
         )
+    return _select_tools(profile, access)
+
+
+@lru_cache(maxsize=len(PROFILES) * len(transport.ACCESS_MODES))
+def _select_tools(profile: str, access: str) -> tuple[types.Tool, ...]:
+    """Возвращает закэшированный каталог: только чистое подмножество полного списка"""
+
     tools = tool_definitions()
-    if profile != DEFAULT_PROFILE:
+    if profile != FULL_PROFILE:
         unknown = sorted(CORE_TOOL_NAMES - {tool.name for tool in tools})
         if unknown:
             raise TestyError(
@@ -178,14 +204,14 @@ def select_tools(profile: str, access: str = transport.ACCESS_WRITE) -> list[typ
                 f"Core profile names are missing from the catalog: {', '.join(unknown)}",
                 operation="profile",
             )
-        tools = [tool for tool in tools if tool.name in CORE_TOOL_NAMES]
+        tools = tuple(tool for tool in tools if tool.name in CORE_TOOL_NAMES)
     if access == transport.ACCESS_READ:
-        tools = [tool for tool in tools if tool.annotations and tool.annotations.read_only_hint]
+        tools = tuple(tool for tool in tools if tool.annotations and tool.annotations.read_only_hint)
     return tools
 
 
 def resolve_profile(cli_profile: str | None = None) -> str:
-    """Выбирает профиль: явный аргумент, затем непустая переменная окружения, затем full"""
+    """Выбирает профиль: явный аргумент, затем непустая переменная окружения, затем core"""
 
     if cli_profile is not None:
         return cli_profile
@@ -215,6 +241,17 @@ ID = {"type": "integer", "minimum": 1}
 PAGE = {"type": "integer", "minimum": 1, "default": 1}
 PAGE_SIZE = {"type": "integer", "minimum": 1, "maximum": 200, "default": 100}
 VERSION = {"oneOf": [{"type": "string"}, {"type": "integer"}]}
+# Every successful tool answer is `{ok: true, data, meta}`; a host validates
+# `structuredContent` against this schema for a non-error result only.
+SUCCESS_ENVELOPE_SCHEMA = {
+    "type": "object",
+    "required": ["ok", "data", "meta"],
+    "properties": {
+        "ok": {"const": True},
+        "data": {},
+        "meta": {"type": "object"},
+    },
+}
 REVIEW_DEFAULTS = {
     "max_cases": 100,
     "max_history_per_case": 20,
@@ -225,8 +262,15 @@ _STEP_PATCH_SCHEMA = {
     "type": "object",
     "properties": {
         "step_id": ID,
-        "patch": {"type": "object"},
-        "remove": {"type": "boolean", "default": False},
+        "patch": {
+            "type": "object",
+            "description": "Fields to merge into the step: name, scenario, expected, sort_order, and attachments as a list of positive attachment ids.",
+        },
+        "remove": {
+            "type": "boolean",
+            "default": False,
+            "description": "Delete the step; requires confirmation equal to case_id and cannot be combined with patch or attachments.",
+        },
         "attachments": {
             "oneOf": [
                 {"type": "string", "enum": ["preserve", "clear"]},
@@ -269,9 +313,15 @@ def _case_patch_properties() -> dict[str, Any]:
             "type": "object",
             "description": "Full replacement map {custom_attribute_name: value}; for type=0 values are strings or numbers. Attribute names must exist in the project dictionary.",
         },
-        "attachments": {"type": "array"},
-        "labels": {"type": "array"},
-        "steps": {"type": "array"},
+        "attachments": {
+            "type": "array",
+            "description": "Replace the case attachments with these ids; `clear` may delete the attachment resource upstream.",
+        },
+        "labels": {"type": "array", "description": "Replace the case labels with these names or ids from the project dictionary."},
+        "steps": {
+            "type": "array",
+            "description": "Full replacement list: include every existing step with its id, existing ids must stay, and an entry without id appends a new step.",
+        },
         "auto_name": {"type": ["string", "null"]},
         "step_patches": {"type": "array", "minItems": 1, "items": _STEP_PATCH_SCHEMA},
     }
@@ -302,6 +352,18 @@ def _configured_project_id(service: TestyService) -> int | None:
     return getattr(client_config, "project_id", None)
 
 
+def tool_title(name: str) -> str:
+    """Строит человекочитаемое имя инструмента из программного
+
+    Хосты показывают `title` в списке инструментов и в подтверждениях, поэтому он
+    выводится из имени один раз и одинаково у всех инструментов: расхождение имён
+    руками неизбежно разъехалось бы с каталогом.
+    """
+
+    words = name.removeprefix("testy_").split("_")
+    return " ".join([words[0].capitalize(), *words[1:]])
+
+
 def _tool(
     name: str,
     description: str,
@@ -312,12 +374,18 @@ def _tool(
     idempotent: bool = False,
     open_world: bool = False,
 ) -> types.Tool:
-    """Создаёт описание MCP-инструмента с аннотациями безопасности"""
+    """Создаёт описание MCP-инструмента с аннотациями безопасности и схемой ответа"""
 
     return types.Tool(
         name=name,
+        title=tool_title(name),
         description=description,
         inputSchema=schema,
+        # Declared so a host validates every successful response against the envelope it
+        # actually gets. `data` stays open: its shape is per operation and per upstream
+        # payload, and a wrong projection there would reject correct answers. Error
+        # results keep `isError=true`, which hosts do not validate against this schema.
+        outputSchema=SUCCESS_ENVELOPE_SCHEMA,
         annotations=types.ToolAnnotations(
             readOnlyHint=read_only,
             destructiveHint=destructive,
@@ -327,7 +395,7 @@ def _tool(
     )
 
 
-def _validate_arguments(name: str, arguments: dict[str, Any], tools: list[types.Tool]) -> None:
+def _validate_arguments(name: str, arguments: dict[str, Any], tools: Sequence[types.Tool]) -> None:
     """Проверяет аргументы вызова по объявленной схеме инструмента
 
     Отказ обязан называть поле и правило: иначе агент видит только «не совпало со
@@ -373,11 +441,17 @@ def _describe_schema_error(error: Any) -> str:
     return f"{path}: {error.message}"
 
 
-def tool_definitions() -> list[types.Tool]:
-    """Возвращает подтверждённый набор MCP-инструментов и их схемы"""
+@lru_cache(maxsize=1)
+def tool_definitions() -> tuple[types.Tool, ...]:
+    """Возвращает подтверждённый набор MCP-инструментов и их схемы
+
+    Список из 138 описаний со схемами строится один раз: `list_tools` и
+    `select_tools` вызываются на каждое соединение хоста, и пересборка каталога
+    была чистой работой без результата.
+    """
 
     list_schema = _schema({"project_id": ID, "page": PAGE, "page_size": PAGE_SIZE})
-    return [
+    return (
         _tool(
             "testy_capabilities",
             "List operations confirmed by the configured Testy integration.",
@@ -553,7 +627,10 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_test_bulk_update",
-            "Bulk update of plan-test records. `payload` must name `project` and `plan_id`; selection keys such as `select_all`, `included_tests`, `excluded_tests`, `included_plans`, `excluded_plans`, `filter`, and `test_run`, plus fields such as `assignee` or `status`, are forwarded to upstream without local key validation or selection echo. Upstream answers `conflicting_tests` when a record already exists in the target plan, so adding membership is refused there rather than by this tool. `dry_run` is required: true returns the preview from `/tests/bulk-update/excluded-results/` and changes nothing; false requires `confirmation` equal to the `plan_id` inside `payload` and reports the updated record ids. The route has no rollback: a failed run leaves already updated records changed.",
+            "Bulk update of plan-test records. `payload` must name `project` and `plan_id`; selection keys such as "
+            "`select_all` or `included_tests` are forwarded to upstream without local key validation, and a "
+            "record already in the target plan is refused there as `conflicting_tests`. `dry_run` is required: "
+            "true returns the preview and changes nothing; false needs `confirmation` equal to the `plan_id`.",
             _schema(
                 {
                     "payload": {"type": "object"},
@@ -1042,8 +1119,11 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_list",
-            "List one page of Testy cases. `suite_id` restricts the page to cases directly attached to that suite, not its descendants; `suite_id` is not a recursive subtree filter. `search` is a case-sensitive substring of the case name only; set `search_case_insensitive` to true for Unicode casefolded matching across the selected archive scope. Case-sensitive search on an empty first page is retried once with ё replaced by е; `labels` takes comma-separated names or IDs from the project label dictionary and several labels are combined as a union, while an unknown name or ID fails with `not_found` before any case lookup; `is_archive` includes archived cases alongside active cases, while `archived_only` returns only archived cases. `page_size` is capped at 200 and the page is always ordered by case id, so paging through `page` returns every matching case exactly once. Plain paging is upstream, so `meta.next_page` is then a full URL and empty on the last page; when the plugin slices locally for `search_case_insensitive` or `archived_only`, `meta.next_page` is instead the next page number as an integer, and repeating the same filters with that number continues the scan. A `page` beyond the last one returns an empty list with `meta.total` instead of an error. `meta.total` is the number of cases matching the filters, `meta.filters` echoes the applied search and archive flags, `meta.labels_resolved` names each requested label, and `fields` projects every case onto the listed keys; when `project_id` is omitted, the configured project is used.",
-            _schema(
+            "List one page of Testy cases, ordered by case id. `suite_id` is not a recursive subtree filter: only "
+            "cases directly on that suite are returned. `search` is a case-sensitive name substring; `labels` "
+            "is a comma-separated union from the project label dictionary. When `project_id` is omitted, the "
+            "configured project is used. `meta.next_page` is an upstream URL for plain paging and a page "
+            "number when the plugin slices locally.",            _schema(
                 {
                     **list_schema["properties"],
                     "suite_id": ID,
@@ -1151,7 +1231,11 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_plan_tests_list",
-            "List plan-test records of the whole plan subtree, or of one plan when `direct` is true. Without `plan_id` the records of the whole `project_id` are listed through the project collection; `direct` is refused in that mode. The response envelope is `{ok, data, meta}`: `data.results`, `data.next_page`, and `data.total` are siblings of `meta`, while `meta` repeats project scope/source and paging totals. With `plan_id`, `status` is resolved from the project status dictionary and filtered locally. Without `plan_id`, `status` is forwarded unchanged upstream, so verify it against returned `last_status`/`last_status_name`; the upstream `status` field itself may be null. For compact project-wide status/count work use `fields=[\"id\",\"plan\",\"name\",\"last_status\",\"last_status_name\",\"assignee\"]` and page_size up to 200; these fields are direct projections and avoid downloading unused case payload. `testy_plan_statuses` is plan-scoped only. `assignee` filters by user id, `search` matches the record name and case name, and `ordering` sorts by id, name, status, or assignee with an optional leading minus. `fields=[\"compact\"]` expands to id, case (id and name), name, and plan; allowed projections also include `last_status`, `last_status_name`, `assignee`, and `assignee_username`. A plan-scoped list is paginated locally, so `next_page` is the next page number as an integer; the project-wide list is paginated by upstream, so `next_page` is the upstream URL string. `next_page` is null on the last page. In both modes `meta.total` is the number of matching records and `plan_id` or `project_id` is required. `compact` is a shorthand for [`id`, `case`, `name`, `plan`] and cannot be combined with other field names.",
+            "List plan-test records of the whole project, or of one plan subtree; `direct` lists one plan only. "
+            "`plan_id` or `project_id` is required. The response envelope keeps `data.results`/`data.next_page`/"
+            "`data.total` beside `meta`. With `plan_id` status resolves locally; project-wide it is forwarded "
+            "and the upstream `status` field itself may be null, so read `last_status_name`. Use `fields` for "
+            "direct projections instead of downloading unused case payload.",
             _schema(
                 {
                     "plan_id": {**ID, "description": "Plan whose subtree is read; omit to list the whole project"},
@@ -1249,11 +1333,13 @@ def tool_definitions() -> list[types.Tool]:
         ),
         _tool(
             "testy_case_update",
-            "Apply an allowed patch with read-modify-write preservation; expected_version is required. `patch.attributes` "
-            "is replaced as a whole and uses custom attribute names as keys (`{attribute_name: value}`); names should "
-            "exist in the project attribute dictionary. Any case update advances current_version and leaves a history "
-            "entry; restoring attribute values does not restore the case version. Use `testy_case_version_restore` "
-            "when the version history itself must be restored. `patch.step_patches` is a list of `{step_id, patch:{name?, scenario?, expected?, sort_order?, attachments?:[positive ids]}, attachments?:\"preserve\"|\"clear\"|{mode:\"replace\",ids:[positive ids]}}`; `patch.step_patches[].patch.attachments` is the list, while `patch.step_patches[].attachments` is the mode. Use `remove: true` with `confirmation equal to case_id` to delete a step, and do not combine `remove` with `patch` or attachments. steps entries without id append new steps only when they have non-empty `name` and `scenario` plus an integer `sort_order`; the `steps` field is nevertheless a full list, so include every existing step with its id, existing ids must stay, and no existing id may be omitted. `clear` may delete the attachment resource upstream, and deleting the case may cascade-delete step attachments. Unknown patch keys are rejected.",
+            "Apply an allowed patch with read-modify-write preservation; expected_version is required. "
+            "`patch.attributes` is replaced as a whole under custom attribute name keys. Any update advances "
+            "`current_version`; use `testy_case_version_restore` to restore the history itself. In "
+            "`step_patches` a step carries `step_id`, a `patch` with `sort_order`, and an attachment mode: "
+            "steps entries without id append new steps and existing ids must stay, while `steps` is a full list. "
+            "`remove: true` with `confirmation equal to case_id` deletes a step, and `clear` may delete the "
+            "attachment resource.",
             _schema(
                 {
                     "case_id": ID,
@@ -1916,7 +2002,7 @@ def tool_definitions() -> list[types.Tool]:
             list_schema,
             read_only=True,
         ),
-    ]
+    )
 
 
 def _success(
@@ -2021,10 +2107,41 @@ def _write_outcome_error(exc: TestyError, operation: str, recorded: bool) -> Tes
     )
 
 
-def _with_profile(payload: dict[str, Any], profile: str, tools: list[types.Tool]) -> dict[str, Any]:
+def _progress_callback(ctx: Any, params: types.CallToolRequestParams) -> Callable[[int, int | None], None] | None:
+    """Собирает отчёт о страницах, только если хост прислал progress token
+
+    Отчёт идёт из рабочего потока, поэтому отправка ставится в очередь цикла
+    событий: прямой вызов корутины из другого потока недопустим.
+    """
+
+    meta = getattr(params, "meta", None)
+    token = meta.get("progress_token") if isinstance(meta, dict) else getattr(meta, "progress_token", None)
+    session = getattr(ctx, "session", None)
+    send = getattr(session, "report_progress", None)
+    if token is None or send is None:
+        return None
+    loop = asyncio.get_running_loop()
+
+    def report(page: int, total: int | None) -> None:
+        message = f"page {page}" if total is None else f"page {page} of {total}"
+        asyncio.run_coroutine_threadsafe(send(page, total, message), loop)
+
+    return report
+
+
+def _log_operation(name: str, started: float, recorded: bool) -> None:
+    """Пишет в stderr одну строку об операции: имя, длительность, факт записи"""
+
+    _log.logger().info(
+        "tool %s",
+        _log.describe({"operation": name, "ms": round((time.monotonic() - started) * 1000), "mutating": recorded}),
+    )
+
+
+def _with_profile(payload: dict[str, Any], profile: str, tools: Sequence[types.Tool]) -> dict[str, Any]:
     """Добавляет к обзору активный профиль, когда он сужен относительно полного"""
 
-    if profile == DEFAULT_PROFILE:
+    if profile == FULL_PROFILE:
         return payload
     return {
         **payload,
@@ -2037,14 +2154,19 @@ def _with_profile(payload: dict[str, Any], profile: str, tools: list[types.Tool]
     }
 
 
-def _capabilities(service: TestyService, profile: str, tools: list[types.Tool], access: str = transport.ACCESS_WRITE) -> dict[str, Any]:
+def _capabilities(
+    service: TestyService,
+    profile: str,
+    tools: Sequence[types.Tool],
+    access: str = transport.ACCESS_WRITE,
+) -> dict[str, Any]:
     """Дополняет матрицу интеграции состоянием профиля и режима доступа"""
 
     payload = service.capabilities()
-    if profile == DEFAULT_PROFILE and access == transport.ACCESS_WRITE:
+    if profile == FULL_PROFILE and access == transport.ACCESS_WRITE:
         return payload
     narrowed: dict[str, Any] = {**payload, "active_access": access}
-    if profile != DEFAULT_PROFILE:
+    if profile != FULL_PROFILE:
         narrowed["active_profile"] = profile
         narrowed["active_tools"] = [tool.name for tool in tools]
         narrowed["profile_note"] = (
@@ -2068,33 +2190,109 @@ def build_server(
     """Создаёт MCP-сервер с внедряемой фабрикой сервиса, профилем и режимом доступа"""
 
     tools = select_tools(profile, access)
+    read_only_catalog = {tool.name: bool(tool.annotations and tool.annotations.read_only_hint) for tool in tool_definitions()}
     hidden_by_access = (
         {tool.name for tool in tool_definitions() if not tool.annotations.read_only_hint}
         if access == transport.ACCESS_READ
         else set()
     )
-    service = service_factory()
+    shared_service = service_factory()
     operation_lock = asyncio.Lock()
+    read_slots = asyncio.Semaphore(READ_CONCURRENCY)
 
     @asynccontextmanager
     async def lifespan(_: Server):
-        """Закрывает сервис после завершения соединения MCP"""
+        """Закрывает общий сервис после завершения соединения MCP"""
 
         try:
-            yield service
+            yield shared_service
         finally:
-            service.close()
+            shared_service.close()
 
     async def list_tools(_: Any, __: Any) -> types.ListToolsResult:
         """Возвращает инструменты активного профиля"""
 
-        return types.ListToolsResult(tools=tools)
+        return types.ListToolsResult(tools=list(tools))
 
-    async def call_tool(_: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+    def call_blocking(work: Callable[[], Any]) -> Any:
+        """Готовит блокирующий вызов, который исполняется в рабочем потоке"""
+
+        return work
+
+    async def run_blocking(work: Callable[[], Any], owned: Callable[[], None] | None = None) -> Any:
+        """Выполняет блокирующий вызов в потоке и закрывает владение после него
+
+        Поток нельзя прервать снаружи, поэтому закрытие навешивается на завершение
+        будущего, а не на текущий кадр: отменённый вызов дождётся своего потока и
+        только тогда отпустит сессию, и никогда не закроет её под работающим запросом.
+        """
+
+        loop = asyncio.get_running_loop()
+        # `to_thread` copies the context on purpose; a bare executor call would not, and
+        # the mutation marker and the progress sink both live in context variables.
+        context = copy_context()
+        future = loop.run_in_executor(None, context.run, work)
+        if owned is not None:
+
+            def finish(_: Any) -> None:
+                with suppress(BaseException):
+                    owned()
+
+            future.add_done_callback(finish)
+        try:
+            # Shielded: cancelling the call must not cancel the future that the worker
+            # thread is still filling, or the done callback would close the session early.
+            return await asyncio.shield(future)
+        except asyncio.CancelledError:
+            with suppress(BaseException):
+                await asyncio.wait([future])
+            raise
+
+    def close_owned(candidate: TestyService) -> None:
+        """Закрывает только тот сервис, которым владеет вызов, а не общий"""
+
+        if candidate is not shared_service:
+            candidate.close()
+
+    async def execute(
+        name: str,
+        work: Callable[[], Any],
+        use: Callable[[TestyService], None],
+    ) -> tuple[TestyService, Any]:
+        """Выполняет вызов: чтение — в своём сервисе и параллельно, запись — под замком
+
+        У чтения собственный клиент на вызов: `requests.Session` не потокобезопасен,
+        а общий на все вызовы клиент означал бы, что параллельные чтения делят одно
+        соединение. Запись идёт прежним путём — общий сервис и замок вокруг всего
+        жизненного цикла, включая предварительное чтение ресурса.
+        """
+
+        if read_only_catalog[name]:
+            async with read_slots:
+                owned = service_factory()
+                use(owned)
+                # `run_blocking` owns the lifetime: it closes the per-call service on the
+                # normal path and after a failure, and never before the worker returned.
+                data = await run_blocking(work, lambda: close_owned(owned))
+                return owned, data
+        async with operation_lock:
+            return shared_service, await run_blocking(work)
+
+    async def call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         """Проверяет и выполняет один вызов MCP-инструмента"""
 
         arguments = params.arguments or {}
         name = params.name
+        # The dispatcher below closes over this name: a read rebinds it to the service the
+        # call owns, a write keeps the shared one behind the lock.
+        service = shared_service
+
+        def assign(candidate: TestyService) -> None:
+            """Переключает сервис текущего вызова на собственный сервис чтения"""
+
+            nonlocal service
+            service = candidate
+
         if name in hidden_by_access:
             return _error(
                 TestyError(
@@ -2109,6 +2307,7 @@ def build_server(
         except TestyError as exc:
             return _error(exc)
         recorded = False
+        service = shared_service
         try:
             dispatch = {
                 "testy_capabilities": lambda: _capabilities(service, profile, tools, access),
@@ -2253,7 +2452,12 @@ def build_server(
                 "testy_plan_activity": lambda: service.plan_activity(arguments["plan_id"], statuses_only=arguments.get("statuses_only", False)),
                 "testy_suite_union": lambda: service.suite_union(project_id=arguments.get("project_id"), count_only=arguments.get("count_only", False)),
                 "testy_instance_info": lambda: service.instance_info(),
-                "testy_config": lambda: {**service.config(), "access": access},
+                "testy_config": lambda: {
+                    **service.config(),
+                    "access": access,
+                    "profile": profile,
+                    "tool_count": len(tools),
+                },
                 "testy_overview": lambda: _with_profile(service.overview(), profile, tools),
                 "testy_case_list": lambda: service.case_list(**arguments),
                 "testy_case_stats": lambda: service.case_stats(**arguments),
@@ -2433,16 +2637,21 @@ def build_server(
             if name not in dispatch:
                 raise TestyError("unsupported", "Tool is not supported by this Testy capability matrix", operation=name)
             token = transport.begin_mutation_tracking()
+            progress_token = progress.begin_progress(_progress_callback(ctx, params))
+            started = time.monotonic()
             try:
-                async with operation_lock:
-                    data = await asyncio.to_thread(dispatch[name])
+                service, data = await execute(name, dispatch[name], assign)
             finally:
                 recorded = transport.mutation_recorded()
                 transport.end_mutation_tracking(token)
+                progress.end_progress(progress_token)
+                _log_operation(name, started, recorded)
             return _success(data, service, arguments.get("project_id"), name)
         except TestyError as exc:
+            _log.logger().warning("tool %s failed", _log.describe({"operation": name, "code": exc.code}))
             return _error(_write_outcome_error(exc, name, recorded))
         except Exception:
+            _log.logger().warning("tool %s failed", _log.describe({"operation": name, "code": "upstream_error"}))
             return _error(
                 _write_outcome_error(
                     TestyError("upstream_error", "Testy operation failed", operation=name), name, recorded
@@ -2463,6 +2672,12 @@ def _cli_parser() -> argparse.ArgumentParser:
     """Собирает CLI сервера: STDIO по умолчанию плюс configure и doctor"""
 
     parser = argparse.ArgumentParser(prog="testy-mcp-server", description="Serve the Testy MCP catalog over STDIO")
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=_server_version(),
+        help="Print the installed package version and exit without starting an MCP session",
+    )
     parser.add_argument(
         "--profile",
         choices=list(PROFILES),
@@ -2522,7 +2737,7 @@ def _cli_profile(argv: list[str]) -> str | None:
 def _credentials_from_environment() -> dict[str, str]:
     """Берёт секреты из окружения процесса, никогда из argv и не из чужого файла настроек"""
 
-    return dict(PROCESS_SECRETS)
+    return {name: value for name, value in PROCESS_SECRETS.items() if isinstance(value, str)}
 
 
 def _prompt_secret(name: str, label: str) -> str:

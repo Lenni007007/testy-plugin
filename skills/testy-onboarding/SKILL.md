@@ -24,7 +24,7 @@ If configured, call `testy_overview` once. Its `groups` describe the full integr
 
 1. Start with `first_message` verbatim. For a new user, explain the purpose in one sentence: the plugin lets them ask the assistant to work with their Testy project from chat.
 2. If unconfigured, give `help` verbatim. It names the file, explains what to enter and why, and ends with a first read-only request to check access. Do not repeat the settings or ask for credentials.
-3. If configured, give up to two examples of useful tasks supported by the active profile, tailored to the request. For a first visit, use concrete actions: find cases by label, see what is in a test plan, or review a case the user links. Mention the profile in plain language: `full` is the complete tool catalog; `core` keeps the tools for everyday QA work. Explain write safeguards only if relevant to the task.
+3. If configured, give up to two examples of useful tasks supported by the active profile, tailored to the request. For a first visit, use concrete actions: find cases by label, see what is in a test plan, or review a case the user links. Mention the profile in plain language: `core` is the default and keeps the tools for everyday QA work; `full` is the complete tool catalog. Explain write safeguards only if relevant to the task.
 4. End the configured branch with one ready-to-send prompt. If the user has no task in mind, use «Покажи один тест-кейс из моего проекта в Тейсти». If they have a task, pick a read-only first step towards it. Give the prompt rather than running it.
 
 ## Output

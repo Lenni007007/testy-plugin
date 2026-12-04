@@ -1,6 +1,6 @@
 {
   "name": "testy",
-  "version": "0.2.95",
+  "version": "0.2.96",
   "description": "Testy MCP server + Testy-specific autonomous skills",
   "mcpServers": {
     "api": {
@@ -53,7 +53,7 @@
     },
     {
       "name": "Testy MCP profile",
-      "description": "Tool catalog to expose: full (default) or core.",
+      "description": "Tool catalog to expose: core (default, the QA subset) or full (all 138 tools).",
       "envVar": "TESTY_MCP_PROFILE"
     },
     {

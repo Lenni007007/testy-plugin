@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import sys
+import time
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from os import environ, getenv
 from pathlib import Path
 from typing import Any
@@ -18,6 +22,7 @@ from dotenv import dotenv_values, load_dotenv
 from requests import Session
 
 from testy_mcp._endpoints import TestyApiEndpoints as EPs
+from testy_mcp._log import describe, logger
 
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +44,7 @@ SETTINGS_OPTIONAL = frozenset({"TESTY_API_TOKEN", "TESTY_MCP_ACCESS", "TESTY_MCP
 SETTINGS_PRESERVED_ON_WRITE = frozenset({"TESTY_MCP_ACCESS", "TESTY_MCP_PROFILE"})
 # The template shows the effective default instead of a bare empty line, so an untouched
 # file already states the mode it runs in.
-SETTINGS_DEFAULTS = {"TESTY_MCP_ACCESS": "write", "TESTY_MCP_PROFILE": "full"}
+SETTINGS_DEFAULTS = {"TESTY_MCP_ACCESS": "write", "TESTY_MCP_PROFILE": "core"}
 SETTINGS_HEADER = (
     "# Настройки плагина testy. Заполните значения и держите файл закрытым: chmod 600.",
     "# Пустой файл допустим: плагин поднимется, но обращения к Тейсти будут падать с configuration_error.",
@@ -65,8 +70,8 @@ SETTINGS_HELP = {
     ),
     "TESTY_MCP_PROFILE": (
         "# Необязательно. Профиль каталога инструментов.\n"
-        "#   full — все инструменты, по умолчанию;\n"
-        "#   core — набор для повседневной работы QA."
+        "#   core — набор для повседневной работы QA, по умолчанию;\n"
+        "#   full — все инструменты."
     ),
     "TESTY_ENV_FILE": "# Необязательно. Другой файл настроек: заменяет всю цепочку поиска.",
 }
@@ -86,6 +91,14 @@ def render_settings_template() -> str:
 SETTINGS_TEMPLATE = render_settings_template()
 EMPTY_BODY_OPERATIONS = {"case_archive", "case_restore"}
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# Only a request that cannot have changed Testy is repeated on its own: a read is
+# idempotent, while a write whose answer was lost may already have landed upstream.
+RETRY_METHODS = frozenset({"GET", "HEAD"})
+RETRY_STATUSES = frozenset({429, 502, 503, 504})
+RETRY_ATTEMPTS = 3
+RETRY_DELAYS = (0.2, 0.4)
+RETRY_AFTER_LIMIT = 2.0
+RETRY_JITTER = 0.1
 NON_MUTATING_POST_OPERATIONS = frozenset({"login", "test_run_remove_preview", "plan_test_bulk_update_preview"})
 ACCESS_ENV_NAME = "TESTY_MCP_ACCESS"
 ACCESS_READ = "read"
@@ -498,6 +511,49 @@ def unknown_write_outcome(method: str) -> dict[str, Any]:
     return {"outcome": "unknown", "partial_mutation": "possible", "method": method.upper()}
 
 
+def _retry_after_seconds(value: Any) -> float | None:
+    """Читает Retry-After в секундах или как HTTP-date и обрезает ожидание
+
+    Прокси и балансировщики отдают и число, и дату. Без обрезки сервер мог бы
+    остановить вызов на минуты, поэтому совет принимается только в разумных пределах,
+    а не выполняется буквально.
+    """
+
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            moment = parsedate_to_datetime(text)
+        except (TypeError, ValueError):
+            return None
+        if moment is None:
+            return None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        seconds = (moment - datetime.now(UTC)).total_seconds()
+    return min(max(seconds, 0.0), RETRY_AFTER_LIMIT)
+
+
+def _report_retry(operation: str | None, attempt: int, reason: str) -> None:
+    """Сообщает в stderr о повторе чтения, не называя адрес и аргументы"""
+
+    logger().warning("retrying read %s", describe({"operation": operation, "attempt": attempt + 1, "reason": reason}))
+
+
+def retry_delay(attempt: int, response: Any = None) -> float:
+    """Возвращает паузу перед следующей попыткой: совету сервера доверяем больше своего"""
+
+    headers = getattr(response, "headers", None) or {}
+    advised = _retry_after_seconds(headers.get("Retry-After"))
+    if advised is not None:
+        return advised
+    base = RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)]
+    return base + random.uniform(0, RETRY_JITTER)
+
+
 class TestyClient:
     """Управляет HTTP-сессией, авторизацией и обработкой ответов Testy"""
 
@@ -638,36 +694,58 @@ class TestyClient:
                 "in the settings file to allow changes",
                 operation=operation,
             )
-        try:
-            target = self._url(path_or_url)
-            self._assert_allowed_host(target)
-            response = self.session.request(
-                method,
-                target,
-                params=params,
-                json=json,
-                data=data,
-                files=files,
-                headers=headers or None,
-                timeout=self.config.timeout,
-                verify=self.config.verify_ssl,
-            )
-        except requests.Timeout as exc:
-            raise TestyError(
-                "upstream_error",
-                "Testy request timed out",
-                operation=operation,
-                retryable=not mutating,
-                data=unknown_write_outcome(method) if mutating else None,
-            ) from exc
-        except requests.RequestException as exc:
-            raise TestyError(
-                "upstream_error",
-                "Testy request failed",
-                operation=operation,
-                retryable=not mutating,
-                data=unknown_write_outcome(method) if mutating else None,
-            ) from exc
+        target = self._url(path_or_url)
+        self._assert_allowed_host(target)
+        retries = method.upper() in RETRY_METHODS
+        response = None
+        for attempt in range(RETRY_ATTEMPTS):
+            more = retries and attempt + 1 < RETRY_ATTEMPTS
+            try:
+                response = self.session.request(
+                    method,
+                    target,
+                    params=params,
+                    json=json,
+                    data=data,
+                    files=files,
+                    headers=headers or None,
+                    timeout=self.config.timeout,
+                    verify=self.config.verify_ssl,
+                )
+            except requests.Timeout as exc:
+                if not more:
+                    raise TestyError(
+                        "upstream_error",
+                        "Testy request timed out",
+                        operation=operation,
+                        retryable=not mutating,
+                        data=unknown_write_outcome(method) if mutating else None,
+                    ) from exc
+                _report_retry(operation, attempt, "timeout")
+                time.sleep(retry_delay(attempt))
+                continue
+            except requests.RequestException as exc:
+                if not more:
+                    raise TestyError(
+                        "upstream_error",
+                        "Testy request failed",
+                        operation=operation,
+                        retryable=not mutating,
+                        data=unknown_write_outcome(method) if mutating else None,
+                    ) from exc
+                _report_retry(operation, attempt, "connection")
+                time.sleep(retry_delay(attempt))
+                continue
+            if more and response.status_code in RETRY_STATUSES:
+                _report_retry(operation, attempt, str(response.status_code))
+                close = getattr(response, "close", None)
+                if callable(close):
+                    close()
+                time.sleep(retry_delay(attempt, response))
+                response = None
+                continue
+            break
+        assert response is not None
         if not response.ok:
             status = response.status_code
             if status in {400, 422}:
