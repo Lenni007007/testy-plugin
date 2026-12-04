@@ -117,6 +117,14 @@ OVERVIEW: Final[dict[str, object]] = {
             "A tool outside the profile answers unsupported before any Testy call."
         ),
     },
+    "access": {
+        "write": "the default: read and write operations are offered",
+        "read": (
+            "only readOnlyHint tools are declared, and every write tool answers read_only before any "
+            "Testy call, even when the caller names it directly. Set TESTY_MCP_ACCESS=read in the "
+            "settings file or pass --access read."
+        ),
+    },
     "skills": [
         {"name": "testy-onboarding", "purpose": "explain setup and suggest a first useful Testy request in chat"},
         {"name": "testy-capabilities", "purpose": "answer what the plugin and this server can do"},

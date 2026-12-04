@@ -76,6 +76,7 @@ def main() -> int:
         "testy_password",
         "testy_api_token",
         "testy_env_file",
+        "testy_mcp_access",
     }, "the Claude userConfig keys changed without the gate")
 
     installed = metadata.version("testy-mcp")

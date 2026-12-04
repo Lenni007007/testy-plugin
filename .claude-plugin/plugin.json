@@ -1,6 +1,6 @@
 {
   "name": "testy",
-  "version": "0.2.93",
+  "version": "0.2.94",
   "description": "Testy MCP server + Testy-specific autonomous skills",
   "author": {
     "name": "Gregory Shayahmetov"
@@ -54,6 +54,11 @@
       "type": "string",
       "title": "Settings file",
       "description": "Optional settings file to use instead of these values, for example the one written by testy-mcp-server configure."
+    },
+    "testy_mcp_access": {
+      "type": "string",
+      "title": "Access mode",
+      "description": "write (default) exposes every tool; read hides and refuses every operation that changes Testy, so the assistant can only look things up."
     }
   }
 }

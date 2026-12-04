@@ -27,6 +27,8 @@ STEPS_CASE_ID_ENV = "TESTY_SMOKE_STEPS_CASE_ID"
 ENV_FILE_NAME = "TESTY_ENV_FILE"
 MCP_PROFILE_VARIABLE = "TESTY_MCP_PROFILE"
 SMOKE_MCP_PROFILE = "full"
+MCP_ACCESS_VARIABLE = "TESTY_MCP_ACCESS"
+SMOKE_MCP_ACCESS = "write"
 READ_TOOL = "testy_status_list"
 REVIEW_TOOL = "testy_case_review_finish"
 UPDATE_TOOL = "testy_case_update"
@@ -242,9 +244,13 @@ def catalog_errors(declared: list[str], listed: list[str]) -> list[str]:
 
 
 def smoke_environment(base: dict[str, str]) -> dict[str, str]:
-    """Фиксирует полный профиль MCP для дочернего сервера, не доверяя внешнему окружению"""
+    """Фиксирует полный профиль и полный доступ для дочернего сервера, не доверяя окружению"""
 
-    return {**base, MCP_PROFILE_VARIABLE: SMOKE_MCP_PROFILE}
+    return {
+        **base,
+        MCP_PROFILE_VARIABLE: SMOKE_MCP_PROFILE,
+        MCP_ACCESS_VARIABLE: SMOKE_MCP_ACCESS,
+    }
 
 
 async def _call(session: ClientSession, name: str, arguments: dict[str, Any], *, timeout: float) -> Any:

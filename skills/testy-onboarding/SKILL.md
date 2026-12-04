@@ -18,6 +18,8 @@ For an onboarding request, call `testy_config` first. If `configured` is false, 
 
 If configured, call `testy_overview` once. Its `groups` describe the full integration. Use `active_profile` (or `full` if omitted) and, when present, `active_tools` to keep examples within the tools the user can actually call. Neither call checks live access.
 
+`access` tells you whether this session may change Testy: `read` keeps only lookup tools, and every write tool answers `read_only`. When it is `read`, say so plainly and point to `TESTY_MCP_ACCESS` in the settings file instead of offering a write. When the user asks how to limit the plugin, that key is the answer: `read` hides and refuses every changing operation, `write` is the default.
+
 ## Workflow
 
 1. Start with `first_message` verbatim. For a new user, explain the purpose in one sentence: the plugin lets them ask the assistant to work with their Testy project from chat.

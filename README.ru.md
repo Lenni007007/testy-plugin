@@ -102,7 +102,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 посторонний npm-пакет `testy@0.0.8`, после чего `omp plugin doctor` сообщает `No omp
 manifest (not an omp plugin)`: скиллы и MCP-сервер не подключаются. Квалификатор
 маркетплейса нужен всегда; проверяйте установленную версию через `omp plugin list` —
-там должно быть `testy@mlg-qa (0.2.93)`.
+там должно быть `testy@mlg-qa (0.2.94)`.
 
 ### Рукописная настройка, без плагина
 
@@ -161,7 +161,7 @@ TESTY_PASSWORD=secret
 `TESTY_PROJECT_ID` — число после `/projects/` в ссылке на проект. Плагин использует
 этот проект по умолчанию. Укажите логин и пароль от Тейсти или `TESTY_API_TOKEN`
 вместо пары. Пароль или токен внесите в настройки, не отправляйте их в чат. Остальные ключи
-(`TESTY_ENV_FILE`, `TESTY_MCP_PROFILE`,
+(`TESTY_ENV_FILE`, `TESTY_MCP_PROFILE`, `TESTY_MCP_ACCESS`,
 `TESTY_VERIFY_SSL`, `TESTY_API_TIMEOUT`, `TESTY_PAGE_SIZE`, `TESTY_REVIEW_CALIBRATION`)
 необязательны, и ключ, добавленный руками, сохраняется при каждой следующей записи.
 
@@ -235,6 +235,14 @@ git-репозитория отклоняется. Запущенная MCP-се
 скиллам; остальные отвечают `unsupported` до обращения к Тейсти. Флаг CLI `--profile`
 перекрывает переменную.
 
+`TESTY_MCP_ACCESS=read` (или `--access read`) делает сессию только для чтения: каталог
+объявляет лишь инструменты с `readOnlyHint`, а записывающий инструмент, вызванный по
+имени, получает `read_only` до выхода запроса из процесса. По умолчанию действует
+`write`. Значение, отличное от `read` и `write`, считается `read`: опечатка не открывает
+записи, а флаг CLI такое значение отклоняет при старте. В режиме чтения это нельзя
+обойти аргументом вызова, поэтому он и служит переключателем, когда ассистент не должен
+менять Тейсти.
+
 Скиллы вызываются и по имени: `$testy-onboarding`, `$testy-autotest-metadata`, `$testy-manual-review`,
 `$testy-case-search`, `$testy-case-contract`, `$testy-review-finish`,
 `$testy-create-skill`, `$testy-plugin-analysis`.
@@ -292,7 +300,7 @@ omp -p --auto-approve --cwd . '/skill:testy-create-skill <описание во�
 нормативные правила — в
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Текущий релиз: plugin version — `0.2.93`, package version — `0.2.55`.
+Текущий релиз: plugin version — `0.2.94`, package version — `0.2.56`.
 
 Выпуск: поднять патч плагина (и патч пакета с `uv.lock` для любых изменений в
 `testy-mcp/` вне тестов), добавить запись в `CHANGELOG.md`, пройти

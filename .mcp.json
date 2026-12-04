@@ -15,7 +15,8 @@
         "TESTY_USERNAME": "${user_config.testy_username}",
         "TESTY_PASSWORD": "${user_config.testy_password}",
         "TESTY_API_TOKEN": "${user_config.testy_api_token}",
-        "TESTY_ENV_FILE": "${user_config.testy_env_file}"
+        "TESTY_ENV_FILE": "${user_config.testy_env_file}",
+        "TESTY_MCP_ACCESS": "${user_config.testy_mcp_access}"
       }
     }
   }

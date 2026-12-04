@@ -102,7 +102,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 the unrelated npm package `testy@0.0.8`, and `omp plugin doctor` then reports `No omp
 manifest (not an omp plugin)`: the skills and the MCP server never load. Always keep the
 marketplace qualifier, and check the installed version with `omp plugin list` — it must
-show `testy@mlg-qa (0.2.93)`.
+show `testy@mlg-qa (0.2.94)`.
 
 ### Written by hand, without a plugin
 
@@ -159,7 +159,7 @@ TESTY_PASSWORD=secret
 `TESTY_PROJECT_ID` is the number after `/projects/` in the project link; it selects the
 default project. Use the login and password for your Testy account, or set
 `TESTY_API_TOKEN` instead. Enter the secret in the settings, not in chat. Other keys
-(`TESTY_ENV_FILE`, `TESTY_MCP_PROFILE`, `TESTY_VERIFY_SSL`, `TESTY_API_TIMEOUT`,
+(`TESTY_ENV_FILE`, `TESTY_MCP_PROFILE`, `TESTY_MCP_ACCESS`, `TESTY_VERIFY_SSL`, `TESTY_API_TIMEOUT`,
 `TESTY_PAGE_SIZE`, `TESTY_REVIEW_CALIBRATION`) are optional, and a
 hand-kept key survives every later write.
 
@@ -235,6 +235,13 @@ result. The Python client `testy_mcp.TestyMcpClient` returns `data` alone.
 everything else answers `unsupported` before reaching Testy. The CLI flag `--profile`
 wins over the variable.
 
+`TESTY_MCP_ACCESS=read` (or `--access read`) makes the session read-only: the catalog
+declares only tools annotated `readOnlyHint`, and a write tool called by name answers
+`read_only` before any request leaves the process. The default is `write`. A value that
+is neither `read` nor `write` is treated as `read`, so a typo never opens writes; the
+CLI flag rejects it at startup. Nothing in read mode can be overridden by an argument,
+so it is the switch to use when the assistant must not change Testy.
+
 ## Layout
 
 | Path | What it is |
@@ -288,7 +295,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.93`, package version — `0.2.55`.
+Current release: plugin version — `0.2.94`, package version — `0.2.56`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

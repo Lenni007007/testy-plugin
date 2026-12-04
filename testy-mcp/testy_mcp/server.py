@@ -23,7 +23,7 @@ from mcp.server import Server, stdio
 from testy_mcp import _configure as configure
 from testy_mcp import _transport as transport
 from testy_mcp._service import CASE_LIST_FIELDS, CASE_MUTABLE_FIELDS, CASE_STATS_GROUPS, TestyService
-from testy_mcp._transport import TestyError, load_project_env
+from testy_mcp._transport import TestyConfig, TestyError, load_project_env
 
 
 PROCESS_SECRETS = {name: getenv(name) for name in ("TESTY_PASSWORD", "TESTY_API_TOKEN") if getenv(name)}
@@ -41,6 +41,9 @@ INSTRUCTIONS = (
     "configuration is not proof of live access: confirm access only after a successful live read. "
     "When a configuration_error includes a `help` field, relay it verbatim and stop. The user changes the "
     "settings, not the agent. "
+    "ACCESS MODE: when `testy_config` reports `access: read`, this session cannot change Testy. Write tools "
+    "are not declared and are refused with read_only; do not craft a workaround, and tell the user the switch "
+    "is TESTY_MCP_ACCESS in the settings file. "
     "Safety rules: never replace plan membership when asked to add cases; "
     "read the current resource before every write; for plan membership writes pass its complete case ID snapshot; "
     "verify every write by "
@@ -151,8 +154,14 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset(
 )
 
 
-def select_tools(profile: str) -> list[types.Tool]:
-    """Строит каталог инструментов выбранного профиля один раз на процесс"""
+def select_tools(profile: str, access: str = transport.ACCESS_WRITE) -> list[types.Tool]:
+    """Строит каталог инструментов выбранного профиля один раз на процесс
+
+    Режим доступа сужает каталог до инструментов с `readOnlyHint=true`: в режиме
+    `read` изменяющий инструмент не объявляется вовсе, поэтому агент не может
+    выбрать его по ошибке. Проверка в диспетчере и в транспорте остаётся второй
+    линией защиты на случай прямого вызова по имени.
+    """
 
     if profile not in PROFILES:
         raise TestyError(
@@ -161,16 +170,18 @@ def select_tools(profile: str) -> list[types.Tool]:
             operation="profile",
         )
     tools = tool_definitions()
-    if profile == DEFAULT_PROFILE:
-        return tools
-    unknown = sorted(CORE_TOOL_NAMES - {tool.name for tool in tools})
-    if unknown:
-        raise TestyError(
-            "configuration_error",
-            f"Core profile names are missing from the catalog: {', '.join(unknown)}",
-            operation="profile",
-        )
-    return [tool for tool in tools if tool.name in CORE_TOOL_NAMES]
+    if profile != DEFAULT_PROFILE:
+        unknown = sorted(CORE_TOOL_NAMES - {tool.name for tool in tools})
+        if unknown:
+            raise TestyError(
+                "configuration_error",
+                f"Core profile names are missing from the catalog: {', '.join(unknown)}",
+                operation="profile",
+            )
+        tools = [tool for tool in tools if tool.name in CORE_TOOL_NAMES]
+    if access == transport.ACCESS_READ:
+        tools = [tool for tool in tools if tool.annotations and tool.annotations.read_only_hint]
+    return tools
 
 
 def resolve_profile(cli_profile: str | None = None) -> str:
@@ -180,6 +191,18 @@ def resolve_profile(cli_profile: str | None = None) -> str:
         return cli_profile
     value = (getenv(PROFILE_ENV_NAME) or "").strip()
     return value or DEFAULT_PROFILE
+
+
+def resolve_access(cli_access: str | None = None) -> str:
+    """Выбирает режим доступа: явный аргумент, файл или окружение, затем write
+
+    Неизвестное значение в файле даёт `read` через `TestyConfig.access`, поэтому
+    опечатка никогда не открывает записи. Явный `--access` проверяется при старте.
+    """
+
+    if cli_access is not None:
+        return cli_access
+    return TestyConfig.from_env().access
 
 
 def _schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -1009,7 +1032,9 @@ def tool_definitions() -> list[types.Tool]:
                 "means URL, default project ID, and credentials are present; it does not prove access. On the "
                 "first Testy request use `first_message` verbatim. If unconfigured, relay `help` verbatim and "
                 "stop. `settings_file` identifies the loaded file, `settings_template` is the default path, and "
-                "`setup_command` is the configure command prefix, which takes `--url` and `--project-id`."
+                "`setup_command` is the configure command prefix, which takes `--url` and `--project-id`. "
+                "`access` is the session access mode: `read` hides and refuses every tool that changes Testy, "
+                "`write` is the default."
             ),
             _schema({}),
             read_only=True,
@@ -2012,31 +2037,42 @@ def _with_profile(payload: dict[str, Any], profile: str, tools: list[types.Tool]
     }
 
 
-def _capabilities(service: TestyService, profile: str, tools: list[types.Tool]) -> dict[str, Any]:
-    """Дополняет матрицу интеграции состоянием профиля, не расширяя сам профиль"""
+def _capabilities(service: TestyService, profile: str, tools: list[types.Tool], access: str = transport.ACCESS_WRITE) -> dict[str, Any]:
+    """Дополняет матрицу интеграции состоянием профиля и режима доступа"""
 
     payload = service.capabilities()
-    if profile == DEFAULT_PROFILE:
+    if profile == DEFAULT_PROFILE and access == transport.ACCESS_WRITE:
         return payload
-    return {
-        **payload,
-        "active_profile": profile,
-        "active_tools": [tool.name for tool in tools],
-        "profile_note": (
+    narrowed: dict[str, Any] = {**payload, "active_access": access}
+    if profile != DEFAULT_PROFILE:
+        narrowed["active_profile"] = profile
+        narrowed["active_tools"] = [tool.name for tool in tools]
+        narrowed["profile_note"] = (
             "The capability matrix lists integration operations; only active_tools are callable "
             "under the active profile, which never widens permissions or confirmations."
-        ),
-    }
+        )
+    if access != transport.ACCESS_WRITE:
+        narrowed["access_note"] = (
+            f"{transport.ACCESS_ENV_NAME}={access}: every operation that changes Testy is refused before "
+            "the request leaves the process."
+        )
+    return narrowed
 
 
 def build_server(
     service_factory: Callable[[], TestyService] = TestyService,
     *,
     profile: str = DEFAULT_PROFILE,
+    access: str = transport.ACCESS_WRITE,
 ) -> Server:
-    """Создаёт MCP-сервер с внедряемой фабрикой сервиса и выбранным профилем каталога"""
+    """Создаёт MCP-сервер с внедряемой фабрикой сервиса, профилем и режимом доступа"""
 
-    tools = select_tools(profile)
+    tools = select_tools(profile, access)
+    hidden_by_access = (
+        {tool.name for tool in tool_definitions() if not tool.annotations.read_only_hint}
+        if access == transport.ACCESS_READ
+        else set()
+    )
     service = service_factory()
     operation_lock = asyncio.Lock()
 
@@ -2059,6 +2095,15 @@ def build_server(
 
         arguments = params.arguments or {}
         name = params.name
+        if name in hidden_by_access:
+            return _error(
+                TestyError(
+                    "read_only",
+                    f"{name} changes Testy and this session is read-only; remove "
+                    f"{transport.ACCESS_ENV_NAME}=read or set it to write in the settings file",
+                    operation=name,
+                )
+            )
         try:
             _validate_arguments(name, arguments, tools)
         except TestyError as exc:
@@ -2066,7 +2111,7 @@ def build_server(
         recorded = False
         try:
             dispatch = {
-                "testy_capabilities": lambda: _capabilities(service, profile, tools),
+                "testy_capabilities": lambda: _capabilities(service, profile, tools, access),
                 "testy_role_create": lambda: service.role_create(arguments["name"], arguments["permissions"]),
                 "testy_role_update": lambda: service.role_update(
                     arguments["role_id"], arguments["patch"], expected_name=arguments["expected_name"]
@@ -2208,7 +2253,7 @@ def build_server(
                 "testy_plan_activity": lambda: service.plan_activity(arguments["plan_id"], statuses_only=arguments.get("statuses_only", False)),
                 "testy_suite_union": lambda: service.suite_union(project_id=arguments.get("project_id"), count_only=arguments.get("count_only", False)),
                 "testy_instance_info": lambda: service.instance_info(),
-                "testy_config": lambda: service.config(),
+                "testy_config": lambda: {**service.config(), "access": access},
                 "testy_overview": lambda: _with_profile(service.overview(), profile, tools),
                 "testy_case_list": lambda: service.case_list(**arguments),
                 "testy_case_stats": lambda: service.case_stats(**arguments),
@@ -2424,6 +2469,12 @@ def _cli_parser() -> argparse.ArgumentParser:
         default=None,
         help="Tool catalog to expose: full (default) or core. Overrides TESTY_MCP_PROFILE.",
     )
+    parser.add_argument(
+        "--access",
+        choices=list(transport.ACCESS_MODES),
+        default=None,
+        help="Access mode: write (default) or read. read hides and refuses every tool that changes Testy.",
+    )
     commands = parser.add_subparsers(dest="command")
 
     settings = commands.add_parser(
@@ -2442,6 +2493,12 @@ def _cli_parser() -> argparse.ArgumentParser:
     settings.add_argument("--password-stdin", action="store_true", help="Read the password from stdin instead of the environment or a prompt")
     settings.add_argument("--token-stdin", action="store_true", help="Read the API token from stdin instead of the environment or a prompt")
     settings.add_argument("--live", action="store_true", help="Verify the credentials against Testy after writing")
+    settings.add_argument(
+        "--access",
+        choices=list(transport.ACCESS_MODES),
+        default=None,
+        help="Keep the stored access mode when omitted; read makes every later session read-only",
+    )
 
     report = commands.add_parser("doctor", help="Report the resolved configuration and, with --live, its validity")
     report.add_argument("--path", default=None, help="Settings file to report; defaults to the per-user plugin.env")
@@ -2518,6 +2575,10 @@ def _run_configure(arguments: argparse.Namespace) -> int:
         "TESTY_PASSWORD": secrets.get("TESTY_PASSWORD", ""),
         "TESTY_API_TOKEN": secrets.get("TESTY_API_TOKEN", ""),
     }
+    if arguments.access:
+        # An omitted flag keeps whatever the file already says; configure never widens
+        # a read-only session by itself.
+        values[configure.ACCESS_FIELD] = arguments.access
     # Changing the stand is usually one field. Keep the credentials already in the
     # target file unless the caller supplied new ones, so `--url` does not force a
     # password prompt or a secret in argv for an unchanged account.
@@ -2645,10 +2706,24 @@ def _entry_profile(cli_profile: str | None) -> str:
     return profile
 
 
-async def main(profile: str | None = None) -> None:
+def _entry_access(cli_access: str | None) -> str:
+    """Выбирает режим доступа и завершает процесс кодом 2 при неизвестном значении"""
+
+    access = resolve_access(cli_access)
+    if access not in transport.ACCESS_MODES:
+        print(
+            f"testy-mcp-server: unknown access mode {access!r}; use one of: "
+            f"{', '.join(transport.ACCESS_MODES)}",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    return access
+
+
+async def main(profile: str | None = None, access: str | None = None) -> None:
     """Запускает MCP-сервер поверх стандартных потоков процесса"""
 
-    server = build_server(profile=_entry_profile(profile))
+    server = build_server(profile=_entry_profile(profile), access=_entry_access(access))
     async with stdio.stdio_server() as (read_stream, write_stream):
         await server.run(read_stream, write_stream, server.create_initialization_options())
 
@@ -2659,7 +2734,7 @@ def main_sync(argv: list[str] | None = None) -> None:
     arguments = _cli_parser().parse_args(sys.argv[1:] if argv is None else argv)
     if arguments.command is not None:
         raise SystemExit(_run_command(arguments))
-    asyncio.run(main(_entry_profile(arguments.profile)))
+    asyncio.run(main(arguments.profile, arguments.access))
 
 
 if __name__ == "__main__":

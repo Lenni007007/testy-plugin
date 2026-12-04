@@ -912,6 +912,7 @@ class TestyService:
             "pinned_to_dev_url": bool(settings.dev_url),
             "project_id": settings.project_id,
             "auth": settings.auth_mode,
+            "access": settings.access,
             "configured": settings.configured,
             "missing": missing,
             "first_message": _first_message(settings, missing),

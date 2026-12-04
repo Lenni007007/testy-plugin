@@ -1,6 +1,6 @@
 {
   "name": "testy",
-  "version": "0.2.93",
+  "version": "0.2.94",
   "description": "Testy MCP server + Testy-specific autonomous skills",
   "mcpServers": {
     "api": {
@@ -55,6 +55,11 @@
       "name": "Testy MCP profile",
       "description": "Tool catalog to expose: full (default) or core.",
       "envVar": "TESTY_MCP_PROFILE"
+    },
+    {
+      "name": "Testy MCP access",
+      "description": "Access mode: write (default) or read. read hides and refuses every tool that changes Testy.",
+      "envVar": "TESTY_MCP_ACCESS"
     }
   ]
 }

@@ -23,6 +23,9 @@ SETTING_FIELDS = (
     "TESTY_PASSWORD",
     "TESTY_API_TOKEN",
 )
+# Not a connection value: `configure` must never reset it, or changing the stand would
+# silently widen a read-only session. It is written only when asked for explicitly.
+ACCESS_FIELD = transport.ACCESS_ENV_NAME
 SECRET_FIELDS = ("TESTY_PASSWORD", "TESTY_API_TOKEN")
 
 
@@ -55,6 +58,13 @@ def _validated(values: dict[str, str], path: Path) -> None:
     url = values.get("TESTY_URL", "")
     if not url.startswith(("http://", "https://")):
         raise TestyError("configuration_error", "TESTY_URL must be an absolute http(s) URL", operation="configure")
+    access = values.get(ACCESS_FIELD, "")
+    if access and access not in transport.ACCESS_MODES:
+        raise TestyError(
+            "configuration_error",
+            f"{ACCESS_FIELD} must be one of: {', '.join(transport.ACCESS_MODES)}",
+            operation="configure",
+        )
     dev_url = values.get("TESTY_DEV_URL", "")
     if dev_url and not dev_url.startswith(("http://", "https://")):
         raise TestyError(
@@ -81,17 +91,32 @@ def _validated(values: dict[str, str], path: Path) -> None:
 
 
 def _render(values: dict[str, str], path: Path) -> str:
-    """Собирает файл настроек, сохраняя посторонние ключи прежнего файла"""
+    """Собирает файл настроек, сохраняя пояснения и посторонние ключи прежнего файла"""
 
     preserved = {}
+    previous = {}
     if path.is_file() and not path.is_symlink():
+        previous = {name: value for name, value in dotenv_values(path).items() if value is not None}
         preserved = {
             name: value
-            for name, value in dotenv_values(path).items()
-            if name not in SETTING_FIELDS and value is not None
+            for name, value in previous.items()
+            if name not in transport.SETTINGS_ORDER
         }
-    lines = [f"{name}={values.get(name, '')}" for name in SETTING_FIELDS]
-    lines.extend(f"{name}={value}" for name, value in preserved.items())
+    lines = [*transport.SETTINGS_HEADER, ""]
+    for name in transport.SETTINGS_ORDER:
+        lines.append(transport.SETTINGS_HELP[name])
+        value = values.get(name, "")
+        # Access and profile are preferences, not connection values: configure rewrites
+        # credentials but must keep a read-only session read-only.
+        if not value and name in transport.SETTINGS_PRESERVED_ON_WRITE:
+            value = previous.get(name, "")
+        if value or name not in transport.SETTINGS_OPTIONAL:
+            lines.append(f"{name}={value}")
+        else:
+            lines.append(f"# {name}={transport.SETTINGS_DEFAULTS.get(name, '')}")
+    if preserved:
+        lines.append("")
+        lines.extend(f"{name}={value}" for name, value in preserved.items())
     return "\n".join(lines) + "\n"
 
 
@@ -289,6 +314,7 @@ def describe(config: TestyConfig, *, path: Path | None = None) -> dict[str, obje
         "pinned_to_dev_url": bool(config.dev_url),
         "project_id": config.project_id,
         "auth": config.auth_mode,
+        "access": config.access,
         "configured": config.configured,
         "missing": missing_fields(config),
     }

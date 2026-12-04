@@ -23,21 +23,75 @@ from testy_mcp._endpoints import TestyApiEndpoints as EPs
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 HOME_CONFIG_PATH = Path(getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "testy" / "plugin.env"
 LOADED_ENV_FILE: Path | None = None
-SETTINGS_TEMPLATE = """\
-# Настройки плагина testy. Заполните значения и держите файл закрытым: chmod 600.
-# Пустой файл допустим: плагин поднимется, но обращения к Тейсти будут падать с configuration_error.
-# TESTY_DEV_URL wins over TESTY_URL: while it is set, the plugin rejects every other host.
-TESTY_DEV_URL=
-TESTY_URL=
-TESTY_PROJECT_ID=
-TESTY_USERNAME=
-TESTY_PASSWORD=
-# TESTY_API_TOKEN=
-# TESTY_ENV_FILE=
-"""
+SETTINGS_ORDER = (
+    "TESTY_URL",
+    "TESTY_DEV_URL",
+    "TESTY_PROJECT_ID",
+    "TESTY_USERNAME",
+    "TESTY_PASSWORD",
+    "TESTY_API_TOKEN",
+    "TESTY_MCP_ACCESS",
+    "TESTY_MCP_PROFILE",
+    "TESTY_ENV_FILE",
+)
+SETTINGS_OPTIONAL = frozenset({"TESTY_API_TOKEN", "TESTY_MCP_ACCESS", "TESTY_MCP_PROFILE", "TESTY_ENV_FILE"})
+# Preferences a stand change must not silently reset.
+SETTINGS_PRESERVED_ON_WRITE = frozenset({"TESTY_MCP_ACCESS", "TESTY_MCP_PROFILE"})
+# The template shows the effective default instead of a bare empty line, so an untouched
+# file already states the mode it runs in.
+SETTINGS_DEFAULTS = {"TESTY_MCP_ACCESS": "write", "TESTY_MCP_PROFILE": "full"}
+SETTINGS_HEADER = (
+    "# Настройки плагина testy. Заполните значения и держите файл закрытым: chmod 600.",
+    "# Пустой файл допустим: плагин поднимется, но обращения к Тейсти будут падать с configuration_error.",
+)
+# One source for the scaffold and for every later rewrite: `configure` must not drop the
+# description of a key, or the file stops explaining itself after the first stand change.
+SETTINGS_HELP = {
+    "TESTY_URL": "# Адрес Тейсти, который вы открываете в браузере, без пути к проекту.",
+    "TESTY_DEV_URL": (
+        "# Необязательно. Закрепляет один контур и заменяет TESTY_URL: пока значение задано,\n"
+        "# запрос на любой другой хост отклоняется до выхода из процесса."
+    ),
+    "TESTY_PROJECT_ID": "# Проект по умолчанию: число после /projects/ в ссылке на нужный проект.",
+    "TESTY_USERNAME": "# Логин и пароль от Тейсти. Нужны оба. Вместо пары можно задать TESTY_API_TOKEN.",
+    "TESTY_PASSWORD": "# Пароль к логину выше. Вносите его в файл, не в чат.",
+    "TESTY_API_TOKEN": "# Необязательно. Токен вместо логина и пароля, для инстанса с API-токеном.",
+    "TESTY_MCP_ACCESS": (
+        "# Необязательно. Режим доступа к Тейсти.\n"
+        "#   read  — только чтение: записывающие инструменты не объявляются, а вызванные\n"
+        "#           по имени отвечают read_only до обращения к серверу Тейсти;\n"
+        "#   write — полный доступ, значение по умолчанию.\n"
+        "# Неизвестное значение читается как read: опечатка не открывает записи."
+    ),
+    "TESTY_MCP_PROFILE": (
+        "# Необязательно. Профиль каталога инструментов.\n"
+        "#   full — все инструменты, по умолчанию;\n"
+        "#   core — набор для повседневной работы QA."
+    ),
+    "TESTY_ENV_FILE": "# Необязательно. Другой файл настроек: заменяет всю цепочку поиска.",
+}
+def render_settings_template() -> str:
+    """Собирает файл-шаблон: каждый ключ с пояснением, необязательные — закомментированы"""
+
+    lines = [*SETTINGS_HEADER, ""]
+    for name in SETTINGS_ORDER:
+        lines.append(SETTINGS_HELP[name])
+        if name in SETTINGS_OPTIONAL:
+            lines.append(f"# {name}={SETTINGS_DEFAULTS.get(name, '')}")
+        else:
+            lines.append(f"{name}=")
+    return "\n".join(lines) + "\n"
+
+
+SETTINGS_TEMPLATE = render_settings_template()
 EMPTY_BODY_OPERATIONS = {"case_archive", "case_restore"}
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 NON_MUTATING_POST_OPERATIONS = frozenset({"login", "test_run_remove_preview", "plan_test_bulk_update_preview"})
+ACCESS_ENV_NAME = "TESTY_MCP_ACCESS"
+ACCESS_READ = "read"
+ACCESS_WRITE = "write"
+ACCESS_MODES = (ACCESS_READ, ACCESS_WRITE)
+ACCESS_WRITE_VALUES = frozenset({"", "write", "read-write", "readwrite", "rw"})
 SENSITIVE_KEY_MARKERS = ("password", "token", "authorization", "cookie", "csrf", "secret")
 ERROR_DETAIL_LIMIT = 2_000
 MutationState = dict[str, bool]
@@ -53,6 +107,7 @@ ENV_SETTING_NAMES = (
     "TESTY_VERIFY_SSL",
     "TESTY_API_TIMEOUT",
     "TESTY_PAGE_SIZE",
+    ACCESS_ENV_NAME,
 )
 
 
@@ -295,6 +350,7 @@ class TestyConfig:
     timeout: float
     page_size: int
     _dev_url: str | None = None
+    _access: str = ""
 
     @classmethod
     def from_env(cls) -> TestyConfig:
@@ -349,6 +405,7 @@ class TestyConfig:
             timeout=max(timeout, 0.1),
             page_size=as_int(read("TESTY_PAGE_SIZE", None), 100, maximum=200),
             _dev_url=read("TESTY_DEV_URL", None),
+            _access=read(ACCESS_ENV_NAME, None) or "",
         )
 
     @property
@@ -356,6 +413,23 @@ class TestyConfig:
         """Сообщает закреплённый контур, если TESTY_DEV_URL его задал"""
 
         return self._dev_url
+
+    @property
+    def access(self) -> str:
+        """Возвращает режим доступа: read запрещает любые изменения в Тейсти
+
+        Неизвестное значение считается read: опечатка в переключателе не должна
+        открывать записи. `--access` и файл настроек принимают только два
+        значения, поэтому неоднозначность ловится ещё при разборе.
+        """
+
+        return ACCESS_READ if self._access.strip().lower() not in ACCESS_WRITE_VALUES else ACCESS_WRITE
+
+    @property
+    def writes_allowed(self) -> bool:
+        """Сообщает, разрешены ли изменяющие запросы"""
+
+        return self.access == ACCESS_WRITE
 
     @property
     def auth_mode(self) -> str:
@@ -557,6 +631,13 @@ class TestyClient:
 
         headers = self.headers if include_auth else {}
         mutating = _is_mutation(method, operation)
+        if mutating and not self.config.writes_allowed:
+            raise TestyError(
+                "read_only",
+                f"Writes are disabled ({ACCESS_ENV_NAME}=read); remove it or set {ACCESS_ENV_NAME}=write "
+                "in the settings file to allow changes",
+                operation=operation,
+            )
         try:
             target = self._url(path_or_url)
             self._assert_allowed_host(target)

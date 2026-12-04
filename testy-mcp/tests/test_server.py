@@ -556,6 +556,7 @@ def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
         "pinned_to_dev_url": False,
         "project_id": 13,
         "auth": "password",
+        "access": "write",
         "configured": True,
         "missing": [],
         "first_message": payload["first_message"],
@@ -7272,6 +7273,114 @@ def test_public_client_runs_the_core_profile_and_the_default_full_profile():
         full = client.call_tool("testy_capabilities")
     assert "active_profile" not in full
     assert "active_tools" not in full
+
+
+def read_only_env(**overrides: str) -> dict[str, str]:
+    """Собирает окружение в режиме только чтения"""
+
+    values = {"TESTY_MCP_ACCESS": "read", "TESTY_URL": "https://testy.example", "TESTY_PROJECT_ID": "13"}
+    values.update(overrides)
+    return profile_env(**values)
+
+
+def test_read_access_hides_every_write_tool_from_the_catalog():
+    """TESTY_MCP_ACCESS=read объявляет только инструменты с readOnlyHint"""
+
+    listed, _ = stdio_probe(read_only_env())
+    declared = {tool.name for tool in server_module.tool_definitions() if tool.annotations.read_only_hint}
+    assert {tool.name for tool in listed.tools} == declared
+    assert "testy_case_get" in declared
+    assert "testy_case_update" not in {tool.name for tool in listed.tools}
+
+
+def test_read_access_refuses_a_write_tool_before_the_service():
+    """Прямой вызов записывающего инструмента получает read_only, а не unsupported"""
+
+    class StrictService:
+        def __init__(self) -> None:
+            pass
+
+        def case_update(self, *_arguments, **_keyword):
+            raise AssertionError("a write tool must not reach the service in read mode")
+
+        def close(self) -> None:
+            pass
+
+    server = server_module.build_server(StrictService, access="read")
+    result = invoke(server, "testy_case_update", {"case_id": 1, "patch": {}, "expected_version": 1})
+
+    assert result.is_error
+    assert result.structured_content["code"] == "read_only"
+    assert "TESTY_MCP_ACCESS" in result.structured_content["message"]
+
+
+def test_read_access_still_reports_the_refused_names_in_capabilities():
+    """Матрица возможностей называет режим доступа и объясняет отказ"""
+
+    service = service_module.TestyService(transport_module.TestyClient(settings_without_credentials()))
+    server = server_module.build_server(lambda: service, access="read")
+
+    payload = invoke(server, "testy_capabilities", {}).structured_content["data"]
+
+    assert payload["active_access"] == "read"
+    assert "read" in payload["access_note"]
+
+
+def test_unset_or_unknown_access_keeps_writes_or_fails_closed(monkeypatch):
+    """Пустое значение — полный доступ; неизвестное в файле закрывает записи"""
+
+    for name in transport_module.ENV_SETTING_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    assert transport_module.TestyConfig.from_mapping(lambda name, default: None).access == "write"
+
+    values = {transport_module.ACCESS_ENV_NAME: "writ"}
+    assert transport_module.TestyConfig.from_mapping(lambda name, default: values.get(name, default)).access == "read"
+
+
+def test_read_access_blocks_a_mutation_before_the_http_request():
+    """Вторая линия: транспорт отклоняет запись, не обращаясь к сессии"""
+
+    class Session:
+        cookies: ClassVar[dict] = {}
+
+        def request(self, *args, **kwargs):
+            raise AssertionError("a read-only session must not send a mutating request")
+
+        def close(self):
+            pass
+
+    config = transport_module.TestyConfig(
+        "https://testy", 13, "token", "Bearer", None, None, True, 1, 100, _access="read"
+    )
+    client = transport_module.TestyClient(config, Session())
+
+    with pytest.raises(transport_module.TestyError) as refused:
+        client.request("POST", "/api/v2/cases/", json={}, operation="case_create")
+
+    assert refused.value.code == "read_only"
+    assert "TESTY_MCP_ACCESS" in str(refused.value)
+
+
+def test_access_flag_wins_over_the_environment():
+    """--access перекрывает TESTY_MCP_ACCESS и валидируется при старте"""
+
+    listed, _ = stdio_probe(
+        read_only_env(TESTY_MCP_ACCESS="write"), ["-m", "testy_mcp.server", "--access", "read"]
+    )
+    assert {tool.name for tool in listed.tools} == {
+        tool.name for tool in server_module.tool_definitions() if tool.annotations.read_only_hint
+    }
+
+    completed = subprocess.run(
+        [sys.executable, "-m", "testy_mcp.server", "--access", "readonly"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=profile_env(),
+        input="",
+    )
+    assert completed.returncode == 2
+    assert "--access" in completed.stderr
 
 
 class ProbeResponse:

@@ -106,7 +106,7 @@ def test_configure_writes_a_closed_file_and_never_echoes_the_secret(monkeypatch,
     assert payload["auth"] == "token"
     assert payload["settings_file"] == str(settings)
     assert "tok-secret" not in json.dumps(payload)
-    assert settings.read_text(encoding="utf-8").splitlines()[-1] == "TESTY_API_TOKEN=tok-secret"
+    assert "TESTY_API_TOKEN=tok-secret" in settings.read_text(encoding="utf-8").splitlines()
     assert stat.S_IMODE(settings.stat().st_mode) == 0o600
     assert stat.S_IMODE(settings.parent.stat().st_mode) == 0o700
 
@@ -125,6 +125,75 @@ def test_configure_replaces_credentials_and_keeps_unrelated_settings(tmp_path):
     assert "TESTY_MCP_PROFILE=core" in content
     assert stat.S_IMODE(settings.stat().st_mode) == 0o600
     assert sorted(path.name for path in tmp_path.iterdir()) == ["plugin.env"]
+
+
+def test_configure_never_widens_a_read_only_file(tmp_path):
+    """Смена стенда без --access сохраняет read: записи не открываются молча"""
+
+    settings = tmp_path / "plugin.env"
+    settings.write_text(
+        "TESTY_URL=https://old.example\nTESTY_PROJECT_ID=13\nTESTY_USERNAME=q\nTESTY_PASSWORD=p\n"
+        "TESTY_MCP_ACCESS=read\n",
+        encoding="utf-8",
+    )
+
+    configure.write_settings(token_values(), target=str(settings))
+
+    content = settings.read_text(encoding="utf-8")
+    assert "TESTY_MCP_ACCESS=read" in content
+    assert configure.load_file(settings).access == "read"
+
+
+def test_configure_writes_access_only_when_asked(tmp_path):
+    """--access записывает режим, неоднозначное значение отклоняется до записи"""
+
+    settings = tmp_path / "plugin.env"
+
+    configure.write_settings({**token_values(), configure.ACCESS_FIELD: "read"}, target=str(settings))
+    assert configure.load_file(settings).access == "read"
+
+    configure.write_settings({**token_values(), configure.ACCESS_FIELD: "write"}, target=str(settings))
+    assert configure.load_file(settings).access == "write"
+    assert settings.read_text(encoding="utf-8").count("TESTY_MCP_ACCESS=") == 1
+
+    with pytest.raises(transport.TestyError) as refused:
+        configure.write_settings({**token_values(), configure.ACCESS_FIELD: "readonly"}, target=str(settings))
+    assert "TESTY_MCP_ACCESS" in str(refused.value)
+
+
+def test_settings_template_explains_every_key(tmp_path):
+    """Шаблон объясняет назначение каждого ключа, а не только перечисляет имена"""
+
+    settings = tmp_path / "plugin.env"
+    configure.ensure_settings_file(str(settings))
+
+    content = settings.read_text(encoding="utf-8")
+    assert "TESTY_URL=" in content and "TESTY_DEV_URL=" in content
+    for marker in (
+        "Адрес Тейсти",
+        "Закрепляет один контур",
+        "число после /projects/",
+        "Логин и пароль",
+        "Токен вместо логина",
+        "только чтение",
+        "полный доступ",
+        "Профиль каталога",
+        "Другой файл настроек",
+    ):
+        assert marker in content, f"the template does not explain: {marker}"
+
+
+def test_configure_keeps_the_explanations_after_a_rewrite(tmp_path):
+    """Комментарии шаблона остаются после записи: файл продолжает объяснять себя"""
+
+    settings = tmp_path / "plugin.env"
+    configure.write_settings(token_values(), target=str(settings))
+
+    content = settings.read_text(encoding="utf-8")
+    assert content.count("Режим доступа к Тейсти") == 1
+    assert content.count("Профиль каталога инструментов") == 1
+    assert "TESTY_MCP_ACCESS=write" in content or "# TESTY_MCP_ACCESS=write" in content
+    assert configure.load_file(settings).access == "write"
 
 
 def test_configure_refuses_a_file_inside_a_repository(tmp_path):
