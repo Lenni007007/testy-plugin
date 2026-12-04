@@ -215,7 +215,7 @@ class TestyMcpClient:
         return self.call_tool("testy_overview", {})
 
     def config(self) -> dict[str, Any]:
-        """Возвращает разрешённую не секретную конфигурацию Testy MCP"""
+        """Возвращает настройки без секретов и без проверки доступа к Тейсти"""
 
         return self.call_tool("testy_config", {})
 

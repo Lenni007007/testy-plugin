@@ -560,7 +560,8 @@ def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
         "missing": [],
         "first_message": payload["first_message"],
     }
-    assert payload["first_message"].startswith("Тейсти подключён: https://testy.example")
+    assert "https://testy.example, проект 13" in payload["first_message"]
+    assert "Доступ к проекту ещё не проверен." in payload["first_message"]
     assert "secret" not in json.dumps(payload)
 
 
@@ -579,6 +580,10 @@ def test_dev_url_wins_over_the_url_of_another_contour(monkeypatch):
     assert settings.base_url == "https://dev.example"
     assert settings.dev_url == "https://dev.example"
     assert settings.configured is True
+    message = service_module.TestyService(transport_module.TestyClient(settings)).config()["first_message"]
+    assert "https://dev.example" in message
+    assert "https://prod.example" not in message
+    assert "TESTY_DEV_URL" in message
 
 
 def test_a_pinned_dev_url_rejects_every_other_host(monkeypatch):
@@ -628,32 +633,6 @@ def test_an_unpinned_configuration_still_allows_any_host(monkeypatch):
     client._assert_allowed_host("https://prod.example/api/v2/cases/")
 
 
-def test_unconfigured_first_message_names_every_missing_key_including_the_url(monkeypatch):
-    """Стартовая фраза не теряет TESTY_URL и называет закрепление контура
-
-    Раньше она перечисляла в `missing` адрес стенда, но в самом списке «заполните»
-    его не было: человек заполнял проект и креды и всё равно оставался без связи.
-    """
-
-    for name in transport_module.ENV_SETTING_NAMES:
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("TESTY_ENV_FILE", "/nonexistent/testy-missing.env")
-    monkeypatch.setattr(transport_module, "LOADED_ENV_FILE", None)
-
-    settings = transport_module.TestyConfig.from_values()
-    assert settings.configured is False
-
-    message = service_module._first_message(settings)
-
-    assert "TESTY_URL" in message.split("не хватает")[1].split(".")[0]
-    # The missing list alone is not enough: the fill instruction itself must repeat the URL
-    # key, so stop at the following sentence — a later paragraph also names TESTY_URL.
-    fill = message.split("заполните", 1)[1].split("Если задан", 1)[0]
-    assert "TESTY_URL" in fill, f"the fill instruction dropped TESTY_URL: {fill[:120]}"
-    assert "TESTY_PROJECT_ID" in fill
-    assert "TESTY_DEV_URL" in message
-
-
 def test_config_publishes_the_edit_command_for_the_settings_file(monkeypatch, tmp_path):
     """Онбординг называет файл настроек, поэтому tool отдаёт готовую команду открытия"""
 
@@ -685,6 +664,8 @@ def test_config_reports_an_unauthenticated_instance_as_unconfigured(monkeypatch,
     assert payload["configured"] is False
     assert payload["auth"] == "none"
     assert payload["missing"] == ["TESTY_USERNAME/TESTY_PASSWORD or TESTY_API_TOKEN"]
+    assert "TESTY_API_TOKEN" in payload["first_message"]
+    assert "TESTY_URL" not in payload["first_message"]
 
 
 def test_client_close_joins_thread_after_stop_failure(monkeypatch):
@@ -8272,43 +8253,8 @@ def test_case_update_batch_is_not_retryable_after_a_partial_success():
     assert uncertain_info.value.data["completed_case_ids"] == []
 
 
-def test_first_message_names_the_missing_settings_and_the_file():
-    """Стартовая фраза называет недостающие ключи и путь к файлу, без значений"""
-
-    class Unconfigured:
-        configured = False
-        base_url = None
-        project_id = None
-        auth_mode = "none"
-
-    message = service_module._first_message(Unconfigured())
-
-    assert "не подключён" in message
-    assert "TESTY_URL" in message and "TESTY_PROJECT_ID" in message
-    assert str(transport_module.HOME_CONFIG_PATH) in message
-    assert "перезапустите сессию" in message
-
-
-def test_first_message_reports_a_connected_instance():
-    """Настроенный инстанс получает одну строку состояния без инструкции по настройке"""
-
-    class Configured:
-        configured = True
-        base_url = "https://stand.example"
-        project_id = 13
-        auth_mode = "password"
-        dev_url = None
-
-    message = service_module._first_message(Configured())
-
-    assert "подключён" in message
-    assert "https://stand.example" in message
-    assert "проект 13" in message
-    assert "не подключён" not in message
-
-
 def test_config_and_overview_expose_the_setup_path_without_a_secret(monkeypatch, tmp_path):
-    """`testy_config` на неподключённом инстансе отдаёт готовую фразу, обзор — скилл онбординга"""
+    """Онбординг объясняет настройку из ответа MCP, в том числе при явном пути"""
 
     for name in transport_module.ENV_SETTING_NAMES:
         monkeypatch.delenv(name, raising=False)
@@ -8323,7 +8269,11 @@ def test_config_and_overview_expose_the_setup_path_without_a_secret(monkeypatch,
 
     assert config["configured"] is False
     message = config["first_message"]
-    assert "не подключён" in message
-    assert str(transport_module.HOME_CONFIG_PATH) in message
-    assert "перезапустите сессию" in message
+    assert all(key in message for key in ("TESTY_URL", "TESTY_PROJECT_ID", "TESTY_API_TOKEN"))
+    help_text = config["help"]
+    assert str(tmp_path / "missing.env") in help_text
+    assert str(transport_module.HOME_CONFIG_PATH) not in help_text
+    assert all(key in help_text for key in ("TESTY_URL", "TESTY_DEV_URL", "TESTY_PROJECT_ID", "TESTY_API_TOKEN"))
+    assert "/projects/" in help_text
+    assert "Покажи один тест-кейс из моего проекта в Тейсти" in help_text
     assert any(entry["name"] == "testy-onboarding" for entry in overview["skills"])

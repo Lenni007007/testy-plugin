@@ -76,45 +76,17 @@ LIFECYCLE_ROLE_ALIASES: dict[str, tuple[str, ...]] = {
 RECONCILABLE_ERROR_CODES = {"upstream_error", "rate_limited"}
 
 
-def _first_message(settings: Any) -> str:
-    """Готовит стартовое сообщение пользователю по-русски: оно приходит в первом же ответе
+def _first_message(settings: transport.TestyConfig, missing: list[str]) -> str:
+    """Отделяет состояние настроек от инструкции по подключению"""
 
-    Инструкции сервера требуют открыть первый ответ состоянием интеграции, но модель
-    иначе пересказывает их своими словами и теряет точные пути. Готовая русская строка
-    убирает пересказ: её достаточно вставить в ответ, ничего не додумывая. Язык задан
-    здесь, а не в промпте модели: плагин отдаёт пользовательский текст по-русски.
-    """
+    if missing:
+        names = ", ".join(missing).replace(" or ", " или ")
+        return f"Тейсти ещё не настроен. Проверьте: {names}."
 
-    template = transport.HOME_CONFIG_PATH
-    if not settings.configured:
-        missing = ", ".join(
-            name
-            for name, present in (
-                ("TESTY_URL", bool(settings.base_url)),
-                ("TESTY_PROJECT_ID", bool(settings.project_id)),
-                ("TESTY_USERNAME/TESTY_PASSWORD или TESTY_API_TOKEN", settings.auth_mode != "none"),
-            )
-            if not present
-        )
-        return (
-            f"Тейсти ещё не подключён — не хватает: {missing}. "
-            f"Откройте {template} в любом редакторе и заполните TESTY_URL (адрес стенда), "
-            "TESTY_PROJECT_ID и TESTY_USERNAME с TESTY_PASSWORD (вместо пары можно указать "
-            "TESTY_API_TOKEN), затем перезапустите сессию. Если задан TESTY_DEV_URL, он "
-            "перекрывает TESTY_URL, и плагин работает только на этом контуре. Файл создаётся "
-            "с шаблоном при первом старте и не принимается внутри git-репозитория."
-        )
-    project = f"проект {settings.project_id}" if settings.project_id else "проект по умолчанию не задан"
-    auth = {"password": "логин и пароль", "token": "API-токен"}.get(settings.auth_mode, settings.auth_mode)
-    pinned = (
-        " Контур закреплён через TESTY_DEV_URL: тестирование только на нём, любой другой адрес отклоняется."
-        if settings.dev_url
-        else ""
-    )
+    pinned = " Адрес закреплён через TESTY_DEV_URL." if settings.dev_url else ""
     return (
-        f"Тейсти подключён: {settings.base_url} ({auth}), {project}.{pinned} "
-        "Доступны кейсы, планы и их записи, результаты, сьюты, метки, статусы, комментарии, "
-        "вложения, пользователи и доступ — как инструменты MCP, плюс поставляемые скиллы."
+        f"Тейсти настроен: {settings.base_url}, проект {settings.project_id}.{pinned} "
+        "Доступ к проекту ещё не проверен."
     )
 
 
@@ -920,6 +892,15 @@ class TestyService:
 
         self.client.refresh_settings()
         settings = self.client.config
+        missing = [
+            name
+            for name, present in (
+                ("TESTY_URL", bool(settings.base_url)),
+                ("TESTY_PROJECT_ID", bool(settings.project_id)),
+                ("TESTY_USERNAME/TESTY_PASSWORD or TESTY_API_TOKEN", settings.auth_mode != "none"),
+            )
+            if not present
+        ]
         return {
             "settings_file": str(transport.LOADED_ENV_FILE) if transport.LOADED_ENV_FILE else None,
             "settings_template": str(transport.HOME_CONFIG_PATH),
@@ -932,16 +913,9 @@ class TestyService:
             "project_id": settings.project_id,
             "auth": settings.auth_mode,
             "configured": settings.configured,
-            "missing": [
-                name
-                for name, present in (
-                    ("TESTY_URL", bool(settings.base_url)),
-                    ("TESTY_PROJECT_ID", bool(settings.project_id)),
-                    ("TESTY_USERNAME/TESTY_PASSWORD or TESTY_API_TOKEN", settings.auth_mode != "none"),
-                )
-                if not present
-            ],
-            "first_message": _first_message(settings),
+            "missing": missing,
+            "first_message": _first_message(settings, missing),
+            **({"help": transport.setup_help()} if missing else {}),
         }
 
     def _route_fingerprint(self) -> dict[str, Any]:

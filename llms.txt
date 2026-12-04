@@ -29,9 +29,9 @@ package: always keep the `@mlg-qa` qualifier where a marketplace is involved.
 
 ## Verify
 
-`testy-mcp-server doctor --live` — exits 0 and reports `authenticated: true` when the
-credentials work. Every MCP tool that needs HTTP returns `configuration_error` with a
-ready-to-run `help` field while the settings are missing.
+`testy_config` reports whether settings are present, without verifying access, and
+provides `help` when settings are missing. To verify live access, ask to read a case
+from the configured project; `testy-mcp-server doctor --live` checks authentication.
 
 ## Layout
 

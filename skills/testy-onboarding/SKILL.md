@@ -1,86 +1,41 @@
 ---
 name: testy-onboarding
-description: 'Shipped by the testy plugin and needs its MCP server. Give a user who has just installed the plugin the starting briefing: whether Testy is connected, the exact steps to connect it when it is not, what the plugin can do, and the one next action. Read-only. Use when a user asks how to start with the testy plugin, what to configure first, why Testy is not connected, or what the plugin is for.'
+description: 'Shipped by the testy plugin and needs its MCP server. Use when someone has installed the Testy plugin and asks what it is for, how to start, which settings to enter, or why the plugin cannot connect. Read-only.'
 compatibility: 'Requires the testy plugin: the testy_config and testy_overview tools of its MCP server.'
 ---
 
-# Testy Onboarding
+# Getting started with Testy
 
-Owns the first-contact briefing for this plugin: connection state, the exact setup steps when Testy is not reachable, a short map of what the plugin does, and one next action. It reports the resolved configuration without exposing values and never writes to Testy; a configuration change belongs to the user, and case work belongs to the other consumer skills.
+Help the user get from installation to a first useful request in chat. Installation gives the assistant Testy tools; it does not give the assistant access to a project.
 
 ## Input
 
-Accept the request as prose and resolve one of two situations from it:
-
-| Situation | What the user said |
-| --- | --- |
-| first contact | they just installed the plugin, ask what to do next, or ask why nothing works |
-| re-orientation | they want the current state, the active profile, or a reminder of the setup steps |
-
-Optional `focus` narrows the answer to one area of the integration (`cases`, `plans`, `results`, `suites`, `attachments`, `access`, `connection`). When the request names no situation, treat it as first contact. Never invent an instance address, a project id, a credential, or a tool; a value the tools do not report is a gap, not a guess.
+Read the request as prose. Identify whether the user wants to get started, fix setup, or understand one area such as cases, plans, or reviews. Use the goal to choose the example, not to infer a project ID, stand, or credential.
 
 ## Testy access
 
-Call `testy_config` first, before any other call. It is read-only, needs no credentials, and returns the resolved connection context: `configured`, `base_url`, `project_id`, `auth`, `missing`, `settings_file`, `settings_template`, `setup_command`, `edit_command`, and a ready `first_message` sentence.
+For an onboarding request, call `testy_config` first. If `configured` is false, relay `help` and stop. Use the path in `help`, which can differ from the default `settings_template`. For users who ask to configure from the terminal, `setup_command` is the command prefix; it needs `--url` and `--project-id`.
 
-- When `configured` is `false`: lead with the `first_message` text, then give the setup steps below, then stop. Do not attempt any Testy call: every one of them fails with `configuration_error`. The user performs the setup, never the agent.
-- When `configured` is `true`: lead with the `first_message` text, then read `testy_overview` once and answer from its groups.
-
-`testy_overview` is the only source for what the plugin can do: it needs no credentials, makes no HTTP request, and is stable between runs. Do not read the repository, the skill files, the manifests, or a `tools/list` dump to answer that question.
-
-Never read `.env`, the home settings file, environment variables, or a credential store, and never echo a secret. Agent-side Testy access is this plugin only; there is no direct HTTP path.
+If configured, call `testy_overview` once. Its `groups` describe the full integration. Use `active_profile` (or `full` if omitted) and, when present, `active_tools` to keep examples within the tools the user can actually call. Neither call checks live access.
 
 ## Workflow
 
-1. Call `testy_config` and keep `configured`, `base_url`, `project_id`, `auth`, `profile`-relevant fields, and `missing`.
-2. Open the answer with `first_message` verbatim. It already states the connection state in one sentence, so the user learns the situation before reading anything else.
-3. When `configured` is `false`, give the setup block from `## Output` and finish. Name the settings file exactly as `settings_template` reports it, name the four keys, and state that the session must be restarted afterwards because a complete configuration is not hot-swapped.
-4. When `configured` is `true`, call `testy_overview` and summarise `groups` as one short block per area, in the order the overview gives them. When `focus` names one area, report only that block.
-5. Report the active profile: `overview.active_profile` when the overview carries it, otherwise `full` — the overview only adds that field for a narrowed profile. `full` exposes the whole catalog, `core` the consumer subset. Under `core`, name an operation outside the profile as unavailable instead of offering a workaround.
-6. Add the write-safety guarantees that apply to what you reported, and the `boundaries` entries when the user asks about limits.
-7. Close with exactly one next action: run the setup for an unconfigured instance, or name the most useful shipped skill for the request — for example `testy-case-search` to find cases, `testy-manual-review` to review one, or `testy-capabilities` for the full capability list. Never offer several actions at once.
+1. Start with `first_message` verbatim. For a new user, explain the purpose in one sentence: the plugin lets them ask the assistant to work with their Testy project from chat.
+2. If unconfigured, give `help` verbatim. It names the file, explains what to enter and why, and ends with a first read-only request to check access. Do not repeat the settings or ask for credentials.
+3. If configured, give up to two examples of useful tasks supported by the active profile, tailored to the request. For a first visit, use concrete actions: find cases by label, see what is in a test plan, or review a case the user links. Mention the profile in plain language: `full` is the complete tool catalog; `core` keeps the tools for everyday QA work. Explain write safeguards only if relevant to the task.
+4. End the configured branch with one ready-to-send prompt. If the user has no task in mind, use «Покажи один тест-кейс из моего проекта в Тейсти». If they have a task, pick a read-only first step towards it. Give the prompt rather than running it.
 
 ## Output
 
-The answer is prose **in Russian** (the plugin ships its user-facing output in Russian), in this order:
-
-1. the `first_message` sentence, verbatim;
-2. for an unconfigured instance, this block, with the paths the tools reported; `testy_config`
-   publishes `edit_command`, so name that command verbatim when it is present:
-
-```
-Подключение Тейсти:
-1. Откройте <settings_template> в любом редакторе — файл создаётся с шаблоном при первом старте, права 0600.
-2. Заполните TESTY_URL (адрес стенда), TESTY_PROJECT_ID и либо TESTY_USERNAME с TESTY_PASSWORD,
-   либо TESTY_API_TOKEN вместо пары.
-3. Если задан TESTY_DEV_URL, он перекрывает TESTY_URL и удерживает плагин только на этом контуре.
-4. Перезапустите сессию и проверьте через testy_config.
-Проектный .env в рабочем каталоге тоже подходит и сохраняет репозитории изолированными.
-```
-
-3. for a configured instance, one short block per area from `testy_overview.groups`, then the profile line;
-4. the write-safety bullets that apply and, when asked, the relevant boundaries;
-5. one next action.
-
-When a host needs a machine-readable envelope, append:
-
-```
-{"configured": true, "base_url": "<url>", "project_id": 13, "auth": "password|token|none", "profile": "<overview.active_profile, else full>", "missing": [], "next_action": "<one action>"}
-```
+Reply in Russian: status, then purpose and setup or a short description of useful tasks, then the first request. For a narrow question, keep only the parts that answer it. Send users who ask for the full catalog to `testy-capabilities`.
 
 ## Rules
 
-- Never write, create, modify, or delete a Testy object: this skill is read-only.
-- Never run, simulate, or rephrase the setup command as something the agent executes: the user runs it.
-- Never expose a credential value, a settings-file secret, an environment variable, or a token, and never read those files.
-- Never answer the capability question from memory, from the repository, or from a partial `tools/list`: `testy_overview` is the single source.
-- Never invent an instance, a project id, a profile, or a tool name; when a value is absent, say it is missing.
-- Never insist on the setup text after the first turn of an already-configured session, and never repeat the briefing when the user asks an ordinary Testy question.
-- Never claim an operation the overview does not list, and never offer a direct HTTP call as a fallback.
+- This skill is read-only. The user edits settings; the assistant does not run setup or read settings files, `.env`, environment variables, or credential stores.
+- Keep Testy access inside MCP. Do not invent operations, bypass the active profile, expose credentials, or claim access based on `configured` alone.
+- For ordinary Testy work, skip this skill and follow the requested workflow, including the server's first-turn config check when applicable.
 
 ## Related Sources
 
-- `testy-capabilities` — the full capability answer once the user moves past the briefing.
-- `testy-case-search` — the concrete first case lookup for a configured instance.
-- `testy-case-contract` — the canonical meaning of case fields, labels, and links.
-- `README.md` (repository) — the human install and update flow.
+- `testy-capabilities` for the full list of operations.
+- `testy-case-search` to find cases; `testy-manual-review` to review one.

@@ -312,7 +312,7 @@ def test_doctor_live_check_reports_the_failure_without_credentials(monkeypatch, 
     assert code == 1
     assert payload["live"]["ok"] is False
     assert payload["live"]["code"] == "configuration_error"
-    assert "откройте файл настроек" in payload["live"]["help"]
+    assert str(tmp_path / "missing.env") in payload["live"]["help"]
 
 
 def test_doctor_live_check_reports_the_account_without_secrets(monkeypatch, capsys, tmp_path):
@@ -354,11 +354,9 @@ def test_configuration_error_carries_actionable_setup_help(monkeypatch, tmp_path
         client.base_url
 
     help_text = missing.value.data["help"]
-    assert "откройте файл настроек" in help_text
-    assert "testy-mcp-server settings" in help_text
-    assert "doctor --live" in help_text
-    assert str(transport.HOME_CONFIG_PATH) in help_text
-    assert "--token-stdin" in help_text
+    assert str(tmp_path / "missing.env") in help_text
+    assert "TESTY_URL" in help_text and "TESTY_PROJECT_ID" in help_text
+    assert "перезапустите сессию" in help_text
 
 
 def test_testy_config_names_the_setup_command_and_the_auth_mode(monkeypatch, tmp_path):
@@ -565,16 +563,12 @@ def test_doctor_publishes_an_edit_command(monkeypatch, capsys, tmp_path):
     assert payload["settings_file"] == str(settings)
 
 
-def test_configuration_help_offers_the_settings_file_first(monkeypatch, tmp_path):
-    """Ошибка настройки предлагает править файл, а не только запускать configure"""
+def test_configuration_help_uses_default_settings_file_without_override(monkeypatch, tmp_path):
+    monkeypatch.delenv("TESTY_ENV_FILE", raising=False)
+    path = tmp_path / "home" / "plugin.env"
+    monkeypatch.setattr(transport, "HOME_CONFIG_PATH", path)
 
-    monkeypatch.setattr(transport, "HOME_CONFIG_PATH", tmp_path / "home" / "plugin.env")
-
-    help_text = transport.setup_help()
-
-    assert "откройте файл настроек" in help_text
-    assert "testy-mcp-server settings" in help_text
-    assert ".env" in help_text
+    assert str(path) in transport.setup_help()
 
 
 def test_settings_print_redacts_secrets_but_keeps_the_layout(tmp_path):

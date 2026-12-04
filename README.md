@@ -102,7 +102,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 the unrelated npm package `testy@0.0.8`, and `omp plugin doctor` then reports `No omp
 manifest (not an omp plugin)`: the skills and the MCP server never load. Always keep the
 marketplace qualifier, and check the installed version with `omp plugin list` — it must
-show `testy@mlg-qa (0.2.92)`.
+show `testy@mlg-qa (0.2.93)`.
 
 ### Written by hand, without a plugin
 
@@ -130,9 +130,11 @@ configuration.
 
 ## Configure
 
-The server starts without credentials: the handshake succeeds, `testy_config` answers,
-and every call that needs HTTP returns `configuration_error` with a ready-to-run
-`help`. Nothing else breaks.
+The plugin lets you work with your Testy project from chat: find cases, see what is
+in a test plan, or ask the assistant to review a case. Installing the plugin adds the
+tools, but you still need to tell them which instance, project, and account to use.
+After setup, ask: “Show me one test case from my Testy project.” `testy_config` only
+checks whether settings are present; a successful read verifies access to the project.
 
 Claude Code asks for values itself (`userConfig` in `.claude-plugin/plugin.json`,
 secrets in its credential store). Gemini CLI fills declared `settings`. Both expose the
@@ -153,9 +155,12 @@ TESTY_USERNAME=qa
 TESTY_PASSWORD=secret
 ```
 
-Use `TESTY_API_TOKEN` instead of `TESTY_USERNAME`/`TESTY_PASSWORD` for a token-based
-instance. Other keys (`TESTY_ENV_FILE`, `TESTY_MCP_PROFILE`, `TESTY_VERIFY_SSL`,
-`TESTY_API_TIMEOUT`, `TESTY_PAGE_SIZE`, `TESTY_REVIEW_CALIBRATION`) are optional, and a
+`TESTY_URL` is the base address you open in your browser, without a project path.
+`TESTY_PROJECT_ID` is the number after `/projects/` in the project link; it selects the
+default project. Use the login and password for your Testy account, or set
+`TESTY_API_TOKEN` instead. Enter the secret in the settings, not in chat. Other keys
+(`TESTY_ENV_FILE`, `TESTY_MCP_PROFILE`, `TESTY_VERIFY_SSL`, `TESTY_API_TIMEOUT`,
+`TESTY_PAGE_SIZE`, `TESTY_REVIEW_CALIBRATION`) are optional, and a
 hand-kept key survives every later write.
 
 **Pin the contour.** `TESTY_DEV_URL` overrides `TESTY_URL` and holds the plugin on one
@@ -191,7 +196,7 @@ environment overrides any file.
 
 | Skill | Purpose |
 |---|---|
-| `testy-onboarding` | Brief a user who just installed the plugin: connection state, the exact setup steps when Testy is not reachable, a short map of what the plugin does, the active profile, and one next action. Read-only |
+| `testy-onboarding` | Explains what the plugin is for, where to get the settings, and what to ask in chat to get started. Read-only |
 | `testy-autotest-metadata` | Bind one case to its autotest: `auto_name` plus project-scoped lifecycle labels resolved against the full label dictionary, and on explicit request `manual_unreviewed` → `reviewed`. One verified write via `testy_autotest_metadata_sync` |
 | `testy-manual-review` | Review manual plan-test records or testcases: completeness, design techniques, duplicates, analogues, an interactive list of fixes. An external rules directory supplies project calibration without a release. Case labels are reported as-is; the codebase is not touched |
 | `testy-case-search` | Find cases by mode (`manual`/`auto`) or by a project label; optional code-binding cross-check through `scripts/case_bindings.py` when the marker name is confirmed |
@@ -283,7 +288,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.92`, package version — `0.2.54`.
+Current release: plugin version — `0.2.93`, package version — `0.2.55`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

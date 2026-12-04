@@ -34,15 +34,13 @@ INSTRUCTIONS = (
     "LANGUAGE: every user-facing sentence you write for this plugin is Russian. Tool payloads, identifiers, field "
     "names, commands, paths and tool results stay as they are; only your prose is Russian. The `first_message` and "
     "`help` values already come in Russian, so relay them verbatim instead of translating or paraphrasing them. "
-    "SETUP, FIRST MESSAGE: on the first user turn of a session, call `testy_config` before anything else. When it "
-    "reports `configured: false`, open your reply with its `first_message` value verbatim, then give the exact steps "
-    "from `help`: open the settings file, fill TESTY_URL, TESTY_PROJECT_ID, TESTY_USERNAME and TESTY_PASSWORD (or "
-    "TESTY_API_TOKEN), restart the session. Name the plugin in one line: it exposes Testy cases, plans and their "
-    "records, results, suites, labels, statuses, comments, attachments, users and access as MCP tools, plus the "
-    "shipped skills. When it reports `configured: true`, open with one line naming the instance, the project and the "
-    "tool profile, then answer the actual request; do not repeat the setup text on later turns. "
-    "When any tool returns configuration_error, relay the `help` field to the user verbatim and stop: the user runs "
-    "the setup command, not the agent. "
+    "SETUP, FIRST MESSAGE: on the first user turn about Testy, call `testy_config` first. Open with its "
+    "`first_message` verbatim. If `configured` is false, briefly explain what the plugin is for when the user "
+    "is getting started, relay `help` verbatim, and stop. If `configured` is true, answer the actual request. "
+    "For onboarding, follow `testy-onboarding`; don't give a tour on ordinary Testy requests. A complete "
+    "configuration is not proof of live access: confirm access only after a successful live read. "
+    "When a configuration_error includes a `help` field, relay it verbatim and stop. The user changes the "
+    "settings, not the agent. "
     "Safety rules: never replace plan membership when asked to add cases; "
     "read the current resource before every write; for plan membership writes pass its complete case ID snapshot; "
     "verify every write by "
@@ -1007,14 +1005,11 @@ def tool_definitions() -> list[types.Tool]:
         _tool(
             "testy_config",
             (
-                "Return the resolved non-secret Testy configuration: the settings file that supplied values, the "
-                "settings template path, the command that writes it (`setup_command`), the instance base URL, the "
-                "default project id, the active `auth` mode (token, password, or none), whether the integration is "
-                "`configured`, and the `missing` setting names. `setup_command` is runnable verbatim with a shell: "
-                "`uvx --from` only while the package sits next to a `pyproject.toml`, otherwise the installed "
-                "`testy-mcp-server` launcher. Call it before the first Testy call and stop when `configured` is "
-                "false, naming `setup_command` and `settings_template`. After the user configures the instance, "
-                "call it again: a running session picks the new settings up without a restart."
+                "Report the resolved non-secret Testy settings without contacting the instance. `configured` "
+                "means URL, default project ID, and credentials are present; it does not prove access. On the "
+                "first Testy request use `first_message` verbatim. If unconfigured, relay `help` verbatim and "
+                "stop. `settings_file` identifies the loaded file, `settings_template` is the default path, and "
+                "`setup_command` is the configure command prefix, which takes `--url` and `--project-id`."
             ),
             _schema({}),
             read_only=True,
@@ -2559,7 +2554,7 @@ def _run_configure(arguments: argparse.Namespace) -> int:
         config = configure.load_file(path)
         report = configure.describe(config, path=path)
         if arguments.live:
-            report["live"] = configure.live_check(config)
+            report["live"] = configure.live_check(config, path=path)
     finally:
         for name, value in saved.items():
             if value is None:

@@ -294,7 +294,7 @@ def describe(config: TestyConfig, *, path: Path | None = None) -> dict[str, obje
     }
 
 
-def live_check(config: TestyConfig | None = None) -> dict[str, object]:
+def live_check(config: TestyConfig | None = None, *, path: Path | None = None) -> dict[str, object]:
     """Проверяет живую авторизацию одним безопасным чтением или объясняет отказ"""
 
     settings = config or TestyConfig.from_values()
@@ -304,7 +304,7 @@ def live_check(config: TestyConfig | None = None) -> dict[str, object]:
             "code": "configuration_error",
             "message": "Сначала заполните недостающие настройки",
             "missing": missing_fields(settings),
-            "help": transport.setup_help(),
+            "help": transport.setup_help(path),
         }
     try:
         return {"ok": True, **_probe(settings)}
@@ -314,6 +314,8 @@ def live_check(config: TestyConfig | None = None) -> dict[str, object]:
 
 def doctor(*, target: str | None = None, live: bool = False) -> dict[str, object]:
     """Сообщает разрешённую конфигурацию и, по запросу, результат живой проверки"""
+
+    path = None
 
     if target:
         path = _target_path(target)
@@ -325,5 +327,5 @@ def doctor(*, target: str | None = None, live: bool = False) -> dict[str, object
         config = TestyConfig.from_values()
         result = describe(config)
     if live:
-        result["live"] = live_check(config)
+        result["live"] = live_check(config, path=path)
     return result
