@@ -102,7 +102,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 посторонний npm-пакет `testy@0.0.8`, после чего `omp plugin doctor` сообщает `No omp
 manifest (not an omp plugin)`: скиллы и MCP-сервер не подключаются. Квалификатор
 маркетплейса нужен всегда; проверяйте установленную версию через `omp plugin list` —
-там должно быть `testy@mlg-qa (0.2.94)`.
+там должно быть `testy@mlg-qa (0.2.95)`.
 
 ### Рукописная настройка, без плагина
 
@@ -300,7 +300,7 @@ omp -p --auto-approve --cwd . '/skill:testy-create-skill <описание во�
 нормативные правила — в
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Текущий релиз: plugin version — `0.2.94`, package version — `0.2.56`.
+Текущий релиз: plugin version — `0.2.95`, package version — `0.2.56`.
 
 Выпуск: поднять патч плагина (и патч пакета с `uv.lock` для любых изменений в
 `testy-mcp/` вне тестов), добавить запись в `CHANGELOG.md`, пройти

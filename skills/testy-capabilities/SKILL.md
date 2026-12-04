@@ -33,7 +33,7 @@ Read the capabilities with `testy_overview`; it is read-only, idempotent, and ma
 
 ## Workflow
 
-1. Call `testy_config`. Keep `base_url`, `project_id`, `auth`, and the tool profile; never echo a secret.
+1. Call `testy_config`. Keep `base_url`, `project_id`, `auth`, the tool profile, and `access`; never echo a secret.
 2. Call `testy_overview` once. Do not read `README.md`, `AGENTS.md`, `skills/`, the manifests, or a
    `tools/list` dump to answer the question.
 3. Answer from `groups`: one short block per area, each a bullet list of the reported capabilities, in the
@@ -41,8 +41,10 @@ Read the capabilities with `testy_overview`; it is read-only, idempotent, and ma
 4. Add the `write_safety` bullets that apply to what you reported, so the user knows a write is verified and
    which arguments it requires. Add the relevant `boundaries` entries when the question is about limits.
 5. State the active profile from `profiles`/`active_profile`: `full` exposes the whole catalog, `core`
-   exposes the consumer subset and answers `unsupported` for the rest. Name the consumer `skills` when the
-   user asks what the plugin adds beyond raw Testy calls.
+   exposes the consumer subset and answers `unsupported` for the rest. When `access` is `read`, say that
+   the session is read-only: every changing operation is absent from the catalog and refused, and
+   `TESTY_MCP_ACCESS` in the settings file is the switch. Name the consumer `skills` when the user asks
+   what the plugin adds beyond raw Testy calls.
 6. When `testy_config` reported `configured: false`, close with the unconfigured note described in
    `## Testy access` instead of offering to run an operation.
 
@@ -51,7 +53,7 @@ Read the capabilities with `testy_overview`; it is read-only, idempotent, and ma
 A prose answer **in Russian** (the plugin ships its user-facing output in Russian), plus this machine-readable envelope when the host needs one:
 
 ```
-{"capabilities": [{"area": "<area>", "can": ["<capability>"]}], "write_safety": ["<guarantee>"], "boundaries": ["<limit>"], "profile": "full|core", "configured": true, "unsupported": ["<requested operation>"]}
+{"capabilities": [{"area": "<area>", "can": ["<capability>"]}], "write_safety": ["<guarantee>"], "boundaries": ["<limit>"], "profile": "full|core", "access": "read|write", "configured": true, "unsupported": ["<requested operation>"]}
 ```
 
 `unsupported` lists only operations the user asked about and the plugin does not provide; it is empty

@@ -708,6 +708,14 @@ def _validate_tool_catalog(
     for alternatives, requirement in WRITE_WORKFLOW_MARKERS:
         if not any(word in lowered for word in alternatives):
             report.fail("tool-catalog", f"a write workflow must state {requirement}")
+    # A write skill meets a read-only session too: the catalog hides its tools, so an
+    # unstated stop path turns into a guessed workaround. The check is textual because
+    # the mode only exists at runtime.
+    if "testy_mcp_access" not in lowered:
+        report.fail(
+            "tool-catalog",
+            "a write workflow must state the read-only session stop path and name TESTY_MCP_ACCESS",
+        )
     for token in write_tools:
         for argument in SAFETY_ARGUMENTS:
             if argument in catalog_index[token]["required"] and argument not in text:

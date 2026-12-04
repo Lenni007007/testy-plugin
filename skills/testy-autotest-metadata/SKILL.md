@@ -26,6 +26,8 @@ Read the connection context with `testy_config` before the first call. If `confi
 
 There is no fallback transport. When the tool is unavailable, returns `configuration_error`, or fails, report that exact failure immediately and stop: never finish the sync through another tool, another client, or an HTTP call.
 
+When `testy_config` reports `access: read`, the session cannot change Testy: this write is unavailable, the tool is not declared, and a named call answers `read_only`. Say that plainly, name `TESTY_MCP_ACCESS` in the settings file as the switch, and stop; never attempt the write anyway.
+
 Call only `testy_autotest_metadata_sync` with the three inputs. The server owns everything else: the immediate fresh read, the concurrency token, resolution of all three lifecycle roles against the complete project label dictionary, complete label preservation, the single write, and the final comparison.
 
 ### Откат привязки

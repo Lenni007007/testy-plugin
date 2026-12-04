@@ -80,7 +80,7 @@ Accept one case id and one status; refuse the request when either is missing.
 
 ## Testy access
 
-Read the connection context with `testy_config` first. If `configured` is `false`, name the returned `settings_template` and `setup_command` and stop. Never call Testy HTTP endpoints.
+Read the connection context with `testy_config` first. If `configured` is `false`, name the returned `settings_template` and `setup_command` and stop. If `access` is `read`, the session cannot change Testy: report that, name `TESTY_MCP_ACCESS` in the settings file, and stop. Never call Testy HTTP endpoints.
 
 - `testy_fixture_read` — read the current fixture resource;
 - `testy_fixture_op` — set the fixture status in one verified write.
@@ -928,6 +928,18 @@ class DraftGateTests(GateTestCase):
         )
 
         self.assertIn("must state the partial-failure behaviour", self.errors("mcp-extension"))
+
+    def test_draft_blocks_a_write_workflow_without_the_read_only_stop_path(self) -> None:
+        """Скилл записи, не сказавший про режим read, иначе придумает обход"""
+
+        self.build("mcp-extension")
+        self.edit(
+            f"skills/{SKILL_NAME}/SKILL.md",
+            " If `access` is `read`, the session cannot change Testy: report that, name `TESTY_MCP_ACCESS` in the settings file, and stop.",
+            "",
+        )
+
+        self.assertIn("must state the read-only session stop path and name TESTY_MCP_ACCESS", self.errors("mcp-extension"))
 
     def test_draft_blocks_an_unsupported_section(self) -> None:
         self.build("skill-only")

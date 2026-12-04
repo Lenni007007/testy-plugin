@@ -30,8 +30,13 @@ package: always keep the `@mlg-qa` qualifier where a marketplace is involved.
 ## Verify
 
 `testy_config` reports whether settings are present, without verifying access, and
-provides `help` when settings are missing. To verify live access, ask to read a case
-from the configured project; `testy-mcp-server doctor --live` checks authentication.
+provides `help` when settings are missing. It also reports the session `access` mode.
+To verify live access, ask to read a case from the configured project;
+`testy-mcp-server doctor --live` checks authentication.
+
+`TESTY_MCP_ACCESS=read` (or `--access read`) makes the session read-only: only
+`readOnlyHint` tools are declared, and a write tool called by name answers `read_only`
+before any request leaves the process. The default is `write`.
 
 ## Layout
 

@@ -32,6 +32,8 @@ Read the connection context with `testy_config` before the first call. If `confi
 
 There is no fallback transport. When a tool is unavailable or fails, report that exact failure immediately and stop: never close the review through another tool, another client, or an HTTP call.
 
+When `testy_config` reports `access: read`, this session cannot change Testy: closing a review is a write, the tools are not declared, and a named call answers `read_only`. Report that and name `TESTY_MCP_ACCESS` in the settings file as the switch; never attempt the transition anyway.
+
 Call only these tools:
 
 - `testy_case_get` — fresh read of the case; its `version` becomes the `expected_version` of the write.
