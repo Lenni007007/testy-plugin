@@ -77,14 +77,18 @@ LIFECYCLE_ROLE_ALIASES: dict[str, tuple[str, ...]] = {
 RECONCILABLE_ERROR_CODES = {"upstream_error", "rate_limited"}
 
 
-def _first_message(settings: transport.TestyConfig, missing: list[str]) -> str:
+def _first_message(settings: transport.TestyConfig, missing: list[str], *, debug_dev: bool) -> str:
     """Отделяет состояние настроек от инструкции по подключению"""
 
     if missing:
         names = ", ".join(missing).replace(" or ", " или ")
         return f"Тейсти ещё не настроен. Проверьте: {names}."
 
-    pinned = " Адрес закреплён через TESTY_DEV_URL." if settings.dev_url else ""
+    if debug_dev and not settings.dev_url:
+        return "Отладка MCP заблокирована: не задан TESTY_DEV_URL. Запросов к рабочему серверу не будет."
+    pinned = " TESTY_DEV_URL: это DEV только для отладки MCP, не источник рабочих кейсов." if settings.dev_url else ""
+    if settings.dev_url and not debug_dev:
+        pinned += " Запросы заблокированы. Проверьте TESTY_URL, уберите TESTY_DEV_URL и перезапустите MCP."
     return (
         f"Тейсти настроен: {settings.base_url}, проект {settings.project_id}.{pinned} "
         "Доступ к проекту ещё не проверен."
@@ -912,12 +916,13 @@ class TestyService:
             "edit_command": f"${{EDITOR:-vi}} {transport.HOME_CONFIG_PATH}",
             "base_url": settings.base_url,
             "pinned_to_dev_url": bool(settings.dev_url),
+            "debug_dev": self.client.debug_dev,
             "project_id": settings.project_id,
             "auth": settings.auth_mode,
             "access": settings.access,
             "configured": settings.configured,
             "missing": missing,
-            "first_message": _first_message(settings, missing),
+            "first_message": _first_message(settings, missing, debug_dev=self.client.debug_dev),
             **({"help": transport.setup_help()} if missing else {}),
         }
 

@@ -49,6 +49,8 @@ It prints `{"status": "ready", "tools": [{"name": ..., "description": ..., "requ
 
 The authored skill itself never calls Testy directly. It reaches Testy only through the plugin's MCP tools and reads its connection context with `testy_config`.
 
+If `testy_config` reports `access: read`, stop before any write, including a reversible smoke write. Tell the user that `TESTY_MCP_ACCESS` controls access; do not override it to run a write. The smoke runner uses `--debug-dev` and needs a separate `TESTY_DEV_URL`. Never substitute production credentials or a production case for a missing debug target.
+
 ## Workflow
 
 1. Read `AGENTS.md` and `references/skill_authoring_standard.md`. Accept the request, resolve the name, the inputs, the result, and the read/write nature. Refuse `duplicate_owner` when `skills/<name>/` exists.

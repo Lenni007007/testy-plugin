@@ -551,7 +551,7 @@ def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
     monkeypatch.setenv("TESTY_PASSWORD", "secret")
 
     settings = transport_module.TestyConfig.from_env()
-    service = service_module.TestyService(type("Client", (), {"config": settings, "refresh_settings": lambda _: None})())
+    service = service_module.TestyService(transport_module.TestyClient(settings))
 
     payload = service.config()
     assert payload == {
@@ -561,6 +561,7 @@ def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
         "edit_command": f"${{EDITOR:-vi}} {tmp_path / 'home' / 'plugin.env'}",
         "base_url": "https://testy.example",
         "pinned_to_dev_url": False,
+        "debug_dev": False,
         "project_id": 13,
         "auth": "password",
         "access": "write",
@@ -592,6 +593,82 @@ def test_dev_url_wins_over_the_url_of_another_contour(monkeypatch):
     assert "https://dev.example" in message
     assert "https://prod.example" not in message
     assert "TESTY_DEV_URL" in message
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+@pytest.mark.parametrize("pinned,debug", [(True, False), (False, True)])
+def test_wrong_contour_stops_before_authentication(method, pinned, debug):
+    values = {"TESTY_URL": "https://prod.example", "TESTY_USERNAME": "qa", "TESTY_PASSWORD": "private"}
+    if pinned:
+        values["TESTY_DEV_URL"] = "https://dev.example"
+    session = ProbeSession()
+    client = transport_module.TestyClient(transport_module.TestyConfig.from_mapping(values.get), session, debug_dev=debug)
+    with pytest.raises(transport_module.TestyError) as failure:
+        client.request(method, "/api/v2/cases/", operation="case_list" if method == "GET" else "case_create")
+    assert failure.value.code == "configuration_error"
+    assert "TESTY_DEV_URL" in str(failure.value)
+    assert session.calls == []
+
+
+@pytest.mark.parametrize("debug,host", [(False, "prod"), (True, "dev")])
+def test_requests_use_only_the_selected_instance(debug, host):
+    values = {"TESTY_URL": "https://prod.example", "TESTY_API_TOKEN": "private"}
+    if debug:
+        values["TESTY_DEV_URL"] = "https://dev.example"
+    session = ProbeSession()
+    client = transport_module.TestyClient(transport_module.TestyConfig.from_mapping(values.get), session, debug_dev=debug)
+    client.request("GET", "/api/v2/cases/1/", operation="case_get")
+    assert session.calls == [("GET", f"https://{host}.example/api/v2/cases/1/")]
+
+
+def test_debug_session_does_not_follow_redirects_or_override_read_only():
+    class RedirectSession(ProbeSession):
+        def request(self, method, url, **kwargs):
+            assert kwargs["allow_redirects"] is False
+            return super().request(method, url, **kwargs)
+
+    values = {"TESTY_DEV_URL": "https://dev.example", "TESTY_API_TOKEN": "private", "TESTY_MCP_ACCESS": "read"}
+    session = RedirectSession([ProbeResponse(status_code=307)])
+    client = transport_module.TestyClient(transport_module.TestyConfig.from_mapping(values.get), session, debug_dev=True)
+    with pytest.raises(transport_module.TestyError) as failure:
+        client.request("GET", "/api/v2/cases/1/", operation="case_get")
+    assert failure.value.code == "configuration_error"
+    with pytest.raises(transport_module.TestyError) as failure:
+        client.request("POST", "/api/v2/cases/", operation="case_create")
+    assert failure.value.code == "read_only"
+    assert len(session.calls) == 1
+
+
+def test_python_client_preserves_inherited_dev_pin(monkeypatch):
+    monkeypatch.setenv("TESTY_DEV_URL", "https://dev.example")
+    env = {"TESTY_ENV_FILE": "/nonexistent/testy-missing.env", "TESTY_URL": "https://prod.example",
+           "TESTY_PROJECT_ID": "13", "TESTY_API_TOKEN": "private"}
+    with McpClient(env=env) as client:
+        config = client.config()
+        assert config["pinned_to_dev_url"] and not config["debug_dev"]
+        assert "только для отладки" in config["first_message"]
+        assert "заблокированы" in config["first_message"]
+        with pytest.raises(McpError) as failure:
+            client.call_tool("testy_case_get", {"case_id": 1})
+        assert failure.value.code == "configuration_error"
+
+
+def test_debug_stdio_requires_pin_even_when_prod_is_configured():
+    args = ["-m", "testy_mcp.server", "--debug-dev"]
+    env = profile_env(TESTY_URL="https://prod.example", TESTY_PROJECT_ID="13", TESTY_API_TOKEN="private")
+    _, result = stdio_probe(env, args, ("testy_case_get", {"case_id": 1}))
+    assert result.structured_content["code"] == "configuration_error"
+    assert "TESTY_DEV_URL" in result.structured_content["message"]
+    env["TESTY_DEV_URL"] = "https://dev.example"
+    _, result = stdio_probe(env, args, ("testy_config", {}))
+    config = result.structured_content["data"]
+    assert config["debug_dev"] and config["pinned_to_dev_url"]
+    assert config["base_url"] == "https://dev.example"
+
+
+def test_debug_flag_does_not_run_a_production_doctor():
+    with pytest.raises(SystemExit, match="only valid for an MCP server session"):
+        server_module.main_sync(["--debug-dev", "doctor", "--live"])
 
 
 def test_a_pinned_dev_url_rejects_every_other_host(monkeypatch):
@@ -650,7 +727,7 @@ def test_config_publishes_the_edit_command_for_the_settings_file(monkeypatch, tm
     monkeypatch.setattr(transport_module, "HOME_CONFIG_PATH", tmp_path / "home" / "plugin.env")
 
     payload = service_module.TestyService(
-        type("Client", (), {"config": transport_module.TestyConfig.from_values(), "refresh_settings": lambda _: None})()
+        transport_module.TestyClient(transport_module.TestyConfig.from_values())
     ).config()
 
     assert payload["edit_command"] == f"${{EDITOR:-vi}} {tmp_path / 'home' / 'plugin.env'}"
@@ -666,7 +743,7 @@ def test_config_reports_an_unauthenticated_instance_as_unconfigured(monkeypatch,
         monkeypatch.delenv(name, raising=False)
 
     settings = transport_module.TestyConfig.from_env()
-    client = type("Client", (), {"config": settings, "refresh_settings": lambda _: None})()
+    client = transport_module.TestyClient(settings)
     payload = service_module.TestyService(client).config()
 
     assert payload["configured"] is False

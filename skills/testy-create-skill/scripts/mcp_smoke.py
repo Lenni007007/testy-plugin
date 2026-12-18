@@ -589,7 +589,7 @@ async def run_smoke(options: argparse.Namespace) -> dict[str, Any]:
         result["errors"] = error.errors or [error.message]
         return result
     child_env = smoke_environment({**os.environ, ENV_FILE_NAME: str(settings_path)})
-    params = StdioServerParameters(command=sys.executable, args=["-m", "testy_mcp.server"], env=child_env)
+    params = StdioServerParameters(command=sys.executable, args=["-m", "testy_mcp.server", "--debug-dev"], env=child_env)
     failure: SmokeError | None = None
     try:
         async with (

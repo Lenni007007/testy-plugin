@@ -103,7 +103,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 the unrelated npm package `testy@0.0.8`, and `omp plugin doctor` then reports `No omp
 manifest (not an omp plugin)`: the skills and the MCP server never load. Always keep the
 marketplace qualifier, and check the installed version with `omp plugin list` — it must
-show `testy@mlg-qa (0.2.97)`.
+show `testy@mlg-qa (0.2.98)`.
 
 ### Written by hand, without a plugin
 
@@ -166,12 +166,19 @@ hand-kept key survives every later write. `TESTY_LOG_LEVEL` sets the stderr diag
 level (`WARNING` by default): the plugin writes operation, duration, status, and attempt
 count there, never a URL, an argument, or a token.
 
-**Pin the contour.** `TESTY_DEV_URL` overrides `TESTY_URL` and holds the plugin on one
-stand: while it is set, every request to any other host — another scheme, port, or a
-lookalike name — fails with `configuration_error` before it leaves the process. A checkout
-that may be tested only against one contour sets this key, so a stale `TESTY_URL` can
-never route plugin testing onto production. Leave it empty to keep the plain `TESTY_URL`
-behaviour.
+**Work and debugging.** For real cases set `TESTY_URL` to your production Testy instance
+and leave `TESTY_DEV_URL` unset. Check the instance and project in `testy_config`;
+the environment of the application being tested does not select Testy. A DEV pin
+blocks ordinary MCP requests before login rather than silently switching hosts.
+If you previously set both addresses, verify the production account, move the DEV
+pin and its credentials into a separate file outside the repository, remove the pin
+from the working settings and inherited environment, then restart MCP.
+
+For debugging only, start `testy-mcp-server --debug-dev` with `TESTY_ENV_FILE` pointing
+at that separate file and `TESTY_DEV_URL` set there. The server requires the pin,
+rejects other hosts and redirects, and never falls back to `TESTY_URL`. Local help
+and `testy_config` remain available; `debug_dev` and `pinned_to_dev_url` must both be
+false for ordinary work. The server cannot tell which deployment a URL names.
 
 **Project `.env`.** A `.env` in the working directory (or any parent) configures that
 repository without touching the home file — useful when projects point at different
@@ -284,7 +291,7 @@ linting, `mypy` over the transport and the server, and the package suite with
 `--cov-fail-under=80` — on push to `main` and on pull requests. See `CONTRIBUTING.md` for the
 local loop and `SECURITY.md` for the reporting path.
 
-Live surface check (needs reachable Testy):
+Live surface check (starts `--debug-dev`, requires a reachable `TESTY_DEV_URL`):
 
 ```bash
 uv run --project testy-mcp python skills/testy-create-skill/scripts/mcp_smoke.py --repo-root .
@@ -302,7 +309,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.97`, package version — `0.2.58`.
+Current release: plugin version — `0.2.98`, package version — `0.2.59`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

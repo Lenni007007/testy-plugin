@@ -57,6 +57,8 @@ before any request leaves the process. The default is `write`.
 ## Configure
 
 Edit `~/.config/testy/plugin.env` (mode `0600`, created with a template on first start):
-`TESTY_DEV_URL` (optional pin; while set, every other host is rejected), `TESTY_URL`,
+`TESTY_URL` (production for ordinary work; no `TESTY_DEV_URL`),
 `TESTY_PROJECT_ID`, and `TESTY_USERNAME` + `TESTY_PASSWORD` or `TESTY_API_TOKEN`.
 `testy-mcp-server settings` opens that file in `$EDITOR`.
+Stop ordinary work if `testy_config` reports `debug_dev` or `pinned_to_dev_url`.
+Only MCP debugging uses `--debug-dev` with `TESTY_DEV_URL` in a separate settings file.

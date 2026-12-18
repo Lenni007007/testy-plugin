@@ -1,6 +1,6 @@
 {
   "name": "testy",
-  "version": "0.2.97",
+  "version": "0.2.98",
   "description": "Testy MCP server + Testy-specific autonomous skills",
   "mcpServers": {
     "api": {
@@ -21,7 +21,7 @@
     },
     {
       "name": "Testy dev URL",
-      "description": "Optional. While set, it overrides Testy URL and every request to another host is rejected, so testing cannot reach another contour.",
+      "description": "Leave empty for normal work. Only a separate --debug-dev MCP session can use this pin.",
       "envVar": "TESTY_DEV_URL"
     },
     {

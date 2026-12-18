@@ -1,6 +1,6 @@
 {
   "name": "testy",
-  "version": "0.2.97",
+  "version": "0.2.98",
   "description": "Testy MCP server + Testy-specific autonomous skills",
   "author": {
     "name": "Gregory Shayahmetov"
@@ -18,7 +18,7 @@
     "testy_dev_url": {
       "type": "string",
       "title": "Testy dev URL (pins the contour)",
-      "description": "Optional. While set, it overrides Testy URL and every request to another host is rejected, so testing cannot reach another contour (for example production).",
+      "description": "Leave empty for normal work. Only a separate --debug-dev MCP session can use this pin.",
       "required": false
     },
     "testy_url": {

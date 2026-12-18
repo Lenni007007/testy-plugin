@@ -254,7 +254,7 @@ def ensure_settings_file(target: str | None = None) -> tuple[Path, bool]:
 def _probe(config: TestyConfig) -> dict[str, object]:
     """Проверяет живую авторизацию одним безопасным чтением"""
 
-    client = TestyClient(config)
+    client = TestyClient(config, debug_dev=bool(config.dev_url))
     try:
         client.authenticate()
         payload = client.request("GET", EPs.users_me, operation=PROBE_OPERATION)

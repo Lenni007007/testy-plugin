@@ -54,8 +54,8 @@ SETTINGS_HEADER = (
 SETTINGS_HELP = {
     "TESTY_URL": "# Адрес Тейсти, который вы открываете в браузере, без пути к проекту.",
     "TESTY_DEV_URL": (
-        "# Необязательно. Закрепляет один контур и заменяет TESTY_URL: пока значение задано,\n"
-        "# запрос на любой другой хост отклоняется до выхода из процесса."
+        "# Только для отладки MCP с --debug-dev. Закрепляет один контур и заменяет TESTY_URL.\n"
+        "# Для обычной работы оставьте пустым: иначе запросы MCP заблокированы."
     ),
     "TESTY_PROJECT_ID": "# Проект по умолчанию: число после /projects/ в ссылке на нужный проект.",
     "TESTY_USERNAME": "# Логин и пароль от Тейсти. Нужны оба. Вместо пары можно задать TESTY_API_TOKEN.",
@@ -164,7 +164,7 @@ def setup_help(path: Path | None = None) -> str:
         f"1. Откройте файл настроек `{path}` в редакторе. Если файла нет, создайте его вне репозитория.\n"
         "2. Проверьте три вещи:\n"
         "   - `TESTY_URL`: адрес Тейсти, который вы открываете в браузере, без пути к проекту. "
-        "Если задан `TESTY_DEV_URL`, плагин использует только этот адрес.\n"
+        "Для работы оставьте `TESTY_DEV_URL` пустым. Для отладки укажите его и запустите MCP с `--debug-dev`.\n"
         "   - `TESTY_PROJECT_ID`: число после `/projects/` в ссылке на нужный проект. "
         "Плагин будет использовать этот проект по умолчанию.\n"
         "   - `TESTY_USERNAME` и `TESTY_PASSWORD`: логин и пароль от Тейсти. "
@@ -557,10 +557,13 @@ def retry_delay(attempt: int, response: Any = None) -> float:
 class TestyClient:
     """Управляет HTTP-сессией, авторизацией и обработкой ответов Testy"""
 
-    def __init__(self, config: TestyConfig | None = None, session: Session | None = None) -> None:
+    def __init__(
+        self, config: TestyConfig | None = None, session: Session | None = None, *, debug_dev: bool = False
+    ) -> None:
         """Создаёт HTTP-клиент с конфигурацией из окружения и собственной сессией"""
 
         self.config = config or TestyConfig.from_env()
+        self.debug_dev = debug_dev
         # An explicit config belongs to the caller and stays fixed. One taken from the
         # files is refreshed while it is incomplete, so a user who runs `configure`
         # in another terminal does not have to restart the MCP session.
@@ -685,6 +688,18 @@ class TestyClient:
     ) -> Any:
         """Выполняет HTTP-запрос и нормализует транспортные ошибки"""
 
+        if self.config.dev_url and not self.debug_dev:
+            raise TestyError(
+                "configuration_error",
+                "TESTY_DEV_URL закрепляет DEV. Для рабочих запросов проверьте TESTY_URL, "
+                "снимите закрепление DEV и перезапустите MCP.",
+                operation=operation,
+            )
+        if self.debug_dev and not self.config.dev_url:
+            raise TestyError(
+                "configuration_error", "Для --debug-dev нужен TESTY_DEV_URL. Запрос к TESTY_URL запрещён.",
+                operation=operation,
+            )
         headers = self.headers if include_auth else {}
         mutating = _is_mutation(method, operation)
         if mutating and not self.config.writes_allowed:
@@ -711,6 +726,7 @@ class TestyClient:
                     headers=headers or None,
                     timeout=self.config.timeout,
                     verify=self.config.verify_ssl,
+                    allow_redirects=not self.debug_dev,
                 )
             except requests.Timeout as exc:
                 if not more:
@@ -746,6 +762,8 @@ class TestyClient:
                 continue
             break
         assert response is not None
+        if self.debug_dev and 300 <= response.status_code < 400:
+            raise TestyError("configuration_error", "Перенаправление при отладке DEV запрещено.", operation=operation)
         if not response.ok:
             status = response.status_code
             if status in {400, 422}:

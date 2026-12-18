@@ -26,8 +26,10 @@ a new release, never by republishing the same version.
 - `TESTY_MCP_ACCESS=read` is enforced in the transport, not in prompt text: the catalog
   declares only `readOnlyHint` tools, a write tool called by name answers `read_only`, and a
   mutating request is refused before it leaves the process.
-- `TESTY_DEV_URL` pins the plugin to one stand: while it is set, a request to any other host is
-  rejected before it is sent.
+- Ordinary MCP traffic uses `TESTY_URL` and stops if `TESTY_DEV_URL` is set. Debug MCP
+  requires both `--debug-dev` and `TESTY_DEV_URL`. The pin blocks other origins and
+  redirects. Explicit CLI diagnostics (`doctor --live`, `configure --live`) probe the
+  configured instance, respecting its pin. Operators must verify the actual host.
 - Attachment binaries are described, never downloaded.
 - Diagnostics go to stderr and contain the operation name, duration, status code, and attempt
   count — no URL, no request body, no cookie, no token.

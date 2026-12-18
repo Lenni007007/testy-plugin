@@ -41,7 +41,10 @@ INSTRUCTIONS = (
     "`help` values already come in Russian, so relay them verbatim instead of translating or paraphrasing them. "
     "SETUP, FIRST MESSAGE: on the first user turn about Testy, call `testy_config` first. Open with its "
     "`first_message` verbatim. If `configured` is false, briefly explain what the plugin is for when the user "
-    "is getting started, relay `help` verbatim, and stop. If `configured` is true, answer the actual request. "
+    "is getting started, relay `help` verbatim, and stop. Check `pinned_to_dev_url` and `debug_dev` before "
+    "using Testy data. If either is true, stop ordinary work: DEV is only for explicit MCP debugging, never "
+    "evidence about production cases. Never switch instances or reuse case IDs across instances. "
+    "Otherwise verify the intended working instance and project; the application under test may use a different stand. "
     "For onboarding, follow `testy-onboarding`; don't give a tour on ordinary Testy requests. A complete "
     "configuration is not proof of live access: confirm access only after a successful live read. "
     "When a configuration_error includes a `help` field, relay it verbatim and stop. The user changes the "
@@ -1106,7 +1109,8 @@ def tool_definitions() -> tuple[types.Tool, ...]:
             "testy_config",
             (
                 "Report the resolved non-secret Testy settings without contacting the instance. `configured` "
-                "means URL, default project ID, and credentials are present; it does not prove access. On the "
+                "means URL, default project ID, and credentials are present; it does not prove access. "
+                "A DEV pin or debug_dev means stop ordinary work. Only explicit MCP debugging uses both. On the "
                 "first Testy request use `first_message` verbatim. If unconfigured, relay `help` verbatim and "
                 "stop. `settings_file` identifies the loaded file, `settings_template` is the default path, and "
                 "`setup_command` is the configure command prefix, which takes `--url` and `--project-id`. "
@@ -2679,6 +2683,9 @@ def _cli_parser() -> argparse.ArgumentParser:
         help="Print the installed package version and exit without starting an MCP session",
     )
     parser.add_argument(
+        "--debug-dev", action="store_true", help="Debug MCP only against TESTY_DEV_URL; never fall back to TESTY_URL",
+    )
+    parser.add_argument(
         "--profile",
         choices=list(PROFILES),
         default=None,
@@ -2700,7 +2707,7 @@ def _cli_parser() -> argparse.ArgumentParser:
     settings.add_argument(
         "--dev-url",
         default=None,
-        help="Pin the plugin to one stand: this URL wins over --url and every other host is rejected",
+        help="Pin a separate debug settings file to DEV. MCP data requests then require --debug-dev",
     )
     settings.add_argument("--project-id", required=True, help="Default Testy project id")
     settings.add_argument("--username", default=None, help="Testy login; the password comes from the environment or a prompt")
@@ -2935,10 +2942,13 @@ def _entry_access(cli_access: str | None) -> str:
     return access
 
 
-async def main(profile: str | None = None, access: str | None = None) -> None:
+async def main(profile: str | None = None, access: str | None = None, *, debug_dev: bool = False) -> None:
     """Запускает MCP-сервер поверх стандартных потоков процесса"""
 
-    server = build_server(profile=_entry_profile(profile), access=_entry_access(access))
+    def service_factory() -> TestyService:
+        return TestyService(transport.TestyClient(debug_dev=debug_dev))
+
+    server = build_server(service_factory, profile=_entry_profile(profile), access=_entry_access(access))
     async with stdio.stdio_server() as (read_stream, write_stream):
         await server.run(read_stream, write_stream, server.create_initialization_options())
 
@@ -2948,8 +2958,10 @@ def main_sync(argv: list[str] | None = None) -> None:
 
     arguments = _cli_parser().parse_args(sys.argv[1:] if argv is None else argv)
     if arguments.command is not None:
+        if arguments.debug_dev:
+            raise SystemExit("--debug-dev is only valid for an MCP server session")
         raise SystemExit(_run_command(arguments))
-    asyncio.run(main(arguments.profile, arguments.access))
+    asyncio.run(main(arguments.profile, arguments.access, debug_dev=arguments.debug_dev))
 
 
 if __name__ == "__main__":

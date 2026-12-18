@@ -435,7 +435,7 @@ def test_testy_config_names_the_setup_command_and_the_auth_mode(monkeypatch, tmp
     monkeypatch.setenv("TESTY_ENV_FILE", str(settings))
     transport.load_project_env()
 
-    client = type("Client", (), {"config": transport.TestyConfig.from_values(), "refresh_settings": lambda _: None})()
+    client = transport.TestyClient(transport.TestyConfig.from_values())
     service = service_module.TestyService(client)
     payload = service.config()
 

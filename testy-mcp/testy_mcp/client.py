@@ -16,6 +16,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 
 TESTY_ENV_NAMES = (
     "TESTY_ENV_FILE",
+    "TESTY_DEV_URL",
     "TESTY_URL",
     "TESTY_PROJECT_ID",
     "TESTY_API_TOKEN",
