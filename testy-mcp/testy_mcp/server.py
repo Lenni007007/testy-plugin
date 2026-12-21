@@ -137,6 +137,8 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset(
         "testy_comment_get",
         "testy_comment_list",
         "testy_comment_update",
+        "testy_account_list",
+        "testy_account_use",
         "testy_config",
         "testy_overview",
         "testy_label_get",
@@ -1106,6 +1108,17 @@ def tool_definitions() -> tuple[types.Tool, ...]:
             idempotent=True,
         ),
         _tool(
+            "testy_account_list",
+            "List configured account aliases and non-secret connection details without network calls.",
+            _schema({}), read_only=True, idempotent=True,
+        ),
+        _tool(
+            "testy_account_use",
+            "Switch the current session to an account alias. Credentials are never accepted as arguments.",
+            _schema({"alias": {"type": "string"}, "persist": {"type": "boolean"}}, ["alias"]),
+            read_only=True, idempotent=True,
+        ),
+        _tool(
             "testy_config",
             (
                 "Report the resolved non-secret Testy settings without contacting the instance. `configured` "
@@ -2021,6 +2034,7 @@ def _success(
         project_id = _configured_project_id(service)
     meta = {
         "project_id": project_id,
+        "account": getattr(getattr(getattr(service, "client", None), "config", None), "account", None),
         "source": "live",
         "next_page": data.get("next_page") if isinstance(data, dict) else None,
     }
@@ -2185,6 +2199,31 @@ def _capabilities(
     return narrowed
 
 
+def _account_use(arguments: dict[str, Any], service: TestyService) -> dict[str, Any]:
+    from testy_mcp import _accounts
+    alias = arguments["alias"]
+    registry = _accounts.load_registry()
+    item = _accounts.lookup(registry, alias)
+    config = _accounts.account_config(item, service.client.config.access)
+    candidate = transport.TestyClient(config, debug_dev=service.client.debug_dev)
+    try:
+        candidate.authenticate()
+        me = candidate.request("GET", "/api/v2/users/me/", operation="account_use")
+        username = me.get("username") if isinstance(me, dict) else None
+        if item.get("username") and username != item["username"]:
+            raise TestyError("verification_failed", f"Account {alias} authenticated as a different username")
+        old = service.client
+        service.client = candidate
+        old.close()
+    except BaseException:
+        candidate.close()
+        raise
+    if arguments.get("persist"):
+        _accounts.set_active(alias)
+    return {"alias": alias, "username": username, "base_url": config.base_url, "project_id": config.project_id,
+            "access": config.access, "persisted": bool(arguments.get("persist"))}
+
+
 def build_server(
     service_factory: Callable[[], TestyService] = TestyService,
     *,
@@ -2195,6 +2234,7 @@ def build_server(
 
     tools = select_tools(profile, access)
     read_only_catalog = {tool.name: bool(tool.annotations and tool.annotations.read_only_hint) for tool in tool_definitions()}
+    read_only_catalog["testy_account_use"] = False
     hidden_by_access = (
         {tool.name for tool in tool_definitions() if not tool.annotations.read_only_hint}
         if access == transport.ACCESS_READ
@@ -2456,6 +2496,8 @@ def build_server(
                 "testy_plan_activity": lambda: service.plan_activity(arguments["plan_id"], statuses_only=arguments.get("statuses_only", False)),
                 "testy_suite_union": lambda: service.suite_union(project_id=arguments.get("project_id"), count_only=arguments.get("count_only", False)),
                 "testy_instance_info": lambda: service.instance_info(),
+                "testy_account_list": lambda: __import__("testy_mcp._accounts", fromlist=["list_accounts"]).list_accounts(),
+                "testy_account_use": lambda: _account_use(arguments, service),
                 "testy_config": lambda: {
                     **service.config(),
                     "access": access,
@@ -2732,6 +2774,32 @@ def _cli_parser() -> argparse.ArgumentParser:
     )
     edit.add_argument("--path", default=None, help="Settings file to create or edit; defaults to the per-user plugin.env")
     edit.add_argument("--print", dest="print_only", action="store_true", help="Print the path and the template instead of opening an editor")
+
+    account = commands.add_parser("account", help="Manage the JSON account registry")
+    account_commands = account.add_subparsers(dest="account_command", required=True)
+    add = account_commands.add_parser("add", help="Create or update an account")
+    add.add_argument("alias")
+    add.add_argument("--url", required=True)
+    add.add_argument("--project-id", required=True)
+    add.add_argument("--username")
+    add.add_argument("--password-stdin", action="store_true")
+    add.add_argument("--token-stdin", action="store_true")
+    add.add_argument("--dev-url")
+    add.add_argument("--access", choices=list(transport.ACCESS_MODES))
+    add.add_argument("--accounts-file")
+    add.add_argument("--live", action="store_true")
+    for command, help_text in (("list", "List accounts"), ("use", "Set active account"), ("rm", "Remove account")):
+        sub = account_commands.add_parser(command, help=help_text)
+        if command == "list":
+            sub.add_argument("--accounts-file")
+            sub.add_argument("--json", action="store_true")
+        elif command == "use":
+            sub.add_argument("alias")
+            sub.add_argument("--accounts-file")
+        else:
+            sub.add_argument("alias")
+            sub.add_argument("--confirm")
+            sub.add_argument("--accounts-file")
     return parser
 
 
@@ -2905,6 +2973,46 @@ def _run_settings(arguments: argparse.Namespace) -> int:
     return 0 if completed.returncode == 0 else 2
 
 
+def _run_account(arguments: argparse.Namespace) -> int:
+    from testy_mcp import _accounts
+    try:
+        path = arguments.accounts_file
+        if arguments.account_command == "list":
+            print(json.dumps(_accounts.list_accounts(path), ensure_ascii=False, indent=2))
+            return 0
+        if arguments.account_command == "use":
+            _accounts.set_active(arguments.alias, path)
+            print(json.dumps({"active": arguments.alias}))
+            return 0
+        if arguments.account_command == "rm":
+            _accounts.remove_account(arguments.alias, arguments.confirm or "", path)
+            print(json.dumps({"removed": arguments.alias}))
+            return 0
+        if arguments.password_stdin and arguments.token_stdin:
+            print("testy-mcp-server: use either --password-stdin or --token-stdin", file=sys.stderr)
+            return 2
+        item = {"alias": arguments.alias, "url": arguments.url, "project_id": int(arguments.project_id)}
+        if arguments.dev_url:
+            item["dev_url"] = arguments.dev_url
+        if arguments.access:
+            item["access"] = arguments.access
+        if arguments.username:
+            item["username"] = arguments.username
+        if arguments.password_stdin:
+            item["password"] = _read_secret_stdin("TESTY_PASSWORD")
+        elif arguments.token_stdin:
+            item["token"] = _read_secret_stdin("TESTY_API_TOKEN")
+        else:
+            old = _accounts.lookup(_accounts.load_registry(path), arguments.alias)
+            item.update({field: old[field] for field in ("username", "password", "token") if field in old})
+        _accounts.add_or_update_account(item, path)
+        print(json.dumps(_accounts.list_accounts(path), ensure_ascii=False, indent=2))
+        return 0
+    except (TestyError, ValueError) as error:
+        print(f"testy-mcp-server: {error}", file=sys.stderr)
+        return 2
+
+
 def _run_command(arguments: argparse.Namespace) -> int:
     """Выполняет подкоманду CLI до запуска STDIO"""
 
@@ -2912,6 +3020,8 @@ def _run_command(arguments: argparse.Namespace) -> int:
         return _run_configure(arguments)
     if arguments.command == "settings":
         return _run_settings(arguments)
+    if arguments.command == "account":
+        return _run_account(arguments)
     return _run_doctor(arguments)
 
 
@@ -2945,10 +3055,12 @@ def _entry_access(cli_access: str | None) -> str:
 async def main(profile: str | None = None, access: str | None = None, *, debug_dev: bool = False) -> None:
     """Запускает MCP-сервер поверх стандартных потоков процесса"""
 
-    def service_factory() -> TestyService:
-        return TestyService(transport.TestyClient(debug_dev=debug_dev))
+    effective_access = _entry_access(access)
 
-    server = build_server(service_factory, profile=_entry_profile(profile), access=_entry_access(access))
+    def service_factory() -> TestyService:
+        return TestyService(transport.TestyClient(transport.TestyConfig.from_env(access=effective_access), debug_dev=debug_dev))
+
+    server = build_server(service_factory, profile=_entry_profile(profile), access=effective_access)
     async with stdio.stdio_server() as (read_stream, write_stream):
         await server.run(read_stream, write_stream, server.create_initialization_options())
 

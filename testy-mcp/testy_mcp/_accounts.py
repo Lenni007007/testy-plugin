@@ -1,0 +1,173 @@
+"""Локальный реестр Testy. Только явная проекция записи может попасть в ответ MCP."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import Any
+from urllib.parse import urlsplit
+
+from testy_mcp import _configure, _transport as transport
+from testy_mcp._transport import TestyConfig, TestyError
+
+Registry = dict[str, Any]
+FIELDS = {"alias", "url", "dev_url", "project_id", "username", "password", "token", "access"}
+
+
+def registry_path(path: str | Path | None = None) -> Path:
+    explicit = path or os.getenv("TESTY_ACCOUNTS_FILE")
+    return Path(explicit).expanduser() if explicit else transport.HOME_CONFIG_PATH.parent / "accounts.json"
+
+
+def _invalid(message: str) -> TestyError:
+    return TestyError("configuration_error", f"accounts.json: {message}")
+
+
+def _url(value: Any) -> bool:
+    if not isinstance(value, str) or re.search(r"[\s\\?#]", value):
+        return False
+    try:
+        parts = urlsplit(value)
+        return bool(parts.scheme in ("http", "https") and parts.hostname and parts.username is None and parts.port != 0)
+    except ValueError:
+        return False
+
+
+def lookup(registry: Registry, alias: str) -> dict[str, Any]:
+    for item in registry["accounts"]:
+        if item["alias"] == alias:
+            return item
+    available = ", ".join(item["alias"] for item in registry["accounts"]) or "(none)"
+    raise _invalid(f"unknown active alias or TESTY_ACCOUNT; available: {available}")
+
+
+def _validate(registry: Any) -> Registry:
+    if not isinstance(registry, dict) or not isinstance(registry.get("accounts"), list):
+        raise _invalid("expected an object with an accounts array")
+    if extra := registry.keys() - {"accounts", "active"}:
+        raise _invalid(f"unknown field: {min(extra)}")
+    seen = set()
+    for index, item in enumerate(registry["accounts"]):
+        if not isinstance(item, dict):
+            raise _invalid(f"accounts[{index}] must be an object")
+        alias = item.get("alias")
+        if not isinstance(alias, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", alias) or ".." in alias:
+            raise _invalid(f"accounts[{index}].alias must be a slug without '..'")
+        if alias in seen:
+            raise _invalid(f"duplicate alias: {alias}")
+        seen.add(alias)
+        if extra := item.keys() - FIELDS:
+            raise _invalid(f"{alias}: unknown field: {min(extra)}")
+        for field in ("url", "dev_url"):
+            if (field == "url" or field in item) and not _url(item.get(field)):
+                raise _invalid(f"{alias}.{field}: expected an absolute HTTP(S) URL without credentials or query")
+        project = item.get("project_id")
+        if type(project) is not int or project <= 0:
+            raise _invalid(f"{alias}.project_id must be a positive integer")
+        if "access" in item and item["access"] not in transport.ACCESS_MODES:
+            raise _invalid(f"{alias}.access must be read or write")
+        for field in ("username", "password", "token"):
+            if field in item and (not isinstance(item[field], str) or not item[field].strip()):
+                raise _invalid(f"{alias}.{field} must be a non-empty string")
+        if ("password" in item) == ("token" in item) or ("password" in item and "username" not in item):
+            raise _invalid(f"{alias}: provide username and password or token")
+    if "active" in registry:
+        lookup(registry, registry["active"])
+    return registry
+
+
+def load_registry(path: str | Path | None = None) -> Registry:
+    try:
+        data = json.loads(registry_path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"accounts": []}
+    except (ValueError, RecursionError):
+        raise _invalid("invalid JSON") from None
+    except OSError:
+        raise _invalid("cannot read registry") from None
+    return _validate(data)
+
+
+def save_registry(registry: Registry, path: str | Path | None = None) -> None:
+    target = registry_path(path)
+    content = json.dumps(_validate(registry), indent=2, ensure_ascii=False) + "\n"
+    try:
+        if target.is_symlink() or _configure._inside_repository(target.resolve()):
+            raise _invalid("refusing to write a symlink or a file inside a git repository")
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Never chmod an existing user-supplied parent (it may be /tmp).
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete_on_close=False) as tmp:
+            tmp.write(content)
+            tmp.close()
+            os.chmod(tmp.name, 0o600)
+            os.replace(tmp.name, target)
+    except (OSError, UnicodeError):
+        raise _invalid("cannot save registry") from None
+
+
+def selected(registry: Registry) -> str | None:
+    alias = os.getenv("TESTY_ACCOUNT") or registry.get("active")
+    if alias is not None:
+        lookup(registry, alias)
+    return alias
+
+
+def account_config(item: dict[str, Any], access: str | None = None) -> TestyConfig:
+    values = transport.auxiliary_settings()
+    values.update({"TESTY_URL": item["url"], "TESTY_PROJECT_ID": str(item["project_id"])})
+    for field, key in (("username", "USERNAME"), ("password", "PASSWORD"), ("token", "API_TOKEN"), ("dev_url", "DEV_URL")):
+        if field in item:
+            values[f"TESTY_{key}"] = item[field]
+    if access is not None:
+        values[transport.ACCESS_ENV_NAME] = access
+    if item.get("access") == "read":
+        values[transport.ACCESS_ENV_NAME] = "read"
+    return TestyConfig.from_mapping(values.get, account=item["alias"])
+
+
+def list_accounts(path: str | Path | None = None, *, session: TestyConfig | None = None) -> dict[str, Any]:
+    registry = load_registry(path)
+    active = session.account if session else selected(registry)
+    return {
+        "accounts_file": str(registry_path(path)), "active": active, "legacy": active is None,
+        "accounts": [
+            {"alias": item["alias"], "username": item.get("username"), "base_url": item.get("dev_url", item["url"]),
+             "project_id": item["project_id"], "access": item.get("access", "write"),
+             "auth": "token" if "token" in item else "password", "active": item["alias"] == active, "configured": True}
+            for item in registry["accounts"]
+        ],
+    }
+
+
+def add_or_update_account(item: dict[str, Any], path: str | Path | None = None) -> None:
+    registry = load_registry(path)
+    entries = registry["accounts"]
+    for index, old in enumerate(entries):
+        if old["alias"] == item.get("alias"):
+            # A credential must never follow an edited URL implicitly.
+            entries[index] = item
+            if "access" not in item and "access" in old:
+                entries[index] = {**item, "access": old["access"]}
+            break
+    else:
+        entries.append(item)
+    save_registry(registry, path)
+
+
+def remove_account(alias: str, confirm: str, path: str | Path | None = None) -> None:
+    if confirm != alias:
+        raise TestyError("validation_error", "--confirm must match alias")
+    registry = load_registry(path)
+    registry["accounts"].remove(lookup(registry, alias))
+    if registry.get("active") == alias:
+        del registry["active"]
+    save_registry(registry, path)
+
+
+def set_active(alias: str, path: str | Path | None = None) -> None:
+    registry = load_registry(path)
+    registry["active"] = alias
+    save_registry(registry, path)

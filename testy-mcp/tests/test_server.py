@@ -555,8 +555,11 @@ def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
 
     payload = service.config()
     assert payload == {
-        "settings_file": str(settings_file),
-        "settings_template": str(tmp_path / "home" / "plugin.env"),
+            "settings_file": str(settings_file),
+            "accounts_file": str(tmp_path / "home" / "accounts.json"),
+            "account": None,
+            "accounts": [],
+            "settings_template": str(tmp_path / "home" / "plugin.env"),
         "setup_command": f"uvx --from {transport_module.PACKAGE_ROOT} testy-mcp-server configure",
         "edit_command": f"${{EDITOR:-vi}} {tmp_path / 'home' / 'plugin.env'}",
         "base_url": "https://testy.example",
@@ -2069,7 +2072,7 @@ def test_public_client_honors_the_settings_file_named_by_the_environment(tmp_pat
         monkeypatch.delenv(name, raising=False)
     settings = tmp_path / "plugin.env"
     settings.write_text(
-        "TESTY_URL=https://testy.example\nTESTY_PROJECT_ID=13\nTESTY_API_TOKEN=test-token\n", encoding="utf-8"
+        "TESTY_URL=http://127.0.0.1\nTESTY_PROJECT_ID=13\nTESTY_API_TOKEN=test-token\n", encoding="utf-8"
     )
     monkeypatch.setenv("TESTY_ENV_FILE", str(settings))
 
@@ -2077,7 +2080,7 @@ def test_public_client_honors_the_settings_file_named_by_the_environment(tmp_pat
         config = client.call_tool("testy_config")
 
     assert config["settings_file"] == str(settings)
-    assert config["base_url"] == "https://testy.example"
+    assert config["base_url"] == "http://127.0.0.1"
     assert config["project_id"] == 13
     assert config["auth"] == "token"
     assert config["configured"] is True
@@ -7256,7 +7259,7 @@ def test_core_profile_includes_the_profile_additions():
     """Core сохраняет добавки, которых нет в текстах потребительских скиллов"""
 
     assert PROFILE_ADDITIONS <= set(server_module.CORE_TOOL_NAMES)
-    assert len(server_module.CORE_TOOL_NAMES) == 63
+    assert len(server_module.CORE_TOOL_NAMES) == 65
 
 
 def test_core_profile_is_a_subset_of_the_full_catalog():
@@ -7281,7 +7284,7 @@ def test_full_profile_handshake_lists_every_tool():
     """TESTY_MCP_PROFILE=full отдаёт полный каталог"""
 
     listed, _ = stdio_probe(profile_env(TESTY_MCP_PROFILE="full"))
-    assert len(listed.tools) == 138
+    assert len(listed.tools) == 140
     assert "testy_project_delete" in {tool.name for tool in listed.tools}
 
 
@@ -7349,7 +7352,7 @@ def test_core_profile_handshake_lists_only_the_core_catalog():
 
     listed, result = stdio_probe(profile_env(TESTY_MCP_PROFILE="core"), call=("testy_case_get", {}))
     assert {tool.name for tool in listed.tools} == set(server_module.CORE_TOOL_NAMES)
-    assert len(listed.tools) == 63
+    assert len(listed.tools) == 65
     assert result.structured_content["code"] == "validation_error"
 
 
@@ -7408,7 +7411,7 @@ def test_cli_profile_wins_over_the_environment():
     listed, _ = stdio_probe(
         profile_env(TESTY_MCP_PROFILE="full"), ["-m", "testy_mcp.server", "--profile", "core"]
     )
-    assert len(listed.tools) == 63
+    assert len(listed.tools) == 65
 
 
 def test_public_client_runs_the_default_core_and_the_full_profile():

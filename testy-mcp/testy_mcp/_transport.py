@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import requests
-from dotenv import dotenv_values, load_dotenv
+from dotenv import dotenv_values
 from requests import Session
 
 from testy_mcp._endpoints import TestyApiEndpoints as EPs
@@ -124,6 +124,18 @@ ENV_SETTING_NAMES = (
 )
 
 
+def auxiliary_settings() -> dict[str, str]:
+    names = ("TESTY_VERIFY_SSL", "TESTY_API_TIMEOUT", "TESTY_PAGE_SIZE", "TESTY_AUTH_SCHEME", ACCESS_ENV_NAME)
+    values = {name: value for name in names if (value := getenv(name)) and "${" not in value}
+    for path in _settings_paths():
+        if path and path.is_file():
+            settings = dotenv_values(path)
+            for name in names:
+                if (value := settings.get(name)) and "${" not in value:
+                    values.setdefault(name, value)
+    return values
+
+
 def configuration_hint() -> str:
     """Перечисляет места поиска настроек и подсказывает, куда их вписать"""
 
@@ -184,7 +196,7 @@ def _clear_empty_testy_env() -> None:
 
     for name in (*ENV_SETTING_NAMES, "TESTY_ENV_FILE"):
         value = getenv(name)
-        if value is not None and (value == "" or "${" in value):
+        if value is not None and (value == "" or "${" in value or "$$SEC" in value):
             environ.pop(name, None)
 
 
@@ -202,7 +214,10 @@ def _apply_env_file(candidate: Path) -> bool:
     """Загружает файл и сообщает, задаёт ли он хотя бы одну настройку"""
 
     provided = dotenv_values(candidate)
-    load_dotenv(candidate)
+    # Registry selectors belong to the process, never to a checkout's .env.
+    for key, value in provided.items():
+        if key not in ("TESTY_ACCOUNT", "TESTY_ACCOUNTS_FILE") and value is not None:
+            environ.setdefault(key, value)
     _clear_empty_testy_env()
     return any(provided.get(name) for name in ENV_SETTING_NAMES)
 
@@ -269,6 +284,13 @@ def _ensure_home_config() -> None:
     _secure_home_file()
 
 
+def _settings_paths() -> tuple[Path | None, ...]:
+    explicit = getenv("TESTY_ENV_FILE")
+    if explicit and "${" not in explicit:
+        return (Path(explicit),)
+    return HOME_CONFIG_PATH, _nearest_project_env(Path.cwd()), PACKAGE_ROOT / ".env"
+
+
 def load_project_env() -> bool:
     """Загружает настройки: явный файл, затем домашний конфиг, затем файлы рабочего каталога
 
@@ -281,15 +303,10 @@ def load_project_env() -> bool:
     global LOADED_ENV_FILE
 
     _clear_empty_testy_env()
-    env_file = getenv("TESTY_ENV_FILE")
-    if env_file:
-        explicit = Path(env_file)
-        LOADED_ENV_FILE = explicit if _apply_env_file(explicit) else None
-        return LOADED_ENV_FILE is not None
-    _ensure_home_config()
+    if not getenv("TESTY_ENV_FILE"):
+        _ensure_home_config()
     LOADED_ENV_FILE = None
-    candidates = (HOME_CONFIG_PATH, _nearest_project_env(Path.cwd()), PACKAGE_ROOT / ".env")
-    for candidate in candidates:
+    for candidate in _settings_paths():
         if candidate is not None and candidate.is_file() and _apply_env_file(candidate):
             if LOADED_ENV_FILE is None:
                 LOADED_ENV_FILE = candidate
@@ -364,13 +381,20 @@ class TestyConfig:
     page_size: int
     _dev_url: str | None = None
     _access: str = ""
+    account: str | None = None
 
     @classmethod
-    def from_env(cls) -> TestyConfig:
+    def from_env(cls, *, access: str | None = None) -> TestyConfig:
         """Собирает настройки из переменных окружения с безопасными ограничениями"""
 
+        from testy_mcp import _accounts
+
+        registry = _accounts.load_registry()
+        alias = _accounts.selected(registry)
+        if alias is not None:
+            return _accounts.account_config(_accounts.lookup(registry, alias), access)
         load_project_env()
-        return cls.from_values()
+        return cls.from_mapping(lambda key, default: access if key == ACCESS_ENV_NAME and access else getenv(key, default))
 
     @classmethod
     def from_values(cls) -> TestyConfig:
@@ -379,7 +403,7 @@ class TestyConfig:
         return cls.from_mapping(getenv)
 
     @classmethod
-    def from_mapping(cls, read: Callable[[str, str | None], str | None]) -> TestyConfig:
+    def from_mapping(cls, read: Callable[[str, str | None], str | None], *, account: str | None = None) -> TestyConfig:
         """Собирает настройки из произвольного источника без затрагивания окружения процесса"""
 
         def as_bool(value: str | None, default: bool) -> bool:
@@ -409,6 +433,7 @@ class TestyConfig:
         # `pinned_base_url` for the guard that keeps the process on that host.
         return cls(
             base_url=read("TESTY_DEV_URL", None) or read("TESTY_URL", None),
+            account=account,
             project_id=int(project) if project and project.isdigit() else None,
             token=read("TESTY_API_TOKEN", None),
             auth_scheme=read("TESTY_AUTH_SCHEME", None) or "Bearer",

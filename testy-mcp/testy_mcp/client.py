@@ -16,6 +16,8 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 
 TESTY_ENV_NAMES = (
     "TESTY_ENV_FILE",
+    "TESTY_ACCOUNT",
+    "TESTY_ACCOUNTS_FILE",
     "TESTY_DEV_URL",
     "TESTY_URL",
     "TESTY_PROJECT_ID",
@@ -88,7 +90,11 @@ class TestyMcpClient:
     def __init__(self, env: Mapping[str, str] | None = None) -> None:
         """Создаёт клиент, наследуя окружение Testy и дополняя его явными переменными"""
 
-        inherited = {name: os.environ[name] for name in TESTY_ENV_NAMES if name in os.environ}
+        inherited = {
+            name: value if "$$SEC" not in value else ""
+            for name in TESTY_ENV_NAMES
+            for value in (os.environ.get(name, ""),)
+        }
         self._env = inherited | dict(env or {})
         self._ready = Event()
         self._thread: Thread | None = None
@@ -1459,3 +1465,9 @@ class TestyMcpClient:
                 }
             )
         return self.call_tool("testy_review_bundle", arguments)
+
+    def account_list(self) -> dict[str, Any]:
+        return self.call_tool("testy_account_list", {})
+
+    def account_use(self, alias: str, *, persist: bool = False) -> dict[str, Any]:
+        return self.call_tool("testy_account_use", {"alias": alias, "persist": persist})

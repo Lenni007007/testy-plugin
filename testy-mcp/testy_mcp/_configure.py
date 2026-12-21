@@ -261,6 +261,8 @@ def _probe(config: TestyConfig) -> dict[str, object]:
     finally:
         client.close()
     account = payload if isinstance(payload, dict) else {}
+    if config.account and (not account.get("username") or (config.username and config.username != account["username"])):
+        raise TestyError("verification_failed", f"{config.account}: users/me username mismatch")
     return {
         "authenticated": True,
         "username": account.get("username"),
@@ -335,7 +337,8 @@ def live_check(config: TestyConfig | None = None, *, path: Path | None = None) -
     try:
         return {"ok": True, **_probe(settings)}
     except TestyError as error:
-        return {"ok": False, "code": error.code, "message": str(error)}
+        message = f"{settings.account}: authentication failed" if settings.account else str(error)
+        return {"ok": False, "code": error.code, "message": message}
 
 
 def doctor(*, target: str | None = None, live: bool = False) -> dict[str, object]:
@@ -350,8 +353,9 @@ def doctor(*, target: str | None = None, live: bool = False) -> dict[str, object
     else:
         # No explicit path: report the file the process actually resolved, so a
         # TESTY_ENV_FILE or a project .env is not misreported as the home settings.
-        config = TestyConfig.from_values()
+        config = TestyConfig.from_env()
         result = describe(config)
+        result["account"] = config.account
     if live:
         result["live"] = live_check(config, path=path)
     return result

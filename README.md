@@ -202,6 +202,19 @@ Settings resolution: `TESTY_ENV_FILE` (replaces everything) → the home file �
 `.env` from the working directory upwards → `.env` next to the package. Process
 environment overrides any file.
 
+## Accounts
+
+Use `~/.config/testy/accounts.json` for multiple Testy logins. Each entry has an alias, URL, positive `project_id`, and either `username` plus password or a token. Select the registry `active` alias or set `TESTY_ACCOUNT`; without this file the legacy `plugin.env` flow remains unchanged.
+
+```bash
+printf '%s\n' 'password' | testy-mcp-server account add qa --url https://testy.example --project-id 13 --username qa --password-stdin
+ testy-mcp-server account list
+ testy-mcp-server account use qa
+ testy-mcp-server account rm qa --confirm qa
+```
+
+Secrets stay in the local file and never go into MCP arguments. In chat, switch only with `testy_account_use`.
+
 ## Skills
 
 | Skill | Purpose |
@@ -226,7 +239,7 @@ Skills are also invoked directly by name: `$testy-onboarding`, `$testy-capabilit
 
 ## MCP server
 
-`testy-mcp-server` is a stdio server exposing 138 tools over the Testy REST API: cases,
+`testy-mcp-server` is a stdio server exposing 140 tools over the Testy REST API: cases,
 plans and their membership, results, comments, statuses, suites, labels, parameters,
 users, attachments, review bundles, and autotest metadata. Lists support server-side and
 local paging; writes are read-modify-write with a fresh read and verification.
@@ -241,7 +254,7 @@ never a first match.
 Every response is the `{ok, data, meta}` envelope; read `structuredContent` of the MCP
 result. The Python client `testy_mcp.TestyMcpClient` returns `data` alone.
 
-`TESTY_MCP_PROFILE=core` is the default and exposes the 63 tools the consumer skills
+`TESTY_MCP_PROFILE=core` is the default and exposes the 65 tools the consumer skills
 need; `TESTY_MCP_PROFILE=full` adds the remaining operations, and every tool outside the
 active profile answers `unsupported` before reaching Testy. The CLI flag `--profile`
 wins over the variable.

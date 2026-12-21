@@ -909,6 +909,9 @@ class TestyService:
         ]
         return {
             "settings_file": str(transport.LOADED_ENV_FILE) if transport.LOADED_ENV_FILE else None,
+            "accounts_file": __import__("testy_mcp._accounts", fromlist=["list_accounts"]).list_accounts(session=settings)["accounts_file"],
+            "account": settings.account,
+            "accounts": [item["alias"] for item in __import__("testy_mcp._accounts", fromlist=["list_accounts"]).list_accounts(session=settings)["accounts"]],
             "settings_template": str(transport.HOME_CONFIG_PATH),
             "setup_command": transport.setup_command(),
             # The onboarding skill names the settings file and tells the user to open it,
