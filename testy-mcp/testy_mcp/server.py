@@ -3003,11 +3003,34 @@ def _run_account(arguments: argparse.Namespace) -> int:
         elif arguments.token_stdin:
             item["token"] = _read_secret_stdin("TESTY_API_TOKEN")
         else:
-            old = _accounts.lookup(_accounts.load_registry(path), arguments.alias)
-            item.update({field: old[field] for field in ("username", "password", "token") if field in old})
+            secrets = _credentials_from_environment()
+            entries = _accounts.load_registry(path)["accounts"]
+            old: dict[str, Any] = next((
+                entry for entry in entries
+                if entry["alias"] == arguments.alias and entry["url"] == arguments.url
+                and entry.get("dev_url") == arguments.dev_url
+            ), {})
+            if arguments.username:
+                previous = old.get("password") if old.get("username") == arguments.username else None
+                item["password"] = secrets.get("TESTY_PASSWORD") or previous or _prompt_secret(
+                    "TESTY_PASSWORD", "Testy password"
+                )
+            elif secrets.get("TESTY_API_TOKEN"):
+                item["token"] = secrets["TESTY_API_TOKEN"]
+            elif old:
+                item.update({field: old[field] for field in ("username", "password", "token") if field in old})
+            elif sys.stdin.isatty():
+                item["token"] = _prompt_secret("TESTY_API_TOKEN", "Testy API token")
+            else:
+                raise TestyError("configuration_error", "Credentials required: use --username with TESTY_PASSWORD, "
+                                 "--token-stdin or TESTY_API_TOKEN")
         _accounts.add_or_update_account(item, path)
-        print(json.dumps(_accounts.list_accounts(path), ensure_ascii=False, indent=2))
-        return 0
+        report = _accounts.list_accounts(path)
+        if arguments.live:
+            saved = _accounts.lookup(_accounts.load_registry(path), arguments.alias)
+            report["live"] = configure.live_check(_accounts.account_config(saved))
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 1 if arguments.live and not report["live"]["ok"] else 0
     except (TestyError, ValueError) as error:
         print(f"testy-mcp-server: {error}", file=sys.stderr)
         return 2

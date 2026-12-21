@@ -90,11 +90,7 @@ class TestyMcpClient:
     def __init__(self, env: Mapping[str, str] | None = None) -> None:
         """Создаёт клиент, наследуя окружение Testy и дополняя его явными переменными"""
 
-        inherited = {
-            name: value if "$$SEC" not in value else ""
-            for name in TESTY_ENV_NAMES
-            for value in (os.environ.get(name, ""),)
-        }
+        inherited = {name: os.environ[name] for name in TESTY_ENV_NAMES if name in os.environ}
         self._env = inherited | dict(env or {})
         self._ready = Event()
         self._thread: Thread | None = None

@@ -86,7 +86,7 @@ openclaw plugins inspect testy          # Format: bundle / Bundle capabilities: 
 hermes mcp add testy --command "$P/bin/testy-mcp-server" \
   --env TESTY_ENV_FILE=~/.config/testy/plugin.env --args
 # Он спросит «Enable all tools? [Y/n/select]», назвав размер активного каталога в вопросе
-# (63 в профиле по умолчанию). Ответьте Y. Неинтерактивного флага нет.
+# (65 в профиле по умолчанию). Ответьте Y. Неинтерактивного флага нет.
 # Вместо копирования скиллов укажите тот же каталог в ~/.hermes/config.yaml:
 #   skills: {external_dirs: ["$P/skills"]}
 
@@ -103,7 +103,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 посторонний npm-пакет `testy@0.0.8`, после чего `omp plugin doctor` сообщает `No omp
 manifest (not an omp plugin)`: скиллы и MCP-сервер не подключаются. Квалификатор
 маркетплейса нужен всегда; проверяйте установленную версию через `omp plugin list` —
-там должно быть `testy@mlg-qa (0.2.98)`.
+там должно быть `testy@mlg-qa (0.2.100)`.
 
 ### Рукописная настройка, без плагина
 
@@ -207,6 +207,17 @@ git-репозитория отклоняется. Запущенная MCP-се
 ## Аккаунты
 
 Для нескольких входов используйте `~/.config/testy/accounts.json`: записи получают alias, URL, положительный `project_id` и логин с паролем либо токен. Выбор задаётся полем `active` или `TESTY_ACCOUNT`; без файла всё работает через прежний `plugin.env`.
+
+```bash
+testy-mcp-server account add qa --url https://testy.example --project-id 13 --username qa --live
+testy-mcp-server account list
+testy-mcp-server account use qa
+testy-mcp-server account rm qa --confirm qa
+```
+
+С `--username` команда читает `TESTY_PASSWORD`, без него — `TESTY_API_TOKEN`.
+Вместо аргументов с секретами используйте `--password-stdin`, `--token-stdin` или ввод без эха в терминале.
+`--live` проверяет вход после сохранения и показывает логин. При ошибке команда возвращает код 1 и сохраняет запись.
 
 Команды: `testy-mcp-server account add`, `account list`, `account use`, `account rm --confirm <alias>`. Секреты остаются локально и не передаются аргументам MCP. В чате переключайте аккаунт только инструментом `testy_account_use`.
 
@@ -321,7 +332,7 @@ omp -p --auto-approve --cwd . '/skill:testy-create-skill <описание во�
 нормативные правила — в
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Текущий релиз: plugin version — `0.2.98`, package version — `0.2.59`.
+Текущий релиз: plugin version — `0.2.100`, package version — `0.2.61`.
 
 Выпуск: поднять патч плагина (и патч пакета с `uv.lock` для любых изменений в
 `testy-mcp/` вне тестов), добавить запись в `CHANGELOG.md`, пройти

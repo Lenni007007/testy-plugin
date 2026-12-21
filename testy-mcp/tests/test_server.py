@@ -2059,6 +2059,7 @@ def test_public_client_uses_stdio_mcp_process():
 
 def test_public_client_honors_the_settings_file_named_by_the_environment(tmp_path, monkeypatch):
     for name in (
+        "TESTY_DEV_URL",
         "TESTY_URL",
         "TESTY_PROJECT_ID",
         "TESTY_API_TOKEN",
@@ -2072,7 +2073,7 @@ def test_public_client_honors_the_settings_file_named_by_the_environment(tmp_pat
         monkeypatch.delenv(name, raising=False)
     settings = tmp_path / "plugin.env"
     settings.write_text(
-        "TESTY_URL=http://127.0.0.1\nTESTY_PROJECT_ID=13\nTESTY_API_TOKEN=test-token\n", encoding="utf-8"
+        "TESTY_URL=https://testy.example\nTESTY_PROJECT_ID=13\nTESTY_API_TOKEN=test-token\n", encoding="utf-8"
     )
     monkeypatch.setenv("TESTY_ENV_FILE", str(settings))
 
@@ -2080,7 +2081,7 @@ def test_public_client_honors_the_settings_file_named_by_the_environment(tmp_pat
         config = client.call_tool("testy_config")
 
     assert config["settings_file"] == str(settings)
-    assert config["base_url"] == "http://127.0.0.1"
+    assert config["base_url"] == "https://testy.example"
     assert config["project_id"] == 13
     assert config["auth"] == "token"
     assert config["configured"] is True
@@ -4934,9 +4935,11 @@ class PermissiveService:
         pass
 
 
-def test_tool_catalog_dispatches_every_declared_schema():
+def test_tool_catalog_dispatches_every_declared_schema(monkeypatch, tmp_path):
     """Каждый объявленный инструмент проходит свою схему и доходит до предметного вызова"""
 
+    monkeypatch.setenv("TESTY_ACCOUNTS_FILE", str(tmp_path / "accounts.json"))
+    monkeypatch.delenv("TESTY_ACCOUNT", raising=False)
     server = server_module.build_server(PermissiveService)
     tools = asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools
     assert len({tool.name for tool in tools}) == len(tools)
@@ -4948,11 +4951,40 @@ def test_tool_catalog_dispatches_every_declared_schema():
         }
         if tool.name == "testy_review_bundle":
             arguments = {"plan_test_id": 7}
+        if tool.name == "testy_account_use":
+            continue
         result = invoke(server, tool.name, arguments)
         body = result.structured_content
         if result.is_error or body.get("code") in {"unsupported", "validation_error", "upstream_error"}:
             failures.append((tool.name, body.get("code"), body.get("message")))
     assert failures == []
+
+
+def test_account_use_dispatch_reaches_account_switch(monkeypatch, tmp_path):
+    path = tmp_path / "accounts.json"
+    path.write_text(json.dumps({"accounts": [
+        {"alias": "qa", "url": "https://testy.example", "project_id": 13, "token": "test-token"}
+    ]}), encoding="utf-8")
+    monkeypatch.setenv("TESTY_ACCOUNTS_FILE", str(path))
+    calls = []
+
+    def request(client, method, url, **kwargs):
+        calls.append((client.config.account, method, url))
+        return {"username": "alice"}
+
+    monkeypatch.setattr(transport_module.TestyClient, "request", request)
+    service = service_module.TestyService(transport_module.TestyClient(settings_without_credentials()))
+    try:
+        server = server_module.build_server(lambda: service)
+        result = invoke(server, "testy_account_use", {"alias": "qa"})
+        assert calls == [("qa", "GET", endpoints_module.TestyApiEndpoints.users_me)]
+        assert result.structured_content["data"]["username"] == "alice"
+        assert result.structured_content["meta"]["account"] == "qa"
+        assert service.client.config.account == "qa"
+    finally:
+        service.close()
+
+
 def test_write_schemas_expose_declared_fields_and_validate_required_values():
     server = server_module.build_server(PermissiveService, profile="full")
     tools = {tool.name: tool for tool in asyncio.run(server.get_request_handler("tools/list").handler(None, None)).tools}

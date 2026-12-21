@@ -86,7 +86,7 @@ openclaw plugins inspect testy          # Format: bundle / Bundle capabilities: 
 hermes mcp add testy --command "$P/bin/testy-mcp-server" \
   --env TESTY_ENV_FILE=~/.config/testy/plugin.env --args
 # It asks "Enable all tools? [Y/n/select]", naming the active catalog size in the prompt
-# (63 under the default profile). Answer Y. There is no non-interactive flag.
+# (65 under the default profile). Answer Y. There is no non-interactive flag.
 # Instead of copying the skills, point Hermes at the same folder in ~/.hermes/config.yaml:
 #   skills: {external_dirs: ["$P/skills"]}
 
@@ -103,7 +103,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 the unrelated npm package `testy@0.0.8`, and `omp plugin doctor` then reports `No omp
 manifest (not an omp plugin)`: the skills and the MCP server never load. Always keep the
 marketplace qualifier, and check the installed version with `omp plugin list` — it must
-show `testy@mlg-qa (0.2.98)`.
+show `testy@mlg-qa (0.2.100)`.
 
 ### Written by hand, without a plugin
 
@@ -207,11 +207,15 @@ environment overrides any file.
 Use `~/.config/testy/accounts.json` for multiple Testy logins. Each entry has an alias, URL, positive `project_id`, and either `username` plus password or a token. Select the registry `active` alias or set `TESTY_ACCOUNT`; without this file the legacy `plugin.env` flow remains unchanged.
 
 ```bash
-printf '%s\n' 'password' | testy-mcp-server account add qa --url https://testy.example --project-id 13 --username qa --password-stdin
- testy-mcp-server account list
- testy-mcp-server account use qa
- testy-mcp-server account rm qa --confirm qa
+testy-mcp-server account add qa --url https://testy.example --project-id 13 --username qa --live
+testy-mcp-server account list
+testy-mcp-server account use qa
+testy-mcp-server account rm qa --confirm qa
 ```
+
+`account add` reads `TESTY_PASSWORD` with `--username` or `TESTY_API_TOKEN` without it.
+Use `--password-stdin`, `--token-stdin` or the hidden terminal prompt instead of passing secrets on the command line.
+`--live` checks the saved login and reports the username. A failed check exits with code 1 and keeps the entry.
 
 Secrets stay in the local file and never go into MCP arguments. In chat, switch only with `testy_account_use`.
 
@@ -322,7 +326,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.98`, package version — `0.2.59`.
+Current release: plugin version — `0.2.100`, package version — `0.2.61`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

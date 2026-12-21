@@ -196,7 +196,7 @@ def _clear_empty_testy_env() -> None:
 
     for name in (*ENV_SETTING_NAMES, "TESTY_ENV_FILE"):
         value = getenv(name)
-        if value is not None and (value == "" or "${" in value or "$$SEC" in value):
+        if value is not None and (value == "" or "${" in value):
             environ.pop(name, None)
 
 
