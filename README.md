@@ -135,6 +135,10 @@ The plugin does not send a message on its own. The installation request above as
 At any time, ask «Что умеет плагин Testy и с чего начать?». In clients without MCP prompts, such as Codex,
 use this question or the `testy-onboarding` skill.
 
+Once configured, onboarding explains all eight consumer skills and suggests 3–5 requests, such as
+“Check case 3685 for duplicates in plan 123” or “Edit the expected result of step 3 in case 3685.”
+Invoke `/skill:testy-admin` without arguments in OMP to open local administration.
+
 For «Знакомство с Testy», replace `<server>` with the server name shown in your client:
 
 - OMP: `/<server>:testy-onboarding`
@@ -244,7 +248,7 @@ The local `accounts.json` file (0600) still accepts inline accounts. Example wit
 
 ## Accounts
 
-Ask “Add a Testy account.” The `testy-accounts` skill calls `testy_account_add` without arguments.
+Ask “Add a Testy account.” The `testy-admin` skill calls `testy_account_add` without arguments.
 Any MCP client can make the same call. Open the one-use link within ten minutes on the MCP host.
 For a remote host, run `ssh -L <port>:127.0.0.1:<port> <host>` using the port in the link, then open it locally.
 
@@ -291,8 +295,8 @@ Secrets stay in the local file and never go into MCP arguments. In chat, switch 
 
 | Skill | Purpose |
 |---|---|
-| `testy-onboarding` | Explains what the plugin is for, where to get the settings, and what to ask in chat to get started. Read-only |
-| `testy-accounts` | List, add or switch accounts without sharing credentials in chat |
+| `testy-onboarding` | Explain setup, list each consumer skill and show example requests. Read-only |
+| `testy-admin` | Open local administration for stands, accounts, settings and diagnostics. List, add or switch accounts on request |
 | `testy-autotest-metadata` | Bind one case to its autotest: `auto_name` plus project-scoped lifecycle labels resolved against the full label dictionary, and on explicit request `manual_unreviewed` → `reviewed`. One verified write via `testy_autotest_metadata_sync` |
 | `testy-manual-review` | Review manual plan-test records or testcases: completeness, design techniques, duplicates, analogues, an interactive list of fixes. An external rules directory supplies project calibration without a release. Case labels are reported as-is; the codebase is not touched |
 | `testy-case-search` | Find cases by mode (`manual`/`auto`) or by a project label; optional code-binding cross-check through `scripts/case_bindings.py` when the marker name is confirmed |
@@ -306,7 +310,7 @@ Consumer skills need only the plugin. Maintainer skills operate on this checkout
 stay inside it. General engineering guides and consumer-specific procedures are not
 distributed here.
 
-Skills are also invoked directly by name: `$testy-onboarding`, `$testy-accounts`, `$testy-capabilities`, `$testy-autotest-metadata`,
+Skills are also invoked directly by name: `$testy-onboarding`, `$testy-admin`, `$testy-capabilities`, `$testy-autotest-metadata`,
 `$testy-manual-review`, `$testy-case-search`, `$testy-case-contract`,
 `$testy-review-finish`, `$testy-create-skill`, `$testy-plugin-analysis`.
 
@@ -398,7 +402,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.110`, package version — `0.2.69`.
+Current release: plugin version — `0.2.111`, package version — `0.2.70`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

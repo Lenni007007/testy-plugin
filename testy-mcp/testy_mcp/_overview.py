@@ -1,9 +1,8 @@
 """Хранит заранее написанный обзор интеграции для ответа на «что умеет плагин»
 
 Обзор отвечает на вопрос человека, а матрица `capabilities()` — на вопрос агента о
-точных именах операций. Держать прозу в одном месте нужно потому, что модель иначе
-синтезирует её заново из 137 описаний инструментов, и ответ меняется от прогона к
-прогону. Тексты описывают только то, что подтверждено каталогом и сервисом.
+точных именах операций. Описания скиллов и примеры запросов для профиля core
+не зависят от настроек подключения и не требуют доступа к проекту.
 """
 
 from __future__ import annotations
@@ -14,7 +13,7 @@ from typing import Final
 OVERVIEW: Final[dict[str, object]] = {
     "kind": "testy-integration-overview",
     "scope": (
-        "Everything reachable through the testy MCP server, plus the consumer skills this plugin ships. "
+        "Everything reachable through the testy MCP server, consumer skills and sample requests for core. "
         "Read this before answering a question about what the plugin or the server can do; read "
         "testy_capabilities only when exact operation names are needed."
     ),
@@ -111,9 +110,9 @@ OVERVIEW: Final[dict[str, object]] = {
         "credentials are never returned by any tool",
     ],
     "profiles": {
-        "full": "the default catalog, every tool the server declares",
+        "full": "every tool the server declares",
         "core": (
-            "narrowed catalog for the consumer skills: cases, plans and their membership, plan-test "
+            "default catalog for the consumer skills: cases, plans and their membership, plan-test "
             "records, results, comments, attachments, labels, statuses, overview, review, and config. "
             "A tool outside the profile answers unsupported before any Testy call."
         ),
@@ -128,13 +127,23 @@ OVERVIEW: Final[dict[str, object]] = {
     },
     "prompts": ["testy-onboarding", "testy-admin"],
     "skills": [
-        {"name": "testy-accounts", "purpose": "manage stands, accounts, settings and diagnostics in local administration"},
-        {"name": "testy-onboarding", "purpose": "explain setup and suggest a first useful Testy request in chat"},
+        {"name": "testy-admin", "purpose": "open local admin and manage stands, accounts, settings and diagnostics"},
+        {"name": "testy-onboarding", "purpose": "explain setup, introduce the skills and suggest useful requests"},
         {"name": "testy-capabilities", "purpose": "answer what the plugin and this server can do"},
         {"name": "testy-case-search", "purpose": "find cases by lifecycle mode or by project label"},
         {"name": "testy-case-contract", "purpose": "the canonical case contract: fields, labels, links, offline snapshot"},
-        {"name": "testy-manual-review", "purpose": "review one manual record or testcase for design quality"},
+        {"name": "testy-manual-review", "purpose": "review manual test design and compare cases for duplicates"},
         {"name": "testy-review-finish", "purpose": "close a review: lifecycle role, plan-test status, comment"},
         {"name": "testy-autotest-metadata", "purpose": "bind a case to its autotest in one verified write"},
+    ],
+    "examples": [
+        "Найди кейсы с меткой manual в моём проекте (testy-case-search)",
+        "Покажи состав тест-плана 123 (testy_plan_tests_list)",
+        "Разбери шаги и ожидаемые результаты кейса 3685 (testy_review_bundle)",
+        "Проверь, нет ли в плане 123 дублей кейса 3685 и все ли шаги описаны (testy-manual-review)",
+        "Заверши ревью кейса 3685 в плане 123: поставь метку reviewed и результат Passed (testy-review-finish)",
+        "Отредактируй кейс 3685: уточни ожидаемый результат шага 3, проверив версию (testy_case_update)",
+        "Свяжи кейс 3685 с автотестом test_login (testy-autotest-metadata)",
+        "Открой админку Testy (testy-admin)",
     ],
 }

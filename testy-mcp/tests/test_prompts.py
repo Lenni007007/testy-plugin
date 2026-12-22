@@ -38,6 +38,7 @@ def test_prompts_over_stdio_without_setup(tmp_path, profile, access):
                 if prompt.name == 'testy-onboarding':
                     assert text.index('testy_config') < text.index('first_message') < text.index('testy_overview')
                     assert all(marker in text for marker in ('дословно', 'help', 'TESTY_MCP_ACCESS', 'добавь аккаунт Testy'))
+                    assert all(marker in text for marker in ('overview.skills', 'overview.examples', 'testy_case_update', 'testy_admin'))
                 else:
                     assert all(marker in text for marker in ('testy_admin', 'browser_url', 'how', '15 минут', 'Не вводи'))
             with pytest.raises(MCPError) as error:

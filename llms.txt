@@ -53,8 +53,8 @@ before any request leaves the process. The default is `write`.
 - `.claude-plugin/plugin.json` — Claude Code manifest with `userConfig`
 - `.mcp.json` — Claude Code MCP declaration
 - `gemini-extension.json` — Gemini CLI extension manifest
-- `testy-accounts`: open stands, settings and diagnostics with `testy_admin` or `testy-mcp-server admin`. For a new account call `testy_account_add` without arguments. The user completes the one-use browser form or runs the terminal wizard on the MCP host. Never collect credentials in chat or MCP forms.
-- `skills/` — ten skills, one `SKILL.md` each
+- `testy-admin`: by default open local administration for stands, accounts, settings and diagnostics with `testy_admin` or `testy-mcp-server admin`. For a new account call `testy_account_add` without arguments. The user completes the one-use browser form or runs the terminal wizard on the MCP host. Never collect credentials in chat or MCP forms.
+- `skills/` — ten skills, one `SKILL.md` each (eight consumer skills and two contributor skills). After setup, `testy-onboarding` presents all consumer skills from `testy_overview.skills` and 3–5 relevant requests from `testy_overview.examples`, including case editing when writes are allowed.
 - `testy-mcp/` — the `testy-mcp` package: MCP server and Python client
 - `AGENTS.md` — repository rules for maintainers
 - `README.md` / `README.ru.md` — user documentation

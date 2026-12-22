@@ -1005,8 +1005,8 @@ class DraftGateTests(GateTestCase):
                       for action in ("add", "list", "use"))
         tools += (ToolSpec(name="testy_admin", description="Local administration", method="admin",
                            properties={}, required=[], annotations=", read_only=True"),)
-        self.build("skill-only", extra_tools=tools, skill_name="testy-accounts",
-                   skill_source=REPO_ROOT / "skills" / "testy-accounts" / "SKILL.md")
+        self.build("skill-only", extra_tools=tools, skill_name="testy-admin",
+                   skill_source=REPO_ROOT / "skills" / "testy-admin" / "SKILL.md")
         self.assertEqual(self.report("skill-only").errors, [])
 
     def test_shipped_autotest_metadata_skill_satisfies_the_canon(self) -> None:

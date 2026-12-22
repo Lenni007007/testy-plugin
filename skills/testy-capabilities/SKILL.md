@@ -44,7 +44,7 @@ Read the capabilities with `testy_overview`; it is read-only, idempotent, and ma
    subset, answering `unsupported` for the rest; `full` exposes the whole catalog. When `access` is `read`, say that
    the session is read-only: every changing operation is absent from the catalog and refused, and
    `TESTY_MCP_ACCESS` in the settings file is the switch. Name the consumer `skills` when the user asks
-   what the plugin adds beyond raw Testy calls.
+   what the plugin adds beyond raw Testy calls. Use `examples` for sample requests allowed by the session.
 6. When `testy_config` reported `configured: false`, close with the unconfigured note described in
    `## Testy access` instead of offering to run an operation.
 

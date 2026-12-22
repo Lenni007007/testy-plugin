@@ -306,7 +306,14 @@ def test_overview_describes_the_integration_without_credentials():
     # The overview names the shipped consumer skills, not the contributor tooling.
     skills = {entry["name"] for entry in payload["skills"]}
     assert "testy-case-search" in skills
-    assert "testy-accounts" in skills
+    assert "testy-admin" in skills
+    assert all(entry["purpose"] for entry in payload["skills"])
+    assert 6 <= len(payload["examples"]) <= 8
+    for example in payload["examples"]:
+        assert re.search(r"[А-Яа-яЁё]", example)
+        assert not re.search(r"https?://|TESTY_(PASSWORD|API_TOKEN)|Bearer ", example)
+        assert set(re.findall(r"\btesty_\w+", example)) <= server_module.CORE_TOOL_NAMES
+        assert set(re.findall(r"\btesty-[a-z-]+", example)) <= skills
     assert "testy-create-skill" not in skills and "testy-plugin-analysis" not in skills
 
 
@@ -337,6 +344,8 @@ def test_overview_is_identical_between_calls_and_profiles():
 
     assert first == second
     assert narrowed["groups"] == first["groups"]
+    assert narrowed["skills"] == first["skills"]
+    assert narrowed["examples"] == first["examples"]
     assert narrowed["active_profile"] == "core"
     assert "testy_overview" in narrowed["active_tools"]
     assert "active_profile" not in first
