@@ -7280,6 +7280,18 @@ def stdio_probe(env: dict[str, str], args: list[str] | None = None, call: tuple[
     return asyncio.run(run_check())
 
 
+def test_stdio_scaffolds_registry_without_overriding_legacy(tmp_path):
+    env = profile_env(XDG_CONFIG_HOME=str(tmp_path), TESTY_ENV_FILE="", TESTY_URL="https://testy.example",
+                      TESTY_PROJECT_ID="13", TESTY_API_TOKEN="test-token")
+    _, result = stdio_probe(env, call=("testy_config", {}))
+    config = result.structured_content["data"]
+    path = tmp_path / "testy" / "accounts.json"
+    assert config["account"] is None and config["configured"]
+    assert config["project_id"] == 13 and config["base_url"] == "https://testy.example"
+    assert config["accounts_file"] == str(path)
+    assert json.loads(path.read_text()) == {"active": None, "accounts": []}
+
+
 def console_script() -> str:
     """Возвращает путь к установленной точке входа testy-mcp-server"""
 

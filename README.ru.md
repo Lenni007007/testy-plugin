@@ -103,7 +103,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 посторонний npm-пакет `testy@0.0.8`, после чего `omp plugin doctor` сообщает `No omp
 manifest (not an omp plugin)`: скиллы и MCP-сервер не подключаются. Квалификатор
 маркетплейса нужен всегда; проверяйте установленную версию через `omp plugin list` —
-там должно быть `testy@mlg-qa (0.2.100)`.
+там должно быть `testy@mlg-qa (0.2.101)`.
 
 ### Рукописная настройка, без плагина
 
@@ -206,7 +206,22 @@ git-репозитория отклоняется. Запущенная MCP-се
 
 ## Аккаунты
 
-Для нескольких входов используйте `~/.config/testy/accounts.json`: записи получают alias, URL, положительный `project_id` и логин с паролем либо токен. Выбор задаётся полем `active` или `TESTY_ACCOUNT`; без файла всё работает через прежний `plugin.env`.
+При первом запуске или вызове `testy-mcp-server account list` плагин создаёт `~/.config/testy/accounts.json`
+(права `0600`, каталог `0700`) с содержимым `{"active": null, "accounts": []}`. Существующий файл он не меняет.
+Пока аккаунт не выбран, Тейсти использует `plugin.env`. Заполните файл локально и перезапустите MCP:
+
+```json
+{
+  "active": "qa",
+  "accounts": [
+    {"alias": "qa", "url": "https://testy.example", "project_id": 13, "username": "qa", "password": "replace-me"}
+  ]
+}
+```
+
+Замените пароль из примера или укажите `token` вместо `username` и `password`.
+`TESTY_ACCOUNT` имеет приоритет над `active`. При явном пути (`--accounts-file`, `TESTY_ACCOUNTS_FILE`)
+или заданном `TESTY_ENV_FILE` плагин не создаёт шаблон автоматически.
 
 ```bash
 testy-mcp-server account add qa --url https://testy.example --project-id 13 --username qa --live
@@ -332,7 +347,7 @@ omp -p --auto-approve --cwd . '/skill:testy-create-skill <описание во�
 нормативные правила — в
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Текущий релиз: plugin version — `0.2.100`, package version — `0.2.61`.
+Текущий релиз: plugin version — `0.2.101`, package version — `0.2.62`.
 
 Выпуск: поднять патч плагина (и патч пакета с `uv.lock` для любых изменений в
 `testy-mcp/` вне тестов), добавить запись в `CHANGELOG.md`, пройти

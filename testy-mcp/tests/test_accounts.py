@@ -5,7 +5,7 @@ import stat
 
 import pytest
 
-from testy_mcp import _accounts, server
+from testy_mcp import _accounts, _transport, server
 from testy_mcp._transport import TestyError as AccountError
 
 
@@ -13,6 +13,77 @@ def account(alias="qa", **extra):
     value = {"alias": alias, "url": "https://testy.example", "project_id": 13, "username": "qa", "password": "pw"}
     value.update(extra)
     return value
+
+
+@pytest.fixture
+def home_registry(monkeypatch, tmp_path):
+    for key in ("TESTY_ACCOUNT", "TESTY_ACCOUNTS_FILE", "TESTY_ENV_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    directory = tmp_path / "testy"
+    monkeypatch.setattr(_transport, "HOME_CONFIG_PATH", directory / "plugin.env")
+    return directory / "accounts.json"
+
+
+def test_account_list_creates_private_legacy_template(home_registry, capsys):
+    with pytest.raises(SystemExit) as result:
+        server.main_sync(["account", "list"])
+    assert result.value.code == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["legacy"] and report["active"] is None and report["accounts"] == []
+    assert stat.S_IMODE(home_registry.stat().st_mode) == 0o600
+    assert stat.S_IMODE(home_registry.parent.stat().st_mode) == 0o700
+    assert json.loads(home_registry.read_text()) == {"active": None, "accounts": []}
+    assert _accounts.selected(_accounts.load_registry()) is None
+
+
+def test_existing_registry_is_untouched(home_registry):
+    home_registry.parent.mkdir()
+    content = json.dumps({"active": "qa", "accounts": [account()]})
+    home_registry.write_text(content)
+    assert _accounts.selected(_accounts.load_registry()) == "qa"
+    assert home_registry.read_text() == content
+
+
+def test_concurrent_first_edit_wins(home_registry, monkeypatch):
+    def publish(source, target):
+        target.write_text(json.dumps({"active": "qa", "accounts": [account()]}))
+        raise FileExistsError
+
+    monkeypatch.setattr(_accounts.os, "link", publish)
+    assert _accounts.selected(_accounts.load_registry()) == "qa"
+    assert list(home_registry.parent.iterdir()) == [home_registry]
+
+
+def test_read_only_home_does_not_block_legacy(home_registry, monkeypatch):
+    def deny(*args, **kwargs):
+        raise PermissionError
+
+    monkeypatch.setattr(_accounts, "NamedTemporaryFile", deny)
+    assert _accounts.list_accounts()["legacy"]
+    assert not home_registry.exists()
+
+
+def test_explicit_paths_do_not_scaffold(home_registry, tmp_path, monkeypatch):
+    other = tmp_path / "other.json"
+    assert _accounts.load_registry(other)["accounts"] == []
+    monkeypatch.setenv("TESTY_ACCOUNTS_FILE", str(other))
+    assert _accounts.list_accounts()["accounts_file"] == str(other)
+    monkeypatch.delenv("TESTY_ACCOUNTS_FILE")
+    monkeypatch.setenv("TESTY_ENV_FILE", str(tmp_path / "ci.env"))
+    assert _accounts.list_accounts()["legacy"]
+    assert not home_registry.exists() and not other.exists()
+
+
+@pytest.mark.parametrize("guard", ["git", "symlink"])
+def test_template_refuses_unsafe_paths(home_registry, tmp_path, guard):
+    if guard == "git":
+        (tmp_path / ".git").mkdir()
+    else:
+        home_registry.parent.mkdir()
+        home_registry.symlink_to(tmp_path / "missing")
+    with pytest.raises(AccountError, match=guard):
+        _accounts.load_registry()
+    assert not home_registry.exists()
 
 
 def test_registry_validation_rejects_unknown_and_duplicate_alias(tmp_path):

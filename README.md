@@ -103,7 +103,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 the unrelated npm package `testy@0.0.8`, and `omp plugin doctor` then reports `No omp
 manifest (not an omp plugin)`: the skills and the MCP server never load. Always keep the
 marketplace qualifier, and check the installed version with `omp plugin list` — it must
-show `testy@mlg-qa (0.2.100)`.
+show `testy@mlg-qa (0.2.101)`.
 
 ### Written by hand, without a plugin
 
@@ -204,7 +204,22 @@ environment overrides any file.
 
 ## Accounts
 
-Use `~/.config/testy/accounts.json` for multiple Testy logins. Each entry has an alias, URL, positive `project_id`, and either `username` plus password or a token. Select the registry `active` alias or set `TESTY_ACCOUNT`; without this file the legacy `plugin.env` flow remains unchanged.
+On first startup or `testy-mcp-server account list`, the plugin creates `~/.config/testy/accounts.json`
+(mode `0600`, directory `0700`) with `{"active": null, "accounts": []}`. It leaves existing files alone.
+With no active alias, Testy keeps using `plugin.env`. Edit the file locally, then restart MCP:
+
+```json
+{
+  "active": "qa",
+  "accounts": [
+    {"alias": "qa", "url": "https://testy.example", "project_id": 13, "username": "qa", "password": "replace-me"}
+  ]
+}
+```
+
+Replace the example password or use `token` instead of `username` and `password`.
+`TESTY_ACCOUNT` overrides `active`. Explicit paths (`--accounts-file`, `TESTY_ACCOUNTS_FILE`)
+and sessions with `TESTY_ENV_FILE` skip automatic creation.
 
 ```bash
 testy-mcp-server account add qa --url https://testy.example --project-id 13 --username qa --live
@@ -326,7 +341,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.100`, package version — `0.2.61`.
+Current release: plugin version — `0.2.101`, package version — `0.2.62`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

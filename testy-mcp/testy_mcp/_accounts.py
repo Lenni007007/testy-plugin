@@ -74,16 +74,33 @@ def _validate(registry: Any) -> Registry:
                 raise _invalid(f"{alias}.{field} must be a non-empty string")
         if ("password" in item) == ("token" in item) or ("password" in item and "username" not in item):
             raise _invalid(f"{alias}: provide username and password or token")
-    if "active" in registry:
+    if registry.get("active") is not None:
         lookup(registry, registry["active"])
     return registry
 
 
 def load_registry(path: str | Path | None = None) -> Registry:
+    target = registry_path(path)
     try:
-        data = json.loads(registry_path(path).read_text(encoding="utf-8"))
+        if target.is_symlink():
+            raise _invalid("refusing to read a symlink")
+        data = json.loads(target.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"accounts": []}
+        empty: Registry = {"active": None, "accounts": []}
+        # Explicit paths and isolated TESTY_ENV_FILE sessions must not populate the user's home.
+        if path is None and not os.getenv("TESTY_ACCOUNTS_FILE") and not os.getenv("TESTY_ENV_FILE"):
+            try:
+                _write_registry(empty, target, create_only=True)
+            except FileExistsError:
+                # Another process published its registry first. Read that file without retrying creation.
+                return load_registry(target)
+            except OSError:
+                pass  # A read-only home must not prevent legacy startup.
+        return empty
+    except (NotADirectoryError, PermissionError):
+        if path is None and not os.getenv("TESTY_ACCOUNTS_FILE") and not os.access(target.parent, os.X_OK):
+            return {"active": None, "accounts": []}
+        raise _invalid("cannot read registry") from None
     except (ValueError, RecursionError):
         raise _invalid("invalid JSON") from None
     except OSError:
@@ -92,20 +109,28 @@ def load_registry(path: str | Path | None = None) -> Registry:
 
 
 def save_registry(registry: Registry, path: str | Path | None = None) -> None:
-    target = registry_path(path)
-    content = json.dumps(_validate(registry), indent=2, ensure_ascii=False) + "\n"
     try:
-        if target.is_symlink() or _configure._inside_repository(target.resolve()):
-            raise _invalid("refusing to write a symlink or a file inside a git repository")
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # Never chmod an existing user-supplied parent (it may be /tmp).
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete_on_close=False) as tmp:
-            tmp.write(content)
-            tmp.close()
-            os.chmod(tmp.name, 0o600)
-            os.replace(tmp.name, target)
+        _write_registry(registry, registry_path(path), create_only=False)
     except (OSError, UnicodeError):
         raise _invalid("cannot save registry") from None
+
+
+def _write_registry(registry: Registry, target: Path, *, create_only: bool) -> None:
+    content = json.dumps(_validate(registry), indent=2, ensure_ascii=False) + "\n"
+    if target.is_symlink() or target.parent.is_symlink() or _configure._inside_repository(target.resolve()):
+        raise _invalid("refusing to write a symlink or a file inside a git repository")
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if create_only:
+        # Only the default Testy directory belongs to us, never an explicit parent such as /tmp.
+        target.parent.chmod(0o700)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete_on_close=False) as tmp:
+        tmp.write(content)
+        tmp.close()
+        os.chmod(tmp.name, 0o600)
+        if create_only:
+            os.link(tmp.name, target)  # Atomic publication without replacing a concurrent edit.
+        else:
+            os.replace(tmp.name, target)
 
 
 def selected(registry: Registry) -> str | None:
