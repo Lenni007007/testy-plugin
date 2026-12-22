@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import shlex
 import sys
 import time
 from collections.abc import Callable, Mapping
@@ -156,8 +157,8 @@ def launcher_command() -> str:
     """
 
     if (PACKAGE_ROOT / "pyproject.toml").is_file():
-        return f"uvx --from {PACKAGE_ROOT} testy-mcp-server"
-    return str(Path(sys.executable).parent / "testy-mcp-server")
+        return shlex.join(["uvx", "--from", str(PACKAGE_ROOT), "testy-mcp-server"])
+    return shlex.quote(str(Path(sys.executable).parent / "testy-mcp-server"))
 
 
 def setup_command() -> str:

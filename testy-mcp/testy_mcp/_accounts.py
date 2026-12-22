@@ -152,47 +152,60 @@ def _valid_alias(alias: Any) -> bool:
     return isinstance(alias, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", alias)) and ".." not in alias
 
 
+def connection_defaults(config: TestyConfig) -> dict[str, str]:
+    fields = {}
+    url = config.base_url
+    if url and not config.dev_url and _url(url) and not any(marker in url for marker in ("$", "*", "<", ">")):
+        fields["url"] = url
+    if config.project_id:
+        fields["project_id"] = str(config.project_id)
+    return fields
+
+
+def valid_project(value: str) -> bool:
+    return bool(re.fullmatch(r"0*[1-9][0-9]{0,18}", value))
+
+
 def terminal_setup(values: dict[str, str], *, make_active: bool) -> dict[str, Any]:
-    """Prepare a POSIX command, never a partial registry entry or a credential."""
+    """Only use unattended flags when all non-secret fields are known."""
     fields = {key: value.strip() for key, value in values.items() if value.strip()}
     alias = fields.get("alias")
-    auth = fields.get("auth", "password" if "username" in fields else None)
     if alias and not _valid_alias(alias):
-        raise TestyError("validation_error", "alias: используйте латиницу, цифры, точку, дефис или подчёркивание")
+        raise TestyError("validation_error", "Имя аккаунта должно начинаться с латинской буквы или цифры")
     for key in ("url", "dev_url"):
         if key in fields and not _url(fields[key]):
             raise TestyError("validation_error", f"{key}: нужен HTTP(S) адрес без учётных данных и параметров")
-    project = fields.get("project_id")
-    if project and not re.fullmatch(r"0*[1-9][0-9]{0,18}", project):
-        raise TestyError("validation_error", "project_id: укажите положительное целое число")
-    if auth == "token" and "username" in fields:
-        raise TestyError("validation_error", "Для токена оставьте логин пустым")
+    if "project_id" in fields:
+        if not valid_project(fields["project_id"]):
+            raise TestyError("validation_error", "project_id: укажите положительное целое число")
+        fields["project_id"] = fields["project_id"].lstrip("0")
     if any(not value.isprintable() for value in fields.values()):
         raise TestyError("validation_error", "Уберите управляющие символы")
+    auth = fields.get("auth", "password" if "username" in fields else None)
     required = ["alias", "url", "project_id"]
     if not auth:
         required.append("auth")
     if auth != "token":
         required.append("username")
     missing = [key for key in required if key not in fields]
-    if project:
-        project = fields["project_id"] = project.lstrip("0")
-    args = ["testy-mcp-server", "account", "add", alias or "<alias>", "--url", fields.get("url", "<url>"),
-            "--project-id", project or "<project_id>"]
-    if auth != "token":
-        args.append("--username=" + fields.get("username", "<username>"))
-    if "dev_url" in fields:
-        args.extend(["--dev-url", fields["dev_url"]])
-    if "access" in fields:
-        args.extend(["--access", fields["access"]])
-    args.extend(["--make-active" if make_active else "--activate-if-empty", "--prompt-secret", "--live"])
+    args = ["account", "add"]
+    if alias:
+        args.append(alias)
+    if not missing:
+        args.extend(["--url", fields["url"], "--project-id", fields["project_id"]])
+        if auth == "password":
+            args.append("--username=" + fields["username"])
+        if "dev_url" in fields:
+            args.extend(["--dev-url", fields["dev_url"]])
+        if "access" in fields:
+            args.extend(["--access", fields["access"]])
+        args.extend(["--make-active" if make_active else "--activate-if-empty", "--prompt-secret", "--live"])
     return {
-        "status": "needs_terminal_secret", "alias": alias, "terminal_command": shlex.join(args),
+        "status": "needs_terminal_secret", "alias": alias,
+        "terminal_command": transport.launcher_command() + " " + shlex.join(args),
         "fields_needed_in_chat": missing, "fields": fields,
-        "message": ("Уточните только недостающие несекретные поля и повторите testy_account_add. Для token логин не нужен. "
-                    if missing else "Передайте команду без изменений пользователю для запуска в POSIX-терминале на машине MCP. ")
-                   + "Пароль или токен вводите только в терминале без эха, не в чате и не в форме. "
-                     "После выполнения проверьте testy_account_list или переключитесь через testy_account_use.",
+        "message": "Веб-страница недоступна. Запустите команду в терминале на машине MCP. "
+                   "Мастер запросит недостающие поля. Пароль или токен вводите только там, не в чате.",
     }
 
 

@@ -799,22 +799,21 @@ class TestyService:
         from testy_mcp._account_page import AccountPages, TTL
 
         result = _accounts.terminal_setup(fields, make_active=make_active)
-        if result["fields_needed_in_chat"]:
-            return result
-        item = {k: v for k, v in result["fields"].items() if k in _accounts.FIELDS}
-        item["project_id"] = int(item["project_id"])
         if self._account_pages is None:
             try:
                 self._account_pages = AccountPages()
             except OSError:
                 return result
+        defaults = _accounts.connection_defaults(self.client.config)
+        current = self.client.config.account or defaults.get("url")
+        link = self._account_pages.invite(defaults | result["fields"], make_active, current)
+        port = self._account_pages.server_port
         return {
-            "status": "needs_secret", "alias": item["alias"], "expires_in": TTL,
-            "browser_url": self._account_pages.invite(item, make_active),
-            "terminal_command": result["terminal_command"],
-            "how": "Откройте ссылку на машине MCP, проверьте адрес Testy и введите пароль или токен. "
-                   "Аккаунт сохранится автоматически. Либо выполните terminal_command в терминале на той же машине. "
-                   "Не отправляйте секрет в чат или MCP-форму.",
+            "status": "needs_secret", "alias": result["alias"], "expires_in": TTL,
+            "browser_url": link, "terminal_command": result["terminal_command"],
+            "how": "Откройте ссылку на машине MCP в течение 10 минут, заполните форму и нажмите «Сохранить и проверить». "
+                   f"Для удалённого MCP используйте ssh -L {port}:127.0.0.1:{port} <хост>. "
+                   "Пароль или токен в чат не отправляйте.",
         }
 
     def overview(self) -> dict[str, Any]:

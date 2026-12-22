@@ -22,7 +22,6 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from mcp import types
 from mcp.server import Server, stdio
-from mcp.shared.exceptions import MCPError
 
 from testy_mcp import _configure as configure
 from testy_mcp import _log
@@ -43,8 +42,8 @@ INSTRUCTIONS = (
     "SETUP, FIRST MESSAGE: on the first user turn about Testy, call `testy_config` first. Open with its "
     "`first_message` verbatim. If `configured` is false, briefly explain what the plugin is for when the user "
     "is getting started, relay `help` verbatim, and stop ordinary work. For local setup even when unconfigured, "
-    "use testy-accounts: testy_account_list, testy_account_add or testy_account_use. Secrets only on the "
-    "one-use local page or in the terminal, never in chat or MCP forms. "
+    "use testy-accounts. For a new account call testy_account_add without arguments and show the one-use "
+    "browser link. The user enters all fields there, never send credentials through chat or MCP. "
     "Check `pinned_to_dev_url` and `debug_dev` before "
     "using Testy data. If either is true, stop ordinary work: DEV is only for explicit MCP debugging, never "
     "evidence about production cases. Never switch instances or reuse case IDs across instances. "
@@ -464,40 +463,7 @@ ACCOUNT_FIELDS: dict[str, Any] = {
 }
 
 
-async def _account_fields(ctx: Any, arguments: dict[str, Any], service: TestyService) -> dict[str, str]:
-    fields = {k: v for k, v in arguments.items() if k in ACCOUNT_FIELDS}
-    session = getattr(ctx, "session", None)
-    if session is None or not hasattr(session, "elicit_form"):
-        return fields
-    if all(fields.get(k) for k in ("alias", "url", "project_id")) and (
-        fields.get("username") or fields.get("auth") == "token"
-    ):
-        return fields
-    check = getattr(session, "check_client_capability", None)
-    if check and not check(types.ClientCapabilities(elicitation=types.ElicitationCapability(
-        form=types.FormElicitationCapability()
-    ))):
-        return fields
-    config = service.client.config
-    from testy_mcp import _accounts
-    url = config.base_url if not config.dev_url and _accounts._url(config.base_url) else None
-    defaults = {"url": url, "project_id": str(config.project_id or ""), **fields}
-    properties = {k: {**v, "default": defaults[k]} if defaults.get(k) else v for k, v in ACCOUNT_FIELDS.items()}
-    try:
-        result = await session.elicit_form(
-            "Новый аккаунт Testy. Пароль или токен вводите только на отдельной локальной странице или в терминале.",
-            {"type": "object", "properties": properties, "required": ["alias", "url", "project_id", "auth"]},
-        )
-    except MCPError:
-        return fields
-    if result.action == "cancel":
-        raise TestyError("cancelled", "Добавление аккаунта отменено")
-    if result.action != "accept":
-        return fields
-    content = result.content
-    if not isinstance(content, dict) or not Draft202012Validator(_schema(ACCOUNT_FIELDS)).is_valid(content):
-        raise TestyError("validation_error", "Проверьте поля формы. Секреты вводите только в терминале")
-    return content
+
 
 
 @lru_cache(maxsize=1)
@@ -1163,14 +1129,10 @@ def tool_definitions() -> tuple[types.Tool, ...]:
         ),
         _tool(
             "testy_account_add",
-            "Prepare local account setup even in read mode. Call with no arguments for a non-secret form. "
-            "For needs_secret give browser_url to the user for 10 minutes on the MCP host. Never open it yourself. "
-            "Otherwise ask only for missing fields_needed_in_chat (auth=password requires username; "
-            "auth=token omits it), then call again with the provided fields and answers. Never request, repeat or pass "
-            "credentials in chat or MCP forms. When no fields are missing, also give terminal_command verbatim to the "
-            "user to run on the MCP host; hidden terminal input, save and live check happen there. The first "
-            "account becomes default; make_active only on request. After confirmation use testy_account_list "
-            "or testy_account_use to switch. No Testy changes.",
+            "Открывает одноразовую локальную веб-форму для добавления аккаунта Testy. Вызывайте без аргументов. "
+            "Покажите пользователю browser_url на 10 минут, не открывайте ссылку сами. Все поля, включая пароль "
+            "или токен, пользователь заполняет на странице, не в чате. Альтернатива: terminal_command на машине MCP. "
+            "После сохранения проверьте testy_account_list. Доступно и в режиме read, не меняет данные Testy.",
             _schema({**ACCOUNT_FIELDS, "make_active": {"type": "boolean", "default": False}}),
             read_only=True, destructive=False, idempotent=False,
         ),
@@ -2302,6 +2264,7 @@ def build_server(
     tools = select_tools(profile, access)
     read_only_catalog = {tool.name: bool(tool.annotations and tool.annotations.read_only_hint) for tool in tool_definitions()}
     read_only_catalog["testy_account_use"] = False
+    read_only_catalog["testy_account_add"] = False  # The listener belongs to the shared service.
     hidden_by_access = (
         {tool.name for tool in tool_definitions() if not tool.annotations.read_only_hint}
         if access == transport.ACCESS_READ
@@ -2418,7 +2381,6 @@ def build_server(
         except TestyError as exc:
             return _error(exc)
         recorded = False
-        fields: dict[str, str]
         try:
             dispatch = {
                 "testy_capabilities": lambda: _capabilities(service, profile, tools, access),
@@ -2565,7 +2527,9 @@ def build_server(
                 "testy_instance_info": lambda: service.instance_info(),
                 "testy_account_list": lambda: __import__("testy_mcp._accounts", fromlist=["list_accounts"]).list_accounts(),
                 "testy_account_use": lambda: _account_use(arguments, service),
-                "testy_account_add": lambda: service.account_add(fields, make_active=arguments.get("make_active", False)),
+                "testy_account_add": lambda: service.account_add(
+                    {k: v for k, v in arguments.items() if k in ACCOUNT_FIELDS}, make_active=arguments.get("make_active", False)
+                ),
                 "testy_config": lambda: {
                     **service.config(),
                     "access": access,
@@ -2754,13 +2718,7 @@ def build_server(
             progress_token = progress.begin_progress(_progress_callback(ctx, params))
             started = time.monotonic()
             try:
-                if name == "testy_account_add":
-                    # Invitations must outlive the per-call services used by normal reads.
-                    async with operation_lock:
-                        fields = await _account_fields(ctx, arguments, service)
-                        data = dispatch[name]()
-                else:
-                    service, data = await execute(name, dispatch[name], assign)
+                service, data = await execute(name, dispatch[name], assign)
             finally:
                 recorded = transport.mutation_recorded()
                 transport.end_mutation_tracking(token)
@@ -2852,9 +2810,10 @@ def _cli_parser() -> argparse.ArgumentParser:
     account = commands.add_parser("account", help="Manage the JSON account registry")
     account_commands = account.add_subparsers(dest="account_command", required=True)
     add = account_commands.add_parser("add", help="Create or update an account")
-    add.add_argument("alias")
-    add.add_argument("--url", required=True)
-    add.add_argument("--project-id", required=True)
+    add.add_argument("alias", nargs="?")
+    add.add_argument("--url")
+    add.add_argument("--project-id")
+    add.add_argument("--no-input", action="store_true", help="Не задавать вопросов, использовать флаги")
     add.add_argument("--username")
     credentials = add.add_mutually_exclusive_group()
     credentials.add_argument("--password-stdin", action="store_true")
@@ -3067,6 +3026,14 @@ def _run_account(arguments: argparse.Namespace) -> int:
             _accounts.remove_account(arguments.alias, arguments.confirm or "", path)
             print(json.dumps({"removed": arguments.alias}))
             return 0
+        if not (arguments.alias and arguments.url and arguments.project_id):
+            if arguments.no_input or not sys.stdin.isatty() or arguments.password_stdin or arguments.token_stdin:
+                raise TestyError("validation_error", "Укажите имя аккаунта, --url и --project-id или запустите мастер в терминале")
+            from testy_mcp import _account_wizard
+
+            return _account_wizard.run(arguments)
+        if arguments.no_input and arguments.prompt_secret:
+            raise TestyError("validation_error", "--no-input несовместим с --prompt-secret")
         item = {"alias": arguments.alias, "url": arguments.url, "project_id": int(arguments.project_id)}
         if arguments.dev_url:
             item["dev_url"] = arguments.dev_url
@@ -3085,7 +3052,7 @@ def _run_account(arguments: argparse.Namespace) -> int:
             item["token"] = _read_secret_stdin("TESTY_API_TOKEN")
         else:
             secrets = _credentials_from_environment()
-            entries = _accounts.load_registry(path)["accounts"]
+            entries = _accounts.load_registry(_accounts.registry_path(path))["accounts"]
             old: dict[str, Any] = next((
                 entry for entry in entries
                 if entry["alias"] == arguments.alias and entry["url"] == arguments.url
@@ -3093,14 +3060,15 @@ def _run_account(arguments: argparse.Namespace) -> int:
             ), {})
             if arguments.username:
                 previous = old.get("password") if old.get("username") == arguments.username else None
-                item["password"] = secrets.get("TESTY_PASSWORD") or previous or _prompt_secret(
-                    "TESTY_PASSWORD", "Testy password"
-                )
+                password = secrets.get("TESTY_PASSWORD") or previous
+                if not password and arguments.no_input:
+                    raise TestyError("configuration_error", "Передайте пароль через --password-stdin")
+                item["password"] = password or _prompt_secret("TESTY_PASSWORD", "Testy password")
             elif secrets.get("TESTY_API_TOKEN"):
                 item["token"] = secrets["TESTY_API_TOKEN"]
             elif old:
                 item.update({field: old[field] for field in ("username", "password", "token") if field in old})
-            elif sys.stdin.isatty():
+            elif not arguments.no_input and sys.stdin.isatty():
                 item["token"] = _prompt_secret("TESTY_API_TOKEN", "Testy API token")
             else:
                 raise TestyError("configuration_error", "Credentials required: use --username with TESTY_PASSWORD, "
@@ -3113,6 +3081,9 @@ def _run_account(arguments: argparse.Namespace) -> int:
             report["live"] = configure.live_check(_accounts.account_config(saved))
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 1 if arguments.live and not report["live"]["ok"] else 0
+    except (EOFError, KeyboardInterrupt):
+        print("\nОперация отменена.", file=sys.stderr)
+        return 130
     except (TestyError, ValueError) as error:
         print(f"testy-mcp-server: {error}", file=sys.stderr)
         return 2

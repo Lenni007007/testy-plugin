@@ -126,7 +126,7 @@ OVERVIEW: Final[dict[str, object]] = {
         ),
     },
     "skills": [
-        {"name": "testy-accounts", "purpose": "list or switch local accounts and set up a login on a one-use local page or in the terminal"},
+        {"name": "testy-accounts", "purpose": "list or switch local accounts and fill in a complete account on a one-use local page or in the terminal wizard"},
         {"name": "testy-onboarding", "purpose": "explain setup and suggest a first useful Testy request in chat"},
         {"name": "testy-capabilities", "purpose": "answer what the plugin and this server can do"},
         {"name": "testy-case-search", "purpose": "find cases by lifecycle mode or by project label"},

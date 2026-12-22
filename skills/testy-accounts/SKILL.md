@@ -19,14 +19,14 @@ Call `testy_config` first. With `configured: false`, stop ordinary Testy work, r
 ## Workflow
 
 1. To list accounts, call `testy_account_list`. For a switch, call `testy_account_use` with the exact alias. Set `persist` only on an explicit request to remember the choice.
-2. To add an account, call `testy_account_add`. Set `make_active` only when explicitly requested. The first saved default is automatic. A client may show a form for non-secret fields only. The user fills it in. If cancelled, stop.
-3. For `needs_terminal_secret`, ask only for missing non-secret fields in `fields_needed_in_chat`: alias, URL, project ID, authentication method and login for password authentication. A token login needs no username. Accept optional access and DEV URL only as requested. Call the tool again with the complete non-secret values. Never run or show an incomplete command.
-4. For `needs_secret`, show the one-use `browser_url` and its ten-minute lifetime. Only the user opens it on the MCP host, checks the destination and enters the secret. The local page saves the account and checks login. As an alternative, or if the page is unavailable, give the complete `terminal_command` verbatim for the user to run in a POSIX terminal on that host. A failed live check leaves the entry saved; offer to repeat setup for that alias.
-5. After the user confirms completion, call `testy_account_list` to confirm storage or `testy_account_use` for a requested switch. A listing does not prove live access.
+2. To add an account, call `testy_account_add` without arguments. Only prefill non-secret fields the user supplied. Set `make_active` only on request. The first saved default is automatic.
+3. For `needs_secret` show `browser_url`. The user has ten minutes to open it on the MCP host, check the destination, fill in all fields and save. For a remote host relay the forwarding instructions from `how`. Never open the page yourself.
+4. If the user prefers a terminal or the tool returns `needs_terminal_secret`, give the returned `terminal_command` for the user to run on the MCP host. The wizard prompts for missing fields. Do not copy a masked command; offer `testy-mcp-server account add` if installed. Only on fallback, clarify missing non-secret fields if requested.
+5. After confirmation call `testy_account_list` to verify storage, then `testy_account_use` only if the user requested a switch. A listing does not prove live access. A failed login leaves the entry saved; offer a fresh link for that account.
 
 ## Output
 
-Reply in Russian. For a list use a table: alias, login, stand, project, access, active. For setup give the command or missing fields, then the saved details and the actual live result if known. Distinguish a saved default from a session switch.
+Reply in Russian. For a list use a table: alias, login, stand, project, access, active. For setup give the link or terminal alternative, then the saved details and the actual live result if known. Distinguish a saved default from a session switch.
 
 ## Rules
 

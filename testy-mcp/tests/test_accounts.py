@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import stat
 
@@ -169,15 +170,17 @@ def test_one_use_account_page(home_registry, monkeypatch, caplog, capsys, auth):
     assert pages.thread.daemon
     try:
         page = requests.get(url, timeout=3)
-        assert 'type="password"' in page.text and "Аккаунт qa" in page.text
+        assert 'type="password"' in page.text and 'value="qa" readonly' in page.text
         assert page.headers["Cache-Control"] == "no-store" and page.headers["X-Frame-Options"] == "DENY"
         assert "form-action 'self'" in page.headers["Content-Security-Policy"]
         assert requests.get(url + "x", timeout=3).status_code == 404
-        assert requests.post(url, data={"secret": " "}, timeout=3).status_code == 400
-        assert requests.post(url, data={"secret": "x" * 8192}, timeout=3).status_code == 413
+        assert requests.post(url, data={"alias": "other"}, timeout=3).status_code == 200
+        assert requests.post(url, data={auth: "x" * 16384}, timeout=3).status_code == 413
+        assert requests.get(url, headers={"Host": "other.example"}, timeout=3).status_code == 404
         assert requests.post(url, data={"secret": "bad"}, headers={"Origin": "https://other.example"}, timeout=3).status_code == 403
         assert not _accounts.list_accounts()["accounts"]
-        done = requests.post(url, data={"secret": "private-value"}, timeout=3)
+        done = requests.post(url, data={**fields, auth: "private-value"}, timeout=3)
+        assert "Готово" in done.text and requests.get(url, timeout=3).status_code == 410
         assert ("вход выполнен как alice" if auth == "password" else "вход не удался") in done.text
         assert requests.post(url, data={"secret": "bad"}, timeout=3).status_code == 410
         assert probes == ["qa"] and _accounts.list_accounts()["active"] == "qa"
@@ -200,17 +203,112 @@ def test_terminal_command_prompts_despite_inherited_secret(home_registry, monkey
     fields = {"alias": "new", "url": "https://testy.example", "project_id": "13", "auth": auth}
     if auth == "password":
         fields["username"] = "alice"
-    args = shlex.split(_accounts.terminal_setup(fields, make_active=make_active)["terminal_command"])
+    command = _accounts.terminal_setup(fields, make_active=make_active)["terminal_command"]
+    assert command.startswith(_transport.launcher_command()) and "private-value" not in command
+    args = shlex.split(command.removeprefix(_transport.launcher_command()))
     monkeypatch.setattr(server, "PROCESS_SECRETS", {"TESTY_API_TOKEN": "wrong", "TESTY_PASSWORD": "wrong"})
     monkeypatch.setattr(server.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(server.getpass, "getpass", lambda label: "private-value")
     monkeypatch.setattr(server.configure, "live_check", lambda config: {"ok": config.auth_mode == auth})
     with pytest.raises(SystemExit) as result:
-        server.main_sync(args[1:])
+        server.main_sync(args)
     assert result.value.code == 0 and "private-value" not in capsys.readouterr().out
     registry = _accounts.load_registry()
     assert registry["active"] == ("new" if make_active else "qa")
     assert _accounts.lookup(registry, "new")[auth] == "private-value"
+
+
+def test_empty_form_retries_and_activates(home_registry, monkeypatch):
+    from testy_mcp._service import TestyService as Service
+
+    _accounts.save_registry({"active": "qa", "accounts": [account()]})
+    original = home_registry.read_bytes()
+    service = Service()
+    monkeypatch.setattr(server.configure, "live_check", lambda _: {"ok": True, "username": "alice"})
+    try:
+        url = service.account_add({})["browser_url"]
+        page = requests.get(url, timeout=3)
+        assert "color-scheme: dark" in page.text and "Новый аккаунт Testy" in page.text
+        nonce = re.search(r'<script nonce="([^"]+)"', page.text)[1]
+        assert f"script-src 'nonce-{nonce}'" in page.headers["Content-Security-Policy"]
+        for field in ["alias", "url", "project_id", "auth", "username", "password", "token", "dev_url", "access", "make_active"]:
+            assert f'name="{field}"' in page.text
+        fields = {"alias": "next", "url": "https://testy.example", "project_id": "12", "username": "alice",
+                  "auth": "password", "password": "private-value", "dev_url": "https://dev.example", "access": "read",
+                  "make_active": "on"}
+        for invalid in ({"url": "bad"}, {"alias": "../other"}, {"username": ""}, {"project_id": "0"}, {"password": ""}):
+            fail = requests.post(url, data=fields | invalid, timeout=3)
+            assert fail.status_code == 200 and 'role="alert"' in fail.text
+            assert 'value="https://dev.example"' in fail.text and "private-value" not in fail.text
+            assert home_registry.read_bytes() == original
+        assert "Готово" in requests.post(url, data=fields, timeout=3).text
+        registry = _accounts.load_registry()
+        assert registry["active"] == "next"
+        saved = _accounts.lookup(registry, "next")
+        assert saved["access"] == "read" and saved["dev_url"] == fields["dev_url"]
+        assert saved["password"] == "private-value" and "token" not in saved
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("mode", ["password", "token", "cancel", "defaults", "failed"])
+def test_wizard(home_registry, mode, monkeypatch, capsys):
+    monkeypatch.setattr(server.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setenv("TESTY_URL", "https://testy.example")
+    monkeypatch.delenv("TESTY_DEV_URL", raising=False)
+    monkeypatch.setenv("TESTY_PROJECT_ID", "13")
+    if mode == "defaults":
+        _accounts.save_registry({"active": "qa", "accounts": [account(password="private-value")]})
+    answers = ["../bad", "qa", "invalid", "", "0", "", "2" if mode == "token" else ""]
+    if mode != "token":
+        answers.append("" if mode == "defaults" else "alice")
+    answers.extend(["", "2", "n" if mode == "cancel" else ""])
+    prompts = []
+
+    def ask(prompt):
+        prompts.append(prompt)
+        return answers.pop(0)
+
+    monkeypatch.setattr("builtins.input", ask)
+    monkeypatch.setattr(server.getpass, "getpass", lambda _: "" if mode == "defaults" else "private-value")
+    probes = []
+
+    def probe(config):
+        probes.append(config.account)
+        return {"ok": mode != "failed", "username": "alice"}
+
+    monkeypatch.setattr(server.configure, "live_check", probe)
+    with pytest.raises(SystemExit) as result:
+        server.main_sync(["account", "add"])
+    output = capsys.readouterr()
+    assert "private-value" not in output.out + output.err + str(prompts)
+    assert not answers and result.value.code == int(mode == "failed")
+    if mode == "cancel":
+        assert not home_registry.exists() and not probes
+        return
+    registry = _accounts.load_registry()
+    saved = _accounts.lookup(registry, "qa")
+    assert saved["token" if mode == "token" else "password"] == "private-value"
+    assert saved["project_id"] == 13 and saved["access"] == "read" and saved["url"] == "https://testy.example"
+    assert registry["active"] == "qa" and probes == ["qa"]
+    assert ("Вход не удался" if mode == "failed" else "Вход выполнен как alice") in output.out
+
+
+@pytest.mark.parametrize("tty,flags,code", [(False, [], 2), (True, ["--no-input"], 2), (True, [], 130),
+    (True, ["qa", "--no-input", "--url", "https://testy.example", "--project-id", "13", "--username", "a"], 2)])
+def test_wizard_no_input_or_eof(home_registry, tty, flags, code, monkeypatch):
+    monkeypatch.setattr(server.sys.stdin, "isatty", lambda: tty)
+    monkeypatch.setattr(server, "PROCESS_SECRETS", {})
+    monkeypatch.setattr(server.getpass, "getpass", lambda _: pytest.fail("unexpected prompt"))
+
+    def stop(prompt):
+        assert code == 130
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", stop)
+    with pytest.raises(SystemExit) as result:
+        server.main_sync(["account", "add", *flags])
+    assert result.value.code == code and not home_registry.exists()
 
 
 def test_registry_validation_rejects_unknown_and_duplicate_alias(tmp_path):

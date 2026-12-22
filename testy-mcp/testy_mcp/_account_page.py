@@ -15,7 +15,7 @@ from . import _accounts, _configure
 from ._transport import TestyError
 
 TTL = 600
-MAX_BODY = 8192
+MAX_BODY = 16 * 1024
 
 
 @dataclass
@@ -24,6 +24,7 @@ class Invitation:
     expires: float
     fields: dict[str, Any]
     make_active: bool
+    current: str | None
     used: bool = False
     live_ok: bool | None = None
 
@@ -42,11 +43,11 @@ class AccountPages(ThreadingHTTPServer):
         self.server_close()
         self.thread.join()
 
-    def invite(self, fields: dict[str, Any], make_active: bool) -> str:
+    def invite(self, fields: dict[str, Any], make_active: bool, current: str | None) -> str:
         now = time.monotonic()
-        entry = Invitation(secrets.token_urlsafe(32), now + TTL, fields, make_active)
+        entry = Invitation(secrets.token_urlsafe(32), now + TTL, fields, make_active, current)
         with self.lock:
-            self.pending = [p for p in self.pending if p.expires > now and p.fields['alias'] != fields['alias']][-63:]
+            self.pending = [p for p in self.pending if p.expires > now][-63:]
             self.pending.append(entry)
         return f"http://{self.host}/s/{entry.key}"
 
@@ -66,16 +67,13 @@ class _Handler(BaseHTTPRequestHandler):
         # BaseHTTPRequestHandler normally logs the request path, including the invitation.
         return
 
-    def _reply(self, status: int, body: str = "") -> None:
+    def _reply(self, status: int, body: str = "", nonce: str = "") -> None:
         page = f'''<!doctype html><html lang="ru"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Аккаунт Testy</title>
-<style>body{{margin:10vh auto;padding:0 1.25rem;max-width:29rem;font:17px/1.5 system-ui;color:#172e37;
-overflow-wrap:anywhere}}h1{{line-height:1.2;font-size:1.75rem}}form{{margin-top:2rem}}
-input,button{{font:inherit;border:1px solid #58737b;border-radius:6px;padding:.65rem .85rem}}
-input{{display:block;width:100%;box-sizing:border-box;margin:.35rem 0 1rem}}
-button{{background:#006354;color:white;cursor:pointer}}button:hover{{background:#00483e}}
-:focus-visible{{outline:3px solid #1675bb;outline-offset:3px}}[role=alert]{{color:#a12213}}</style>
-<main><strong>Testy</strong>{body or '<p>Ссылка недоступна.</p>'}</main></html>'''.encode()
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Новый аккаунт Testy</title>
+<style>{STYLE}</style><main>{body or '<h1>Ссылка недоступна</h1><p>Запросите новую ссылку в чате.</p>'}</main></html>'''.encode()
+        policy = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+        if nonce:
+            policy += f"; script-src 'nonce-{nonce}'"
         self.send_response(status)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Content-Length', str(len(page)))
@@ -83,7 +81,7 @@ button{{background:#006354;color:white;cursor:pointer}}button:hover{{background:
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
-        self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+        self.send_header('Content-Security-Policy', policy)
         self.end_headers()
         self.wfile.write(page)
 
@@ -99,22 +97,60 @@ button{{background:#006354;color:white;cursor:pointer}}button:hover{{background:
             return None
         return entry
 
-    def _form(self, entry: Invitation, error: str = '') -> None:
-        item = entry.fields
-        label = 'Пароль' if 'username' in item else 'API-токен'
-        login = escape(item.get('username', 'по токену'))
-        destination = escape(item.get('dev_url', item['url']))
-        notice = f'<p role="alert">{error}</p>' if error else ''
-        self._reply(400 if error else 200, f'''<h1>Аккаунт {escape(item['alias'])}</h1>
-<p>Проект {item['project_id']} · {login} · {item.get('access', 'write')}</p>
-<p>Проверьте адрес перед вводом. Для проверки входа секрет будет отправлен на <strong>{destination}</strong>.</p>
-<p>Запись с тем же именем будет заменена на этом компьютере.</p>{notice}
-<form method="post"><label>{label}<input type="password" name="secret" autocomplete="off" required></label>
-<button>Сохранить</button></form>''')
+    def _form(self, entry: Invitation, values: dict[str, str], error: str = '') -> None:
+        def value(key: str) -> str:
+            return escape(values.get(key, ''))
+
+        nonce = secrets.token_urlsafe(24)
+        alias = entry.fields.get('alias')
+        token = values.get('auth') == 'token'
+        current = 'Сейчас: ' + escape(entry.current) if entry.current else 'Подключите проект для работы в чате'
+        notice = f'<p role="alert">{escape(error)}</p>' if error else ''
+        self._reply(200, f'''<h1>Новый аккаунт Testy</h1><p>{current}</p>{notice}
+<form method="post" autocomplete="off">
+<fieldset><legend>Подключение</legend>
+<div class="row"><label>Имя аккаунта<input name="alias" type="text" placeholder="main" required
+ pattern="[A-Za-z0-9][A-Za-z0-9._\\-]*" title="Латиница, цифры, точка, дефис или подчёркивание"
+ value="{escape(alias) if alias else value('alias')}" {'readonly' if alias else ''}></label>
+<label>Номер проекта<input name="project_id" type="number" min="1" required placeholder="13" value="{value('project_id')}"></label></div>
+<label>Адрес Testy<input name="url" type="url" placeholder="https://testy.example" required value="{value('url')}"></label>
+</fieldset>
+<fieldset><legend>Вход</legend>
+<div class="choices"><label><input type="radio" name="auth" value="password" {'' if token else 'checked'}>Логин и пароль</label>
+<label><input type="radio" name="auth" value="token" {'checked' if token else ''}>API-токен</label></div>
+<div id="login" class="row"><label>Логин<input name="username" type="text" placeholder="Логин" value="{value('username')}"></label>
+<label>Пароль<input name="password" type="password" autocomplete="new-password"></label></div>
+<label id="api">API-токен<input name="token" type="password" autocomplete="off"></label>
+<small>Пароль или токен сохраняется только в локальном файле <code>{escape(str(_accounts.registry_path()))}</code> (0600).</small>
+</fieldset>
+<fieldset><legend>Дополнительно</legend>
+<div class="row"><label>DEV URL <small>необязательно</small><input type="url" name="dev_url" placeholder="Только для отладки" value="{value('dev_url')}"></label>
+<label>Доступ<select name="access"><option value="write">Чтение и запись</option>
+<option value="read" {'selected' if values.get('access') == 'read' else ''}>Только чтение</option></select></label></div>
+<label class="check"><input type="checkbox" name="make_active" value="1" {'checked' if values.get('make_active') else ''}>Сделать аккаунтом по умолчанию</label>
+<small>Первый аккаунт станет основным автоматически. Запись с тем же именем будет заменена.</small></fieldset>
+<p>Проверьте адреса: для входа секрет отправится на DEV URL, если он задан, иначе на адрес Testy.</p>
+<button>Сохранить и проверить</button></form>
+<script nonce="{nonce}">
+const form = document.forms[0];
+function toggle() {{
+  const token = form.elements.auth.value === 'token';
+  for (const [id, hide] of [['login', token], ['api', !token]]) {{
+    const group = document.getElementById(id);
+    group.hidden = hide;
+    for (const input of group.querySelectorAll('input')) {{
+      input.disabled = hide;
+      input.required = !hide;
+    }}
+  }}
+}}
+form.addEventListener('change', toggle);
+toggle();
+</script>''', nonce)
 
     def do_GET(self) -> None:
         if entry := self._lookup():
-            self._form(entry)
+            self._form(entry, {**entry.fields, 'make_active': '1' if entry.make_active else ''})
 
     def do_POST(self) -> None:
         entry = self._lookup()
@@ -132,22 +168,25 @@ button{{background:#006354;color:white;cursor:pointer}}button:hover{{background:
             raw = self.rfile.read(length)
             if len(raw) != length:
                 return self._reply(400)
-            values = parse_qs(raw.decode(), max_num_fields=1, errors='strict')
-            secret = values['secret'][0]
-            if not secret.strip() or not secret.isprintable():
+            data = parse_qs(raw.decode(), max_num_fields=12, errors='strict', keep_blank_values=True)
+            if any(len(v) != 1 for v in data.values()):
                 raise ValueError
-        except (ValueError, KeyError):
-            return self._form(entry, 'Введите пароль или токен без управляющих символов.')
-        field = 'password' if 'username' in entry.fields else 'token'
-        item = {**entry.fields, field: secret}
+        except ValueError:
+            return self._reply(400)
+        fields = {k: v[0].strip() for k, v in data.items() if k in PUBLIC_FIELDS}
+        try:
+            item = _submission(fields, data, entry.fields.get('alias'))
+        except ValueError as exc:
+            return self._form(entry, fields, str(exc))
         try:
             with self.pages.lock:
                 if entry.used or time.monotonic() >= entry.expires or entry not in self.pages.pending:
                     return self._reply(410)
-                _accounts.add_or_update_account(item, make_active=entry.make_active, activate_if_empty=True)
+                _accounts.add_or_update_account(item, make_active=fields.get('make_active') in ('1', 'on', 'true'),
+                                                activate_if_empty=True)
                 entry.used = True
         except TestyError:
-            return self._form(entry, 'Не удалось сохранить аккаунт. Проверьте настройки и права на файл.')
+            return self._form(entry, fields, 'Не удалось сохранить аккаунт. Проверьте настройки и права на файл.')
         try:
             live = _configure.live_check(_accounts.account_config(item))
         except (TestyError, ValueError, OSError):
@@ -155,8 +194,58 @@ button{{background:#006354;color:white;cursor:pointer}}button:hover{{background:
         entry.live_ok = bool(live['ok'])
         username = str(live.get('username') or '')
         if entry.live_ok:
-            login = f' как {escape(username)}' if username and secret not in username else ''
+            login = f' как {escape(username)}' if username and item[fields['auth']] not in username else ''
             message = f'вход выполнен{login}.'
         else:
-            message = 'вход не удался. Проверьте адрес и запросите новую ссылку для повторного ввода.'
-        self._reply(200, f"<h1>Готово</h1><p>Аккаунт {escape(item['alias'])} добавлен, {message}</p>")
+            message = 'вход не удался. Запись сохранена. Для повторного ввода вызовите testy_account_add.'
+        self._reply(200, f"<h1>Готово: аккаунт {escape(item['alias'])} добавлен</h1><p>{message}</p>"
+                    f"<p>{escape(item.get('dev_url', item['url']))} · Проект {item['project_id']} · "
+                    f"{'Только чтение' if item['access'] == 'read' else 'Чтение и запись'}</p>")
+
+
+PUBLIC_FIELDS = {'alias', 'url', 'project_id', 'auth', 'username', 'dev_url', 'access', 'make_active'}
+
+
+def _submission(fields: dict[str, str], data: dict[str, list[str]], fixed: str | None) -> dict[str, Any]:
+    alias = fields.get('alias')
+    if not _accounts._valid_alias(alias) or (fixed and alias != fixed):
+        raise ValueError('Проверьте имя аккаунта. Начните с латинской буквы или цифры, не используйте две точки подряд.')
+    if not _accounts._url(fields.get('url')) or (fields.get('dev_url') and not _accounts._url(fields['dev_url'])):
+        raise ValueError('Укажите адрес HTTP или HTTPS без логина, пароля и параметров.')
+    project = fields.get('project_id', '')
+    if not _accounts.valid_project(project):
+        raise ValueError('Укажите положительный целый номер проекта.')
+    auth = fields.get('auth')
+    access = fields.get('access') or 'write'
+    if auth not in ('password', 'token') or access not in ('read', 'write'):
+        raise ValueError('Выберите способ входа и доступ.')
+    secret = data.get(auth, [''])[0]
+    if not secret.strip() or not secret.isprintable():
+        raise ValueError('Введите пароль или токен без управляющих символов.')
+    item = {'alias': alias, 'url': fields['url'], 'project_id': int(project.lstrip('0')), 'access': access, auth: secret}
+    if auth == 'password':
+        if not fields.get('username'):
+            raise ValueError('Для входа по паролю укажите логин.')
+        item['username'] = fields['username']
+    if fields.get('dev_url'):
+        item['dev_url'] = fields['dev_url']
+    return item
+
+
+STYLE = '''
+:root{color-scheme: dark;--mint:#70e1c0;--muted:#b0becb;background:#101419;color:#f1f5f8;font:16px/1.45 system-ui}
+body{margin:0}main{max-width:30rem;margin:auto;padding:2rem 1.15rem 3rem;overflow-wrap:anywhere}
+h1{font-size:clamp(1.55rem,6vw,1.9rem);line-height:1.2;letter-spacing:-.03em;margin:0}
+p,small{color:var(--muted);font-size:.875rem}p{margin:.5rem 0 1.2rem}small{font-size:.81rem}
+fieldset{border:0;border-top:1px solid #35404b;min-width:0;margin:1.4rem 0 0;padding:0;display:grid;gap:.8rem}
+legend{color:var(--mint);padding:0 .7rem 0 0;font-weight:650;margin-bottom:.75rem}
+label{display:block;font-size:.9rem;min-width:0}input,select,button{box-sizing:border-box;font:inherit;accent-color:var(--mint)}
+input:not([type=radio],[type=checkbox]),select,button{display:block;width:100%;margin-top:.3rem;border:1px solid #60707e;
+border-radius:.5rem;padding:.65rem .7rem;background:#1a222b;font-size:1rem;color:inherit;min-height:2.8rem}
+input::placeholder{color:#a3b2c0}input:read-only:not([type=radio],[type=checkbox]){color:var(--muted)}
+.row{display:grid;grid-template-columns:1.2fr 1fr;gap:.85rem}.choices,.choices label,.check{display:flex;align-items:center;gap:.5rem}
+.choices{gap:1.4rem;flex-wrap:wrap}input:is([type=radio],[type=checkbox]){width:1.1rem;height:1.1rem;margin:0}
+button{background:var(--mint);border:0;color:#09241e;font-weight:700;cursor:pointer}button:hover{background:#96f4d8}
+:focus-visible{outline:3px solid var(--mint);outline-offset:3px}[role=alert]{color:#ffb6ad}[hidden]{display:none}
+@media(max-width:28rem){.row{grid-template-columns:1fr}main{padding-top:1.3rem}}
+'''

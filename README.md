@@ -103,7 +103,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 the unrelated npm package `testy@0.0.8`, and `omp plugin doctor` then reports `No omp
 manifest (not an omp plugin)`: the skills and the MCP server never load. Always keep the
 marketplace qualifier, and check the installed version with `omp plugin list` — it must
-show `testy@mlg-qa (0.2.104)`.
+show `testy@mlg-qa (0.2.105)`.
 
 ### Written by hand, without a plugin
 
@@ -204,17 +204,18 @@ environment overrides any file.
 
 ## Accounts
 
-Ask in chat: “Add a Testy account.” The `testy-accounts` skill calls `testy_account_add`.
-The tool also works without skills. Enter the account name, URL, project ID and sign-in method in the MCP form.
-If the client has no forms, the agent asks for those fields in chat. Include a username for password sign-in.
+Ask “Add a Testy account.” The `testy-accounts` skill calls `testy_account_add` without arguments.
+Any MCP client can make the same call. Open the one-use link within ten minutes on the MCP host.
+For a remote host, run `ssh -L <port>:127.0.0.1:<port> <host>` using the port in the link, then open it locally.
 
-Open the one-use link on the MCP host within ten minutes. Check the Testy address, then enter the password
-or token. Never send it in chat or an MCP form. The server saves the entry and checks sign-in.
-If the browser runs elsewhere, run the supplied command in a POSIX terminal on the MCP host instead:
-`--prompt-secret` prompts without echo. Failed sign-in leaves the entry saved; repeat setup with the same name to fix it.
+The dark browser form collects the account name, Testy URL, project ID, sign-in method (username and password
+or API token), optional DEV URL, read/write access and default selection. Check the destination before saving.
+Never send credentials in chat or MCP forms. The first account becomes the default. Failed sign-in leaves the
+entry saved; request a fresh link to correct it. Ask to list accounts or switch the current session after saving.
 
-The new entry becomes the default only if none is set or you ask to remember it. After saving, ask to list accounts
-or switch the current session. Editing JSONC by hand is optional.
+Terminal alternative: run `testy-mcp-server account add` or the returned `terminal_command` on the MCP host.
+The wizard asks for all fields and hides secret input. Existing script flags still work. Use `--no-input` to
+forbid prompts. Editing JSONC is optional.
 
 
 On first startup or `testy-mcp-server account list`, the plugin creates `~/.config/testy/accounts.json`
@@ -354,7 +355,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.104`, package version — `0.2.65`.
+Current release: plugin version — `0.2.105`, package version — `0.2.66`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

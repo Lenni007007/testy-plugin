@@ -12,7 +12,6 @@ import os
 import re
 import io
 import logging
-import shlex
 import subprocess
 import sys
 import threading
@@ -1595,99 +1594,92 @@ def test_account_add_rejects_invalid_arguments(bad):
         service.close()
 
 
-@pytest.mark.parametrize("mode", ["accept", "decline", "cancel", "error", "invalid", "secret"])
-def test_account_add_handler(tmp_path, monkeypatch, mode, caplog):
-    from mcp.shared.exceptions import NoBackChannelError
-
+def test_account_add_handler(tmp_path, monkeypatch, caplog):
     path = tmp_path / "accounts.json"
     monkeypatch.setenv("TESTY_ACCOUNTS_FILE", str(path))
     service = service_module.TestyService(transport_module.TestyClient(settings_without_credentials()))
     assert "add" in service.capabilities()["accounts"]
     server = server_module.build_server(lambda: service, access="read")
-    seen = []
-
-    async def form(message, schema):
-        seen.append(schema)
-        if mode == "error":
-            raise NoBackChannelError("elicitation/create")
-        if mode in ("cancel", "decline"):
-            return types.ElicitResult(action=mode)
-        values = {"alias": "qa", "url": "https://testy.example", "project_id": "7", "auth": "token"}
-        if mode == "invalid":
-            values["url"] = "https://name:private-value@testy.example"
-        if mode == "secret":
-            values["token"] = "private-value"
-        return types.ElicitResult(action="accept", content=values)
-
-    ctx = SimpleNamespace(session=SimpleNamespace(elicit_form=form))
-    params = types.CallToolRequestParams(name="testy_account_add", arguments={"alias": "qa"})
     try:
-        result = asyncio.run(server.get_request_handler("tools/call").handler(ctx, params))
-        body = result.structured_content
-        assert seen[0]["properties"]["alias"]["default"] == "qa"
-        assert not {"password", "token"}.intersection(seen[0]["properties"])
-        if mode in ("secret", "invalid", "cancel"):
-            assert body["code"] == ("cancelled" if mode == "cancel" else "validation_error")
-        elif mode == "accept":
-            assert body["data"]["status"] == "needs_secret"
-            assert "--username" not in body["data"]["terminal_command"]
-            assert not path.exists()
-            calls = []
-            monkeypatch.setattr(server_module.configure, "live_check", lambda config: calls.append(config.account) or {"ok": False})
-            done = requests.post(body["data"]["browser_url"], data={"secret": "private-value"}, timeout=3)
-            assert done.status_code == 200 and calls == ["qa"]
-            assert json.loads(path.read_text())["active"] == "qa"
-            for tool in ("testy_config", "testy_account_list"):
-                assert "private-value" not in str(invoke(server, tool, {}))
-        else:
-            assert body["data"]["status"] == "needs_terminal_secret"
-            assert "url" in body["data"]["fields_needed_in_chat"]
-        assert "private-value" not in str(result) + caplog.text
-        assert path.exists() == (mode == "accept")
+        fields = {"alias": "qa", "username": "alice'; echo unsafe", "project_id": "17"}
+        data = invoke(server, "testy_account_add", fields).structured_content["data"]
+        page = requests.get(data["browser_url"], timeout=3).text
+        assert 'value="qa" readonly' in page and 'value="17"' in page and 'alice&#x27;; echo unsafe' in page
+        assert not path.exists()
+        calls = []
+        monkeypatch.setattr(server_module.configure, "live_check", lambda config: calls.append(config.account) or {"ok": False})
+        post = {**fields, "url": "https://testy.example", "auth": "token", "token": "private-value"}
+        done = requests.post(data["browser_url"], data=post, timeout=3)
+        assert done.status_code == 200 and calls == ["qa"]
+        assert json.loads(path.read_text())["active"] == "qa"
+        for tool in ("testy_config", "testy_account_list"):
+            assert "private-value" not in str(invoke(server, tool, {}))
+        assert "private-value" not in done.text + str(data) + caplog.text
     finally:
         service.close()
 
 
-@pytest.mark.parametrize("mode", ["accept", "decline", "error", "none"])
-def test_account_add_stdio(tmp_path, mode):
+def test_account_add_fallback_on_bind_error(monkeypatch):
+    from testy_mcp import _account_page
+
+    def unavailable():
+        raise OSError
+
+    monkeypatch.setattr(_account_page, "AccountPages", unavailable)
+    service = service_module.TestyService(transport_module.TestyClient(settings_without_credentials()))
+    try:
+        data = invoke(server_module.build_server(lambda: service), "testy_account_add", {}).structured_content["data"]
+        assert data["status"] == "needs_terminal_secret" and "browser_url" not in data
+        assert "alias" in data["fields_needed_in_chat"]
+        assert data["terminal_command"] == transport_module.launcher_command() + " account add"
+    finally:
+        service.close()
+
+
+def test_account_add_stdio(tmp_path):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Stand(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"username":"alice"}')
+
     path = tmp_path / "accounts.json"
-    env = profile_env(TESTY_ACCOUNTS_FILE=str(path), TESTY_MCP_ACCESS="read")
-    fields = {"alias": "qa", "url": "https://testy.example", "project_id": "7", "auth": "password",
-              "username": "alice'; echo unsafe", "access": "read"}
-    seen = []
+    env = profile_env(TESTY_ACCOUNTS_FILE=str(path), TESTY_MCP_ACCESS="read", TESTY_PROJECT_ID="7")
 
-    async def callback(ctx, form):
-        seen.append(form.requested_schema)
-        if mode == "error":
-            return types.ErrorData(code=types.INVALID_REQUEST, message="private-value")
-        return types.ElicitResult(action=mode, content=fields if mode == "accept" else None)
-
-    async def run():
+    async def run(url):
         params = StdioServerParameters(command=sys.executable, args=["-m", "testy_mcp.server"], env=env)
         async with (
             stdio_client(params) as (read, write),
-            ClientSession(read, write, elicitation_callback=callback if mode != "none" else None) as session,
+            ClientSession(read, write) as session,
         ):
             await session.initialize()
             tools = await session.list_tools()
             tool = next(t for t in tools.tools if t.name == "testy_account_add")
             assert tool.annotations.read_only_hint and not {"token", "password"}.intersection(tool.input_schema["properties"])
             result = await session.call_tool("testy_account_add", {})
-            assert "private-value" not in str(result)
             data = result.structured_content["data"]
-            if mode != "accept":
-                assert data["status"] == "needs_terminal_secret" and data["terminal_command"]
-                assert "alias" in data["fields_needed_in_chat"]
-                result = await session.call_tool("testy_account_add", fields)
-                data = result.structured_content["data"]
-            assert data["status"] == "needs_secret" and data["expires_in"] == 600
-            assert "--username=" + fields["username"] in shlex.split(data["terminal_command"])
+            assert data["status"] == "needs_secret" and data["expires_in"] == 600 and data["alias"] is None
             assert data["browser_url"].startswith("http://127.0.0.1:")
-            assert requests.get(data["browser_url"], timeout=3).status_code == 200
-            assert not path.exists()
-            assert len(seen) == int(mode != "none")
+            page = requests.get(data["browser_url"], timeout=3)
+            assert 'value="7"' in page.text and not path.exists()
+            fields = {"alias": "qa", "url": url, "project_id": "7", "auth": "token", "token": "private-value"}
+            saved = requests.post(data["browser_url"], data=fields, timeout=5)
+            assert "вход выполнен как alice" in saved.text
+            listed = await session.call_tool("testy_account_list", {})
+            assert listed.structured_content["data"]["accounts"][0]["alias"] == "qa"
+            assert "private-value" not in str(listed) + saved.text
 
-    asyncio.run(run())
+    with HTTPServer(("127.0.0.1", 0), Stand) as stand:
+        thread = threading.Thread(target=stand.serve_forever, daemon=True)
+        thread.start()
+        try:
+            asyncio.run(run(f"http://127.0.0.1:{stand.server_port}"))
+        finally:
+            stand.shutdown()
+            thread.join()
 
 
 def test_public_client_maps_case_delete_arguments(monkeypatch):

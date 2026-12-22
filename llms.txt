@@ -49,7 +49,7 @@ before any request leaves the process. The default is `write`.
 - `.claude-plugin/plugin.json` — Claude Code manifest with `userConfig`
 - `.mcp.json` — Claude Code MCP declaration
 - `gemini-extension.json` — Gemini CLI extension manifest
-- `testy-accounts`: use `testy_account_add` for non-secret fields (MCP form or chat), then let the user open the one-use local link or run the terminal command on the MCP host. Never collect credentials in chat or MCP forms.
+- `testy-accounts`: call `testy_account_add` without arguments. The user completes the one-use browser form or runs the terminal wizard on the MCP host. Never collect credentials in chat or MCP forms.
 - `skills/` — ten skills, one `SKILL.md` each
 - `testy-mcp/` — the `testy-mcp` package: MCP server and Python client
 - `AGENTS.md` — repository rules for maintainers
