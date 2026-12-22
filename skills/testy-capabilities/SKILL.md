@@ -1,6 +1,6 @@
 ---
 name: testy-capabilities
-description: 'Shipped by the testy plugin and needs its MCP server. Answer what the testy plugin and its Testy MCP server can do: one read of the fixed integration overview, grouped by area, with the write-safety guarantees, the boundaries, the active tool profile, and the shipped consumer skills. Read-only. Use when a user asks what the plugin can do, what is possible through testy-mcp, whether some Testy operation is supported, or wants the list of plugin capabilities.'
+description: 'Поставляется плагином Testy, нужен его MCP-сервер. За одно чтение получает обзор возможностей плагина и сервера Testy MCP по разделам: активный профиль инструментов, доступные скиллы, ограничения и гарантии безопасности записи. Только чтение. Используйте, когда нужно узнать, что умеет плагин, какие операции поддерживает testy-mcp или доступна ли конкретная операция в Testy.'
 compatibility: 'Requires the testy plugin: the testy_overview and testy_config tools of the testy MCP server.'
 ---
 

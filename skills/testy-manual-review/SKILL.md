@@ -1,6 +1,6 @@
 ---
 name: testy-manual-review
-description: 'Shipped by the testy plugin and needs its MCP server. Read and review one manual Testy plan-test record or testcase. Use when a user asks to inspect one review record, assess test-design quality, or compare a case with analogous cases for other entities, pages, or project-specific variants. The bundle does not provide a plan-wide or project-wide comment list.'
+description: 'Поставляется плагином Testy, нужен его MCP-сервер. Проверяет одну запись ручного теста в плане Testy или отдельный тест-кейс. Вносит только выбранные пользователем исправления. При TESTY_MCP_ACCESS=read останавливается перед записью. Список комментариев по всему плану или проекту недоступен. Используйте, когда нужно разобрать запись ревью, оценить качество тест-дизайна или сравнить кейс с аналогами для других сущностей, страниц или вариантов проекта.'
 compatibility: 'Requires the testy plugin: its MCP server provides the testy_* tools this skill calls.'
 ---
 

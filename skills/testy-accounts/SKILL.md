@@ -1,6 +1,6 @@
 ---
 name: testy-accounts
-description: 'Shipped by the testy plugin and needs its MCP server. Use when someone wants to open Testy administration, manage stands, configure MCP, diagnose a connection, list Testy accounts, add a login, switch accounts for this session, or remember a default alias. Read-only in Testy; local settings can change.'
+description: 'Поставляется плагином Testy, нужен его MCP-сервер. Управляет локальными настройками подключения. В Testy доступно только чтение. Используйте, когда нужно открыть админку Testy, настроить стенды или MCP, проверить подключение, показать или добавить аккаунты, переключить аккаунт на время сеанса или выбрать основной.'
 compatibility: 'Requires the testy plugin: testy_config, testy_admin, testy_account_list, testy_account_add and testy_account_use on its MCP server.'
 ---
 

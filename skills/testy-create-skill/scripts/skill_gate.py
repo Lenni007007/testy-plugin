@@ -31,11 +31,11 @@ from typing import Any
 
 SKILL_PREFIX = "testy-"
 NAME_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-DESCRIPTION_PREFIX = "Shipped by the testy plugin and needs its MCP server."
+DESCRIPTION_PREFIX = "Поставляется плагином Testy, нужен его MCP-сервер."
 COMPATIBILITY_PREFIX = "Requires the testy plugin:"
 FRONTMATTER_FIELDS = ("name", "description", "compatibility")
 CONTRIBUTOR_FIELD = "disable-model-invocation"
-CONTRIBUTOR_DESCRIPTION_PREFIX = "Repository tooling for the testy plugin source."
+CONTRIBUTOR_DESCRIPTION_PREFIX = "Инструмент репозитория исходников плагина Testy."
 CONTRIBUTOR_COMPATIBILITY_PREFIX = "Requires the testy-plugin source repository:"
 REQUIRED_SECTIONS = ("Input", "Testy access", "Workflow", "Output", "Rules", "Related Sources")
 SECTION_ORDER = ("Input", "Required Context", "Testy access", "Workflow", "Output", "Rules", "Related Sources")
@@ -396,7 +396,7 @@ def yaml_scalar(key: str, raw: str) -> str:
     """Читает значение frontmatter по правилам YAML-скаляра одной строки
 
     Фронтматтер разбирает не этот гейт, а YAML-парсер харнесса: незакавыченное
-    `description: Shipped ... do: one read` роняет загрузку скилла с
+    `description: Поставляется ... режим: чтение` роняет загрузку скилла с
     `Failed to parse YAML frontmatter`, и скилл молча исчезает из каталога.
     Поэтому значение принимается только в форме, которую YAML прочитает тем же
     текстом: plain-скаляр без `: `, ` #` и ведущих индикаторов, либо кавычка,
@@ -559,8 +559,8 @@ def _validate_frontmatter(report: Report, skill_name: str, fields: dict[str, str
     description_prefix = CONTRIBUTOR_DESCRIPTION_PREFIX if contributor else DESCRIPTION_PREFIX
     if not description.startswith(description_prefix):
         report.fail("frontmatter", f"description must start with {description_prefix!r}")
-    if "Use when" not in description:
-        report.fail("frontmatter", "description must contain 'Use when'")
+    if "Используйте, когда" not in description:
+        report.fail("frontmatter", "description must contain 'Используйте, когда'")
     if len(description) > 1024:
         report.fail("frontmatter", f"description is {len(description)} characters; the limit is 1024")
     compatibility = fields.get("compatibility", "")
@@ -703,7 +703,7 @@ def _validate_tool_catalog(
     write_tools = sorted(
         token for token in called if token in catalog_index and not catalog_index[token]["read_only"]
     )
-    if ("read-only" in description.lower() or "read-only" in parsed.ownership.lower()) and write_tools:
+    if ("только чтение" in description.lower() or "read-only" in parsed.ownership.lower()) and write_tools:
         report.fail("tool-catalog", f"the skill declares read-only use but calls {', '.join(write_tools)}")
     if not write_tools:
         return

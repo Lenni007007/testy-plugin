@@ -1,6 +1,6 @@
 ---
 name: testy-autotest-metadata
-description: 'Shipped by the testy plugin and needs its MCP server. Bind a Testy case to its autotest in one verified write: set the auto_name attribute, resolve and apply the project automation role, and, on request, replace the project manual_unreviewed role with the reviewed role while preserving every unrelated label. Use when a user asks to bind an autotest to a case, update auto_name, complete the automation transition, or verify autotest metadata after automation.'
+description: 'Поставляется плагином Testy, нужен его MCP-сервер. Связывает кейс Testy с автотестом за одну запись с проверкой результата. Задаёт auto_name, подбирает и ставит метку автоматизации проекта. По запросу заменяет метку manual_unreviewed на reviewed, сохраняя остальные метки. Используйте, когда нужно привязать автотест, обновить auto_name, завершить автоматизацию кейса или проверить его метаданные.'
 compatibility: 'Requires the testy plugin: its MCP server provides the testy_autotest_metadata_sync tool this skill calls.'
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: testy-case-contract
-description: 'Shipped by the testy plugin and needs its MCP server. The canonical Testy case contract for Testy-linked autotests: case JSON fields and their authoring meaning, the status label lifecycle, the canonical Testy links, and the offline-snapshot envelope returned by testy_case_snapshot. Use when interpreting a Testy case, authoring or reviewing a Testy-linked autotest, or making an offline case copy.'
+description: 'Поставляется плагином Testy, нужен его MCP-сервер. Объясняет структуру кейса Testy: назначение полей JSON, смену статусных меток, формат ссылок и структуру офлайн-копии, которую возвращает testy_case_snapshot. Только чтение. Используйте, когда нужно разобрать кейс, написать или проверить связанный с ним автотест либо сохранить копию кейса для работы без сети.'
 compatibility: 'Requires the testy plugin: its MCP server provides the case read and snapshot tools this skill uses.'
 ---
 

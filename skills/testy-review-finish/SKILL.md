@@ -1,6 +1,6 @@
 ---
 name: testy-review-finish
-description: 'Shipped by the testy plugin and needs its MCP server. Close the review of one Testy case: resolve and transition the project''s manual_unreviewed role to reviewed, set the passed-or-failed status of the case''s plan-test record, and optionally add a plan-test comment. Use when a user asks to finish a case review, close the manual-to-reviewed transition, mark a reviewed case passed or failed in its test plan, or record a review comment.'
+description: 'Поставляется плагином Testy, нужен его MCP-сервер. Завершает ревью одного кейса Testy. Находит метки проекта для ролей manual_unreviewed и reviewed, заменяет первую на вторую и отмечает результат теста в плане. По запросу добавляет комментарий к тесту. Используйте, когда нужно закрыть ревью, сменить метку, указать, пройден тест или нет, либо записать замечание.'
 compatibility: 'Requires the testy plugin: its MCP server provides the case, plan-test, status, and comment tools this skill calls.'
 ---
 

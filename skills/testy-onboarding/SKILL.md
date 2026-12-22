@@ -1,6 +1,6 @@
 ---
 name: testy-onboarding
-description: 'Shipped by the testy plugin and needs its MCP server. Use when someone has installed the Testy plugin and asks what it is for, how to start, which settings to enter, or why the plugin cannot connect. Read-only.'
+description: 'Поставляется плагином Testy, нужен его MCP-сервер. Помогает начать работу с плагином Testy. Только чтение. Используйте, когда после установки нужно понять назначение плагина, выбрать первый запрос, заполнить настройки или выяснить, почему не удаётся подключиться.'
 compatibility: 'Requires the testy plugin: the testy_config and testy_overview tools of its MCP server.'
 ---
 

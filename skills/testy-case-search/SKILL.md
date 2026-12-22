@@ -1,6 +1,6 @@
 ---
 name: testy-case-search
-description: 'Shipped by the testy plugin and needs its MCP server. Search Testy cases for one mode: `manual`, `auto`, or a project label named in the request. Manual and auto are semantic lifecycle roles resolved from the project''s full label dictionary; project-label mode uses the exact requested project name. Reports case IDs, suites, titles, creators, and an optional codebase cross-check. Read-only. Use when a user asks to list Testy cases by lifecycle role or project label, or to find automation candidates.'
+description: 'Поставляется плагином Testy, нужен его MCP-сервер. Ищет кейсы Testy в одном из трёх режимов: `manual`, `auto` или по точному имени метки проекта. Для первых двух определяет роли меток по полному словарю проекта. Показывает идентификаторы, наборы, названия и авторов кейсов, по запросу сверяет их с кодом. Только чтение. Используйте, когда нужно найти кейсы по статусу автоматизации или метке либо отобрать кандидатов на автоматизацию.'
 compatibility: 'Requires the testy plugin: its MCP server provides the case, label, suite, history, and coverage tools this skill calls.'
 ---
 
