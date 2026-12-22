@@ -1,6 +1,6 @@
 ---
 name: testy-review-finish
-description: 'Поставляется плагином Testy, нужен его MCP-сервер. Завершает ревью одного кейса Testy. Находит метки проекта для ролей manual_unreviewed и reviewed, заменяет первую на вторую и отмечает результат теста в плане. По запросу добавляет комментарий к тесту. Используйте, когда нужно закрыть ревью, сменить метку, указать, пройден тест или нет, либо записать замечание.'
+description: 'Завершает ревью кейса Testy. Используйте, когда нужно заменить метку `manual_unreviewed` на `reviewed`, отметить результат теста в плане и при необходимости добавить комментарий.'
 compatibility: 'Requires the testy plugin: its MCP server provides the case, plan-test, status, and comment tools this skill calls.'
 ---
 

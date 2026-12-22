@@ -54,7 +54,7 @@ Two classes of shipped skill exist, and the frontmatter declares which one is me
 ```
 ---
 name: <name>
-description: Поставляется плагином Testy, нужен его MCP-сервер. <Назначение>. Используйте, когда <условия вызова>.
+description: <Назначение>. Используйте, когда <условия вызова>.
 compatibility: Requires the testy plugin: <the MCP tools or resources it needs>.
 ---
 ```
@@ -64,7 +64,7 @@ compatibility: Requires the testy plugin: <the MCP tools or resources it needs>.
 ```
 ---
 name: <name>
-description: Инструмент репозитория исходников плагина Testy. <Назначение>. Используйте, когда <условия вызова>.
+description: <Назначение>. Используйте, когда <условия вызова>.
 compatibility: Requires the testy-plugin source repository: <what it needs from the checkout>.
 disable-model-invocation: true
 ---
@@ -73,7 +73,7 @@ disable-model-invocation: true
 `disable-model-invocation: true` is the only field that establishes the contributor class, and it is the reason the harness never offers such a skill for automatic invocation: only an explicit `/skill:<name>` runs it. Any other value leaves the class undeclared, so the field is not part of the frontmatter of any class and the gate reports it as `unsupported fields`.
 
 - `name` equals the directory name, starts with `testy-`, matches `^[a-z0-9]+(?:-[a-z0-9]+)*$`, and is at most 64 characters.
-- `description` is at most 1024 characters, starts with the provenance sentence of its class — `Поставляется плагином Testy, нужен его MCP-сервер.` for a consumer skill, `Инструмент репозитория исходников плагина Testy.` for a contributor one — and contains `Используйте, когда` followed by the trigger phrases. A read-only skill states `Только чтение.` in the description.
+- Keep `description` within 240 characters. Start with what the skill does, add `Только чтение.` for a read-only skill, then write `Используйте, когда` followed by the trigger conditions. Omit the provenance prefix: `name` and `compatibility` already identify the plugin and its requirements.
 - `compatibility` starts with `Requires the testy plugin:` for a consumer skill and with `Requires the testy-plugin source repository:` for a contributor one, and names the requirement, for example the MCP server that provides the tools the skill calls or the checkout it reads.
 - No other frontmatter field is allowed.
 
@@ -206,7 +206,7 @@ A check applies to both classes unless the row says otherwise. `--repo-root` mus
 | Check | Contract |
 | --- | --- |
 | `name` | `testy-` prefix, kebab-case, at most 64 characters, `skills/<name>/SKILL.md` present, name declared by exactly one skill in the shared `skills/` tree |
-| `frontmatter` | the three required fields, the description prefix and the compatibility prefix of the skill's class, `Используйте, когда`, and the 1024-character bound; `disable-model-invocation: true` for a contributor skill, and no other field |
+| `frontmatter` | the three required fields, the compatibility prefix of the skill's class, `Используйте, когда`, and the 240-character bound; `disable-model-invocation: true` for a contributor skill, and no other field |
 | `sections` | one title, non-empty ownership paragraph, the canonical sections in order and no others, non-empty required sections; for a consumer skill also the `testy_config` stop path in `## Testy access` and no prohibited access pattern |
 | `arguments` | no harness argument placeholder in the skill text — `$ARGUMENTS`, `$ARGUMENTS[N]`, `$N`, `$@`, or `${CLAUDE_*}`: inputs are prose and the MCP tool schema validates them |
 | `assets` | every referenced `references/` and `scripts/` path exists inside the skill root, no traversal, no unreferenced file |

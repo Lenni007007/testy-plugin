@@ -24,7 +24,7 @@ SKILL_NAME = "testy-fixture-op"
 
 READ_ONLY_SKILL = """---
 name: @name@
-description: 'Поставляется плагином Testy, нужен его MCP-сервер. Показывает тестовый ресурс. Только чтение. Используйте, когда нужно получить тестовый ресурс.'
+description: 'Показывает тестовый ресурс. Только чтение. Используйте, когда нужно получить тестовый ресурс.'
 compatibility: 'Requires the testy plugin: its MCP server provides the read tool this skill calls.'
 ---
 
@@ -66,7 +66,7 @@ Report in Russian, quoting the tool payload verbatim.
 
 WRITE_SKILL = """---
 name: @name@
-description: 'Поставляется плагином Testy, нужен его MCP-сервер. Меняет статус одного кейса за одну запись с проверкой результата. Используйте, когда нужно задать тестовый статус.'
+description: 'Меняет статус одного кейса за одну запись с проверкой результата. Используйте, когда нужно задать тестовый статус.'
 compatibility: 'Requires the testy plugin: its MCP server provides the read and write tools this skill calls.'
 ---
 
@@ -113,7 +113,7 @@ Report in Russian, quoting the tool payload verbatim.
 
 CONTRIBUTOR_SKILL = """---
 name: @name@
-description: 'Инструмент репозитория исходников плагина Testy. Проверяет тестовый интерфейс в исходниках. Используйте, когда разработчику нужен отчёт об интерфейсе.'
+description: 'Проверяет тестовый интерфейс в исходниках. Используйте, когда разработчику нужен отчёт об интерфейсе.'
 compatibility: 'Requires the testy-plugin source repository: the checkout with testy-mcp/.'
 disable-model-invocation: true
 ---
@@ -756,24 +756,24 @@ class CatalogTests(GateTestCase):
     def test_parse_frontmatter_reads_the_three_fields(self) -> None:
         path = self.write_frontmatter(
             "name: testy-x\n"
-            "description: 'Поставляется плагином Testy, нужен его MCP-сервер. Режим: только чтение.'\n"
+            "description: 'Режим: только чтение.'\n"
             "compatibility: 'Requires the testy plugin: its MCP server.'\n"
         )
 
         fields = skill_gate.parse_frontmatter(path)
 
         self.assertEqual(fields["name"], "testy-x")
-        self.assertEqual(fields["description"], "Поставляется плагином Testy, нужен его MCP-сервер. Режим: только чтение.")
+        self.assertEqual(fields["description"], "Режим: только чтение.")
         self.assertEqual(fields["compatibility"], "Requires the testy plugin: its MCP server.")
 
     def test_parse_frontmatter_rejects_an_unquoted_colon_scalar(self) -> None:
-        path = self.write_frontmatter("name: testy-x\ndescription: Поставляется плагином Testy, нужен его MCP-сервер. Режим: только чтение.\n")
+        path = self.write_frontmatter("name: testy-x\ndescription: Режим: только чтение.\n")
 
         with self.assertRaisesRegex(ValueError, "colon followed by a space"):
             skill_gate.parse_frontmatter(path)
 
     def test_parse_frontmatter_rejects_an_unclosed_quote(self) -> None:
-        path = self.write_frontmatter("name: testy-x\ndescription: 'Поставляется плагином Testy, нужен его MCP-сервер.\n")
+        path = self.write_frontmatter("name: testy-x\ndescription: 'Режим чтения.\n")
 
         with self.assertRaisesRegex(ValueError, "never closes"):
             skill_gate.parse_frontmatter(path)
@@ -803,11 +803,7 @@ class CatalogTests(GateTestCase):
                 fields = skill_gate.parse_frontmatter(path)
                 self.assertEqual(fields["name"], path.parent.name)
                 self.assertIn("Используйте, когда", fields["description"])
-                self.assertLessEqual(len(fields["description"]), 1024)
-                self.assertTrue(fields["description"].startswith((
-                    "Поставляется плагином Testy, нужен его MCP-сервер.",
-                    "Инструмент репозитория исходников плагина Testy.",
-                )))
+                self.assertLessEqual(len(fields["description"]), 240)
                 self.assertTrue(fields["compatibility"].startswith((
                     "Requires the testy plugin:",
                     "Requires the testy-plugin source repository:",
@@ -848,20 +844,25 @@ class DraftGateTests(GateTestCase):
 
         self.assertIn("unsupported fields: disable-model-invocation", self.errors("skill-only"))
 
-    def test_draft_blocks_a_contributor_skill_with_a_consumer_frontmatter(self) -> None:
+    def test_draft_requires_contributor_compatibility(self) -> None:
         self.build("skill-only", skill_template=CONTRIBUTOR_SKILL)
         self.edit(
             f"skills/{SKILL_NAME}/SKILL.md",
-            "description: 'Инструмент репозитория исходников плагина Testy.",
-            "description: 'Поставляется плагином Testy, нужен его MCP-сервер.",
+            "Requires the testy-plugin source repository:",
+            "Requires the testy plugin:",
         )
+        self.assertIn("compatibility must start with 'Requires the testy-plugin source repository:'", self.errors("skill-only"))
 
-        self.assertIn("description must start with 'Инструмент репозитория исходников плагина Testy.'", self.errors("skill-only"))
-
-    def test_draft_rejects_legacy_english_description_prefix(self) -> None:
+    def test_draft_accepts_240_characters_without_a_prefix_but_rejects_241(self) -> None:
         self.build("skill-only")
-        self.edit(f"skills/{SKILL_NAME}/SKILL.md", "Поставляется плагином Testy, нужен его MCP-сервер.", "Shipped by the testy plugin and needs its MCP server.")
-        self.assertIn("description must start with 'Поставляется плагином Testy, нужен его MCP-сервер.'", self.errors("skill-only"))
+        path = f"skills/{SKILL_NAME}/SKILL.md"
+        description = "Показывает ресурс. Только чтение. Используйте, когда нужен "
+        description = description.ljust(239, "я") + "."
+        self.edit(path, "Показывает тестовый ресурс. Только чтение. Используйте, когда нужно получить тестовый ресурс.", description)
+        self.assertEqual(self.report("skill-only").errors, [])
+
+        self.edit(path, description, description + "!")
+        self.assertIn("description is 241 characters; the limit is 240", self.errors("skill-only"))
 
     def test_draft_requires_russian_trigger(self) -> None:
         self.build("skill-only")

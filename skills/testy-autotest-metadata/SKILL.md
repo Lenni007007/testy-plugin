@@ -1,6 +1,6 @@
 ---
 name: testy-autotest-metadata
-description: 'Поставляется плагином Testy, нужен его MCP-сервер. Связывает кейс Testy с автотестом за одну запись с проверкой результата. Задаёт auto_name, подбирает и ставит метку автоматизации проекта. По запросу заменяет метку manual_unreviewed на reviewed, сохраняя остальные метки. Используйте, когда нужно привязать автотест, обновить auto_name, завершить автоматизацию кейса или проверить его метаданные.'
+description: 'Связывает кейс Testy с автотестом. Используйте, когда нужно задать `auto_name`, поставить метку автоматизации или при привязке заменить `manual_unreviewed` на `reviewed`.'
 compatibility: 'Requires the testy plugin: its MCP server provides the testy_autotest_metadata_sync tool this skill calls.'
 ---
 

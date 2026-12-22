@@ -1,6 +1,6 @@
 ---
 name: testy-create-skill
-description: 'Инструмент репозитория исходников плагина Testy. Создаёт по запросу один пользовательский скилл Testy. Если в каталоге не хватает операции, добавляет её в существующий сервер testy-mcp. Проводит проверки, создаёт релизный коммит и аннотированный тег. Используйте, когда нужно выпустить новую функцию плагина или расширить возможности его MCP-сервера.'
+description: 'Создаёт и выпускает скилл Testy, при необходимости расширяет `testy-mcp`. Используйте, когда нужно добавить новый скилл в плагин.'
 compatibility: 'Requires the testy-plugin source repository: the git checkout with testy-mcp/, plus uv, git, and Python 3.12 for the repository checks.'
 disable-model-invocation: true
 ---
