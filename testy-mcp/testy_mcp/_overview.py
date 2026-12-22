@@ -126,6 +126,7 @@ OVERVIEW: Final[dict[str, object]] = {
             "settings file or pass --access read."
         ),
     },
+    "prompts": ["testy-onboarding", "testy-admin"],
     "skills": [
         {"name": "testy-accounts", "purpose": "manage stands, accounts, settings and diagnostics in local administration"},
         {"name": "testy-onboarding", "purpose": "explain setup and suggest a first useful Testy request in chat"},

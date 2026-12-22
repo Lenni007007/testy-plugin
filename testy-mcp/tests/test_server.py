@@ -575,6 +575,7 @@ def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
     }
     assert "https://testy.example, проект 13" in payload["first_message"]
     assert "Доступ к проекту ещё не проверен." in payload["first_message"]
+    assert "Покажи один тест-кейс из моего проекта в Тейсти" in payload["first_message"]
     assert "secret" not in json.dumps(payload)
 
 
@@ -597,6 +598,7 @@ def test_dev_url_wins_over_the_url_of_another_contour(monkeypatch):
     assert "https://dev.example" in message
     assert "https://prod.example" not in message
     assert "TESTY_DEV_URL" in message
+    assert "Покажи один тест-кейс" not in message
 
 
 @pytest.mark.parametrize("method", ["GET", "POST"])
@@ -9066,6 +9068,9 @@ def test_config_and_overview_expose_the_setup_path_without_a_secret(monkeypatch,
     message = config["first_message"]
     assert all(key in message for key in ("TESTY_URL", "TESTY_PROJECT_ID", "TESTY_API_TOKEN"))
     help_text = config["help"]
+    for action in ("добавь аккаунт Testy", "открой админку Testy"):
+        assert action in message and action in help_text.splitlines()[0]
+    assert "Вручную:\n1. Откройте файл настроек" in help_text
     assert str(tmp_path / "missing.env") in help_text
     assert str(transport_module.HOME_CONFIG_PATH) not in help_text
     assert all(key in help_text for key in ("TESTY_URL", "TESTY_DEV_URL", "TESTY_PROJECT_ID", "TESTY_API_TOKEN"))

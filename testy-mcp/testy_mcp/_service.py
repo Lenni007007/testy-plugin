@@ -82,17 +82,24 @@ def _first_message(settings: transport.TestyConfig, missing: list[str], *, debug
 
     if missing:
         names = ", ".join(missing).replace(" or ", " или ")
-        return f"Тейсти ещё не настроен. Проверьте: {names}."
+        return (
+            f"Тейсти ещё не подключён. Не хватает: {names}. "
+            "Скажите «добавь аккаунт Testy», чтобы открыть локальную форму, или «открой админку Testy», "
+            "чтобы настроить стенды и аккаунты. Инструкцию для ручной настройки файла дам по запросу."
+        )
 
     if debug_dev and not settings.dev_url:
         return "Отладка MCP заблокирована: не задан TESTY_DEV_URL. Запросов к рабочему серверу не будет."
     pinned = " TESTY_DEV_URL: это DEV только для отладки MCP, не источник рабочих кейсов." if settings.dev_url else ""
     if settings.dev_url and not debug_dev:
         pinned += " Запросы заблокированы. Проверьте TESTY_URL, уберите TESTY_DEV_URL и перезапустите MCP."
-    return (
+    message = (
         f"Тейсти настроен: {settings.base_url}, проект {settings.project_id}.{pinned} "
         "Доступ к проекту ещё не проверен."
     )
+    if pinned:
+        return message
+    return message + " Попробуйте: «Покажи один тест-кейс из моего проекта в Тейсти»."
 
 
 def _reference_ids(items: Iterable[Any] | None) -> list[Any]:

@@ -22,6 +22,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from mcp import types
 from mcp.server import Server, stdio
+from mcp.shared.exceptions import MCPError
 
 from testy_mcp import _configure as configure
 from testy_mcp import _log
@@ -41,7 +42,8 @@ INSTRUCTIONS = (
     "`help` values already come in Russian, so relay them verbatim instead of translating or paraphrasing them. "
     "SETUP, FIRST MESSAGE: on the first user turn about Testy, call `testy_config` first. Open with its "
     "`first_message` verbatim. If `configured` is false, briefly explain what the plugin is for when the user "
-    "is getting started, relay `help` verbatim, and stop ordinary work. For local setup even when unconfigured, "
+    "is getting started, relay `help` verbatim only for manual file setup, and stop ordinary work. "
+    "For local setup even when unconfigured, "
     "use testy-accounts. For stands, settings or diagnostics call testy_admin and give the link to the user. "
     "For a new account call testy_account_add without arguments and show the one-use "
     "browser link. The user enters all fields there, never send credentials through chat or MCP. "
@@ -49,7 +51,11 @@ INSTRUCTIONS = (
     "using Testy data. If either is true, stop ordinary work: DEV is only for explicit MCP debugging, never "
     "evidence about production cases. Never switch instances or reuse case IDs across instances. "
     "Otherwise verify the intended working instance and project; the application under test may use a different stand. "
-    "For onboarding, follow `testy-onboarding`; don't give a tour on ordinary Testy requests. A complete "
+    "\n\nЗнакомство с Testy: после установки или на вопросы «что умеет плагин?», «что дальше?» и «как начать?» "
+    "используй MCP-промпт `testy-onboarding` из меню команд клиента или одноимённый скилл, если промптов нет. "
+    "Предложи один конкретный первый шаг. На просьбу «открой админку» используй промпт `testy-admin` "
+    "или инструмент `testy_admin`.\n\n"
+    "Don't give a tour on ordinary Testy requests. A complete "
     "configuration is not proof of live access: confirm access only after a successful live read. "
     "When a configuration_error includes a `help` field, relay it verbatim and stop. The user changes the "
     "settings, not the agent. "
@@ -1159,14 +1165,12 @@ def tool_definitions() -> tuple[types.Tool, ...]:
         _tool(
             "testy_config",
             (
-                "Report the resolved non-secret Testy settings without contacting the instance. `configured` "
-                "means URL, default project ID, and credentials are present; it does not prove access. "
-                "A DEV pin or debug_dev means stop ordinary work. Only explicit MCP debugging uses both. On the "
-                "first Testy request use `first_message` verbatim. If unconfigured, relay `help` verbatim and "
-                "stop. `settings_file` identifies the loaded file, `settings_template` is the default path, and "
-                "`setup_command` is the configure command prefix, which takes `--url` and `--project-id`. "
-                "`access` is the session access mode: `read` hides and refuses every tool that changes Testy, "
-                "`write` is the default."
+                "Показать настройки Testy без секретов и обращения к серверу. `configured` означает, что заданы "
+                "адрес, проект и данные для входа, но не подтверждает доступ. При `pinned_to_dev_url` или "
+                "`debug_dev` остановите обычную работу. При первом обращении передайте `first_message` дословно. "
+                "Если подключения нет, остановитесь; только по запросу о ручной настройке передайте `help` дословно. "
+                "`settings_file` указывает загруженный файл, `settings_template` — путь по умолчанию, `setup_command` "
+                "требует `--url` и `--project-id`. При `access=read` запись отключена, по умолчанию действует `write`."
             ),
             _schema({}),
             read_only=True,
@@ -2262,6 +2266,45 @@ def _account_use(arguments: dict[str, Any], service: TestyService) -> dict[str, 
             "access": config.access, "persisted": bool(arguments.get("persist"))}
 
 
+_PROMPTS = {
+    "testy-onboarding": types.Prompt(
+        name="testy-onboarding", title="Знакомство с Testy",
+        description="Онбординг плагина Testy: что умеет, как подключиться и с чего начать",
+        arguments=[types.PromptArgument(name="task", description="Что вы хотите сделать в Testy? Не указывайте секреты.", required=False)],
+    ),
+    "testy-admin": types.Prompt(
+        name="testy-admin", title="Админка Testy MCP",
+        description="Открыть локальную админку Testy: стенды, аккаунты, настройки, диагностика",
+    ),
+}
+
+_ONBOARDING = """Ответь по-русски. Сначала вызови testy_config и покажи first_message дословно.
+Если configured равно false, предложи сказать «добавь аккаунт Testy» для открытия локальной формы или «открой админку Testy» для управления стендами и аккаунтами. Пароль или токен вводят только на локальной странице, не проси их в чате. Не повторяй уже показанные подсказки. Только по просьбе о ручной настройке файла приведи help целиком и дословно. На этом остановись.
+Если включены debug_dev или pinned_to_dev_url, остановись: это режим отладки, не используй его для рабочих задач.
+Если configured равно true, вызови testy_overview. Выбери одну или две полезные задачи для профиля core или full по active_profile и active_tools (если профиль не указан, это full). При access=read скажи, что запись отключена настройкой TESTY_MCP_ACCESS. Не перечисляй все инструменты. За подробностями направь к скиллу testy-onboarding.
+Предложи один первый запрос на чтение с учётом цели пользователя. Если цели нет, используй пример из приветствия: «Покажи один тест-кейс из моего проекта в Тейсти». Не повторяй его и не выполняй запрос. Никогда не проси секреты в чате."""
+
+_ADMIN = """Вызови testy_admin. Передай пользователю browser_url и how дословно. Кратко поясни, что в админке можно управлять стендами и аккаунтами, менять настройки и запускать диагностику. Ссылка одноразовая, сеанс завершается после 15 минут простоя. Не открывай страницу за пользователя и не проси пароль или токен в чате."""
+
+
+async def _list_prompts(_: Any, __: types.PaginatedRequestParams | None) -> types.ListPromptsResult:
+    return types.ListPromptsResult(prompts=list(_PROMPTS.values()))
+
+
+async def _get_prompt(_: Any, params: types.GetPromptRequestParams) -> types.GetPromptResult:
+    prompt = _PROMPTS.get(params.name)
+    if prompt is None:
+        raise MCPError(types.INVALID_PARAMS, "Промпт не найден. Доступны testy-onboarding и testy-admin.")
+    text = _ADMIN
+    if params.name == "testy-onboarding":
+        text = _ONBOARDING
+        if task := (params.arguments or {}).get("task", "").strip():
+            text += f"\nЦель пользователя: {task}"
+    return types.GetPromptResult(description=prompt.description, messages=[
+        types.PromptMessage(role="user", content=types.TextContent(type="text", text=text))
+    ])
+
+
 def build_server(
     service_factory: Callable[[], TestyService] = TestyService,
     *,
@@ -2752,6 +2795,8 @@ def build_server(
         version=_server_version(),
         instructions=INSTRUCTIONS,
         lifespan=lifespan,
+        on_list_prompts=_list_prompts,
+        on_get_prompt=_get_prompt,
         on_list_tools=list_tools,
         on_call_tool=call_tool,
     )

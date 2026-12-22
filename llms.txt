@@ -29,6 +29,8 @@ package: always keep the `@mlg-qa` qualifier where a marketplace is involved.
 
 ## Verify
 
+MCP `prompts/list` and `prompts/get` expose two Russian prompts without setup: `testy-onboarding` (optional `task`) and `testy-admin`. If prompts are unavailable, use the `testy-onboarding` skill or ask «Что умеет плагин Testy и с чего начать?».
+
 `testy_config` reports whether settings are present, without verifying access, and
 provides `help` when settings are missing. It also reports the session `access` mode.
 To verify live access, ask to read a case from the configured project;

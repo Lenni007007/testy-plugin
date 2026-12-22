@@ -50,8 +50,8 @@ Pick the path for the host you are running in, and do not guess:
 `~/.omp/plugins/cache/plugins/mlg-qa___testy___*/`. Requirements: `uv` on PATH, Python 3.12+.
 Never place credentials in the repository or in argv.
 
-Then run `testy-mcp-server doctor --live` and report the result. If a tool answers
-`configuration_error`, relay its `help` field to me. Tell me which path you took.
+Then run `testy-mcp-server doctor --live` and report the result. Tell me which path you took.
+Finish with `testy-onboarding` to show my connection status and one first step.
 ```
 
 <details>
@@ -103,7 +103,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 the unrelated npm package `testy@0.0.8`, and `omp plugin doctor` then reports `No omp
 manifest (not an omp plugin)`: the skills and the MCP server never load. Always keep the
 marketplace qualifier, and check the installed version with `omp plugin list` — it must
-show `testy@mlg-qa (0.2.106)`.
+show `testy@mlg-qa (0.2.107)`.
 
 ### Written by hand, without a plugin
 
@@ -128,6 +128,22 @@ A relative `./bin/testy-mcp-server` is the portable form that the plugin bundle 
 it resolves against the plugin root, not the editor's working directory, so keep the absolute
 `uvx` form in a hand-written file. Neither editor expands `${PLUGIN_ROOT}` in a user-level
 configuration.
+
+## Onboarding after installation
+
+The plugin does not send a message on its own. The installation request above asks the agent to start onboarding.
+At any time, ask «Что умеет плагин Testy и с чего начать?». In clients without MCP prompts, such as Codex,
+use this question or the `testy-onboarding` skill.
+
+For «Знакомство с Testy», replace `<server>` with the server name shown in your client:
+
+- OMP: `/<server>:testy-onboarding`
+- Claude Code: `/mcp__<server>__testy-onboarding`
+- VS Code: `<server>.testy-onboarding`
+- OpenCode: `<server>:testy-onboarding`
+
+No argument is required. Optionally describe your goal in `task`. To open «Админка Testy MCP», use
+`testy-admin` instead of `testy-onboarding`. Never put a password or token in a prompt.
 
 ## Configure
 
@@ -294,6 +310,9 @@ Skills are also invoked directly by name: `$testy-onboarding`, `$testy-accounts`
 
 ## MCP server
 
+`prompts/list` advertises `testy-onboarding` and `testy-admin` even before setup. `prompts/get` returns instructions in Russian.
+These prompts are separate from the tool catalog.
+
 `testy-mcp-server` is a stdio server exposing 142 tools over the Testy REST API: cases,
 plans and their membership, results, comments, statuses, suites, labels, parameters,
 users, attachments, review bundles, and autotest metadata. Lists support server-side and
@@ -377,7 +396,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.106`, package version — `0.2.67`.
+Current release: plugin version — `0.2.107`, package version — `0.2.68`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

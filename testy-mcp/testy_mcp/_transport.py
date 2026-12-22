@@ -194,6 +194,8 @@ def setup_help(path: Path | None = None) -> str:
         explicit = getenv("TESTY_ENV_FILE")
         path = Path(explicit).absolute() if explicit else HOME_CONFIG_PATH
     return (
+        "Проще всего: скажите агенту «добавь аккаунт Testy» (откроется локальная форма) "
+        "или «открой админку Testy». Вручную:\n"
         f"1. Откройте файл настроек `{path}` в редакторе. Если файла нет, создайте его вне репозитория.\n"
         "2. Проверьте три вещи:\n"
         "   - `TESTY_URL`: адрес Тейсти, который вы открываете в браузере, без пути к проекту. "
