@@ -557,8 +557,10 @@ def test_config_exposes_only_non_secret_values(monkeypatch, tmp_path):
     payload = service.config()
     assert payload == {
             "settings_file": str(settings_file),
-            "accounts_file": str(tmp_path / "home" / "accounts.json"),
-            "account": None,
+        "accounts_file": str(tmp_path / "home" / "accounts.json"),
+        "browser_opener": False,
+        "browser_opener_source": None,
+        "account": None,
             "accounts": [],
             "settings_template": str(tmp_path / "home" / "plugin.env"),
         "setup_command": f"uvx --from {transport_module.PACKAGE_ROOT} testy-mcp-server configure",

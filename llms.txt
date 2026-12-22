@@ -29,6 +29,8 @@ package: always keep the `@mlg-qa` qualifier where a marketplace is involved.
 
 ## Verify
 
+`TESTY_BROWSER_OPENER` or `settings.browser_opener` may open the local admin invitation; Linux Xvfb desktop opening is disabled unless explicitly enabled.
+
 MCP `prompts/list` and `prompts/get` expose two Russian prompts without setup: `testy-onboarding` (optional `task`) and `testy-admin`. If prompts are unavailable, use the `testy-onboarding` skill or ask «Что умеет плагин Testy и с чего начать?».
 
 `testy_config` reports whether settings are present, without verifying access, and

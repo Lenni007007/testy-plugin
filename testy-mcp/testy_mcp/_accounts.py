@@ -389,6 +389,9 @@ def _validate_settings(settings: Any) -> None:
     scheme = settings.get('auth_scheme', 'Bearer')
     if not isinstance(scheme, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9._+-]*', scheme):
         raise _invalid('Укажите схему авторизации, например Bearer, без самого токена')
+    opener = settings.get('browser_opener', '')
+    if not isinstance(opener, str) or len(opener) > 8192 or any(ord(char) < 32 for char in opener):
+        raise _invalid('browser_opener должен быть короткой строкой команды без управляющих символов')
 
 
 _LOCK = RLock()

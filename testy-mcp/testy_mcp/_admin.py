@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
-from . import _accounts as accounts, _admin_page as page, _configure, _transport
+from . import _accounts as accounts, _admin_page as page, _configure, _opener, _transport
 from ._transport import TestyError
 
 IDLE = 900
@@ -48,10 +48,14 @@ class Admin(ThreadingHTTPServer):
         with self.lock:
             self.session = session
         port = self.server_port
-        return {'status': 'admin_url', 'browser_url': f'http://{self.host}/admin/{session.invitation}',
-                'expires_in': IDLE, 'accounts_file': str(accounts.registry_path()),
-                'how': f'Откройте ссылку на машине MCP. Для удалённого хоста: ssh -L {port}:127.0.0.1:{port} <хост>. '
-                       'Ссылка одноразовая. Сессия завершается после 15 минут простоя или через час. Пароли в чат не вводите.'}
+        url = f'http://{self.host}/admin/{session.invitation}'
+        settings = accounts.load_registry().get('settings', {})
+        opener = _transport.auxiliary_settings(settings).get('TESTY_BROWSER_OPENER')
+        result = _opener.open_admin(url, port, session.invitation, opener)
+        how = f'Откройте ссылку на машине MCP. Для удалённого хоста: ssh -L {port}:127.0.0.1:{port} <хост>. '
+        how += 'Если вкладка не появилась, откройте ссылку вручную. Ссылка одноразовая. Сессия завершается после 15 минут простоя или через час. Пароли в чат не вводите.'
+        return {'status': 'admin_url', 'browser_url': url, 'expires_in': IDLE,
+                'accounts_file': str(accounts.registry_path()), 'how': how, **result}
 
     def close(self) -> None:
         self.shutdown()

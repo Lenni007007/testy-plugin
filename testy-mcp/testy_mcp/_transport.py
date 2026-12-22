@@ -117,7 +117,8 @@ ENV_SETTING_NAMES = (
     "TESTY_USERNAME",
     "TESTY_PASSWORD",
     "TESTY_API_TOKEN",
-    "TESTY_AUTH_SCHEME",
+        "TESTY_AUTH_SCHEME",
+        "TESTY_BROWSER_OPENER",
     "TESTY_VERIFY_SSL",
     "TESTY_API_TIMEOUT",
     "TESTY_PAGE_SIZE",
@@ -126,7 +127,8 @@ ENV_SETTING_NAMES = (
 
 
 SETTING_KEYS = {"access": ACCESS_ENV_NAME, "verify_ssl": "TESTY_VERIFY_SSL", "api_timeout": "TESTY_API_TIMEOUT",
-                "page_size": "TESTY_PAGE_SIZE", "auth_scheme": "TESTY_AUTH_SCHEME"}
+                "page_size": "TESTY_PAGE_SIZE", "auth_scheme": "TESTY_AUTH_SCHEME",
+                "browser_opener": "TESTY_BROWSER_OPENER"}
 
 
 def setting_layers(settings: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, str]]:

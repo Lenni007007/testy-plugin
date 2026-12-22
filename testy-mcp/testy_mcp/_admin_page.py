@@ -130,10 +130,12 @@ def render(context: dict[str, Any], csrf: str, nonce: str, tab: str, edit: str, 
         raw, sources = transport.setting_layers(registry.get('settings', {}))
         effective = transport.TestyConfig.from_mapping(raw.get)
         values = {'access': effective.access, 'verify_ssl': effective.verify_ssl, 'api_timeout': effective.timeout,
-                  'page_size': effective.page_size, 'auth_scheme': effective.auth_scheme}
+                  'page_size': effective.page_size, 'auth_scheme': effective.auth_scheme,
+                  'browser_opener': raw.get('TESTY_BROWSER_OPENER', '')}
         controls = ''
         for key, label in [('access', 'Доступ'), ('verify_ssl', 'Проверять сертификат TLS'), ('api_timeout', 'Таймаут, с'),
-                           ('page_size', 'Размер страницы'), ('auth_scheme', 'Схема авторизации')]:
+                           ('page_size', 'Размер страницы'), ('auth_scheme', 'Схема авторизации'),
+                           ('browser_opener', 'Команда открытия браузера')]:
             source = sources.get(key, 'по умолчанию')
             disabled = 'disabled' if source == 'env' else ''
             hint = {'env': 'задано окружением сессии', 'registry': 'accounts.json'}.get(source, source)
@@ -144,7 +146,10 @@ def render(context: dict[str, Any], csrf: str, nonce: str, tab: str, edit: str, 
             elif key == 'verify_ssl':
                 controls += _check(key, label, 'verify_ssl' in submitted if submitted and not disabled else value, disabled)
             else:
-                controls += _input(key, label, value, 'text' if key == 'auth_scheme' else 'number', disabled + ' required step="any"')
+                kind = 'text' if key in ('auth_scheme', 'browser_opener') else 'number'
+                attrs = disabled + (' rows="3"' if key == 'browser_opener' else ' required step="any"')
+                controls += (f'<label>{label}<textarea name="{key}" {attrs}>{e(value)}</textarea>' if key == 'browser_opener'
+                             else _input(key, label, value, kind, attrs))
         body += '<p>Изменения применятся в новой MCP-сессии.</p>' + editor('settings', 'Настройки подключения', controls)
         body += '<h2>Параметры запуска</h2><p>Меняются при запуске сервера или в окружении клиента.</p>'
         body += _info({'Профиль': context['profile'], 'TESTY_ENV_FILE': getenv('TESTY_ENV_FILE'), 'debug-dev': context['debug_dev'], 'DEV закреплён': bool(config.dev_url)})

@@ -18,7 +18,7 @@ Call `testy_config` first. With `configured: false`, stop ordinary Testy work, r
 
 ## Workflow
 
-For administration, stands, MCP settings or diagnostics, call `testy_admin` even before the first login. Give the requesting user the one-use `browser_url` with `how` and stop. Never follow or share the link. Each call replaces the old session. The user manages local configuration; process options require a restart.
+For administration, stands, MCP settings or diagnostics, call `testy_admin` even before the first login. If `opened` is true, say that the admin page opened in the browser; still give `browser_url` and `how` verbatim. If it is false, give `browser_url` and `how` verbatim. Opening is allowed to the tool, but never enter data or submit forms for the user. Each call replaces the old session. The user manages local configuration; process options require a restart.
 
 1. To list accounts, call `testy_account_list`. For a switch, call `testy_account_use` with the exact alias. Set `persist` only on an explicit request to remember the choice.
 2. To add an account, call `testy_account_add` without arguments. Only prefill non-secret fields the user supplied. Set `make_active` only on request. The first saved default is automatic.

@@ -44,7 +44,7 @@ INSTRUCTIONS = (
     "`first_message` verbatim. If `configured` is false, briefly explain what the plugin is for when the user "
     "is getting started, relay `help` verbatim only for manual file setup, and stop ordinary work. "
     "For local setup even when unconfigured, "
-    "use testy-accounts. For stands, settings or diagnostics call testy_admin and give the link to the user. "
+    "use testy-accounts. For stands, settings or diagnostics call testy_admin; it opens the admin page in a browser when the host permits it, otherwise return browser_url and how. "
     "For a new account call testy_account_add without arguments and show the one-use "
     "browser link. The user enters all fields there, never send credentials through chat or MCP. "
     "Check `pinned_to_dev_url` and `debug_dev` before "
@@ -1138,8 +1138,9 @@ def tool_definitions() -> tuple[types.Tool, ...]:
         ),
         _tool(
             "testy_admin",
-            "Open local administration for Testy stands, accounts, settings and diagnostics. Show browser_url "
-            "only to the requesting user; never open it yourself. No Testy writes. Each new link ends the previous session.",
+            "Open local administration for Testy stands, accounts, settings and diagnostics. It may open the browser "
+            "through browser_opener or an explicitly allowed desktop opener. Always show browser_url and how; never "
+            "enter data or submit forms for the user. No Testy writes. Each new link ends the previous session.",
             _schema({}), read_only=True, destructive=False, idempotent=False,
         ),
         _tool(
@@ -2284,7 +2285,7 @@ _ONBOARDING = """Ответь по-русски. Сначала вызови tes
 Если configured равно true, вызови testy_overview. Выбери одну или две полезные задачи для профиля core или full по active_profile и active_tools (если профиль не указан, это full). При access=read скажи, что запись отключена настройкой TESTY_MCP_ACCESS. Не перечисляй все инструменты. За подробностями направь к скиллу testy-onboarding.
 Предложи один первый запрос на чтение с учётом цели пользователя. Если цели нет, используй пример из приветствия: «Покажи один тест-кейс из моего проекта в Тейсти». Не повторяй его и не выполняй запрос. Никогда не проси секреты в чате."""
 
-_ADMIN = """Вызови testy_admin. Передай пользователю browser_url и how дословно. Кратко поясни, что в админке можно управлять стендами и аккаунтами, менять настройки и запускать диагностику. Ссылка одноразовая, сеанс завершается после 15 минут простоя. Не открывай страницу за пользователя и не проси пароль или токен в чате."""
+_ADMIN = """Вызови testy_admin. Если opened равно true, скажи, что админка открыта в браузере. Всегда передай пользователю browser_url и how дословно. Кратко поясни, что в админке можно управлять стендами и аккаунтами, менять настройки и запускать диагностику. Ссылка одноразовая, сеанс завершается после 15 минут простоя. Не вводи данные и не отправляй формы за пользователя, не проси пароль или токен в чате."""
 
 
 async def _list_prompts(_: Any, __: types.PaginatedRequestParams | None) -> types.ListPromptsResult:

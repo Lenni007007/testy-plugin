@@ -958,8 +958,12 @@ class TestyService:
             )
             if not present
         ]
+        registry = __import__("testy_mcp._accounts", fromlist=["load_registry"]).load_registry()
+        _, setting_sources = transport.setting_layers(registry.get("settings", {}))
         return {
             "settings_file": str(transport.LOADED_ENV_FILE) if transport.LOADED_ENV_FILE else None,
+            "browser_opener": bool(transport.auxiliary_settings(registry.get("settings", {})).get("TESTY_BROWSER_OPENER")),
+            "browser_opener_source": setting_sources.get("browser_opener"),
             "accounts_file": __import__("testy_mcp._accounts", fromlist=["list_accounts"]).list_accounts(session=settings)["accounts_file"],
             "account": settings.account,
             "accounts": [item["alias"] for item in __import__("testy_mcp._accounts", fromlist=["list_accounts"]).list_accounts(session=settings)["accounts"]],
