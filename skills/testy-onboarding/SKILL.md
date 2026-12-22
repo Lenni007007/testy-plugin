@@ -22,6 +22,8 @@ If configured, call `testy_overview` once. Its `groups` describe the full integr
 
 ## Workflow
 
+For account management or a second login, delegate to `testy-accounts` instead of the general setup sequence, even before the first account is configured.
+
 1. Start with `first_message` verbatim. For a new user, explain the purpose in one sentence: the plugin lets them ask the assistant to work with their Testy project from chat.
 2. If unconfigured, give `help` verbatim. It names the file, explains what to enter and why, and ends with a first read-only request to check access. Do not repeat the settings or ask for credentials.
 3. If configured, give up to two examples of useful tasks supported by the active profile, tailored to the request. For a first visit, use concrete actions: find cases by label, see what is in a test plan, or review a case the user links. Mention the profile in plain language: `core` is the default and keeps the tools for everyday QA work; `full` is the complete tool catalog. Explain write safeguards only if relevant to the task.
@@ -38,6 +40,8 @@ Reply in Russian: status, then purpose and setup or a short description of usefu
 - For ordinary Testy work, skip this skill and follow the requested workflow, including the server's first-turn config check when applicable.
 
 ## Related Sources
+
+- `testy-accounts` to list, add or switch accounts.
 
 - `testy-capabilities` for the full list of operations.
 - `testy-case-search` to find cases; `testy-manual-review` to review one.

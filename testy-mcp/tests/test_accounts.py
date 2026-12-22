@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import shlex
 import stat
 
 import pytest
+import requests
 
 from testy_mcp import _accounts, _transport, server
 from testy_mcp._transport import TestyError as AccountError
@@ -143,6 +145,72 @@ def test_template_refuses_unsafe_paths(home_registry, tmp_path, guard):
     with pytest.raises(AccountError, match=guard):
         _accounts.load_registry()
     assert not home_registry.exists()
+
+
+@pytest.mark.parametrize("auth", ["password", "token"])
+def test_one_use_account_page(home_registry, monkeypatch, caplog, capsys, auth):
+    from testy_mcp._service import TestyService as Service
+
+    service = Service()
+    probes = []
+
+    def check(config):
+        probes.append(config.account)
+        assert (config.password or config.token) == "private-value"
+        return {"ok": auth == "password", "username": "alice", "message": "private-value"}
+
+    monkeypatch.setattr(server.configure, "live_check", check)
+    fields = {"alias": "qa", "url": "https://testy.example", "project_id": "13", "auth": auth}
+    if auth == "password":
+        fields["username"] = "alice"
+    result = service.account_add(fields)
+    url = result["browser_url"]
+    pages = service._account_pages
+    assert pages.thread.daemon
+    try:
+        page = requests.get(url, timeout=3)
+        assert 'type="password"' in page.text and "Аккаунт qa" in page.text
+        assert page.headers["Cache-Control"] == "no-store" and page.headers["X-Frame-Options"] == "DENY"
+        assert "form-action 'self'" in page.headers["Content-Security-Policy"]
+        assert requests.get(url + "x", timeout=3).status_code == 404
+        assert requests.post(url, data={"secret": " "}, timeout=3).status_code == 400
+        assert requests.post(url, data={"secret": "x" * 8192}, timeout=3).status_code == 413
+        assert requests.post(url, data={"secret": "bad"}, headers={"Origin": "https://other.example"}, timeout=3).status_code == 403
+        assert not _accounts.list_accounts()["accounts"]
+        done = requests.post(url, data={"secret": "private-value"}, timeout=3)
+        assert ("вход выполнен как alice" if auth == "password" else "вход не удался") in done.text
+        assert requests.post(url, data={"secret": "bad"}, timeout=3).status_code == 410
+        assert probes == ["qa"] and _accounts.list_accounts()["active"] == "qa"
+        assert stat.S_IMODE(home_registry.stat().st_mode) == 0o600
+        other = service.account_add({**fields, "alias": "other"})
+        pages.pending[-1].expires = 0
+        assert requests.get(other["browser_url"], timeout=3).status_code == 410
+        output = capsys.readouterr()
+        logs = caplog.text + output.err + output.out
+        assert url.split("/")[-1] not in logs
+        assert "private-value" not in logs + done.text + str(result) + str(service.config()) + str(_accounts.list_accounts())
+    finally:
+        service.close()
+    assert not pages.thread.is_alive()
+
+
+@pytest.mark.parametrize("auth,make_active", [("token", True), ("password", False)])
+def test_terminal_command_prompts_despite_inherited_secret(home_registry, monkeypatch, capsys, auth, make_active):
+    _accounts.save_registry({"active": "qa", "accounts": [account()]})
+    fields = {"alias": "new", "url": "https://testy.example", "project_id": "13", "auth": auth}
+    if auth == "password":
+        fields["username"] = "alice"
+    args = shlex.split(_accounts.terminal_setup(fields, make_active=make_active)["terminal_command"])
+    monkeypatch.setattr(server, "PROCESS_SECRETS", {"TESTY_API_TOKEN": "wrong", "TESTY_PASSWORD": "wrong"})
+    monkeypatch.setattr(server.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(server.getpass, "getpass", lambda label: "private-value")
+    monkeypatch.setattr(server.configure, "live_check", lambda config: {"ok": config.auth_mode == auth})
+    with pytest.raises(SystemExit) as result:
+        server.main_sync(args[1:])
+    assert result.value.code == 0 and "private-value" not in capsys.readouterr().out
+    registry = _accounts.load_registry()
+    assert registry["active"] == ("new" if make_active else "qa")
+    assert _accounts.lookup(registry, "new")[auth] == "private-value"
 
 
 def test_registry_validation_rejects_unknown_and_duplicate_alias(tmp_path):

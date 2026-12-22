@@ -377,10 +377,14 @@ class TestyService:
         """Создаёт сервис поверх переданного или собственного HTTP-клиента"""
 
         self.client = client or TestyClient()
+        self._account_pages = None
 
     def close(self) -> None:
         """Освобождает сетевые ресурсы сервиса"""
 
+        if self._account_pages is not None:
+            self._account_pages.close()
+            self._account_pages = None
         self.client.close()
 
     def _project(self, project_id: int | str | None) -> int | str:
@@ -789,6 +793,30 @@ class TestyService:
 
         return {int(record["case"]) for record in self._plan_direct_records(plan_id, project_id)}
 
+    def account_add(self, fields: dict[str, str], *, make_active: bool = False) -> dict[str, Any]:
+        """Prepare local setup without receiving credentials through MCP."""
+        from testy_mcp import _accounts
+        from testy_mcp._account_page import AccountPages, TTL
+
+        result = _accounts.terminal_setup(fields, make_active=make_active)
+        if result["fields_needed_in_chat"]:
+            return result
+        item = {k: v for k, v in result["fields"].items() if k in _accounts.FIELDS}
+        item["project_id"] = int(item["project_id"])
+        if self._account_pages is None:
+            try:
+                self._account_pages = AccountPages()
+            except OSError:
+                return result
+        return {
+            "status": "needs_secret", "alias": item["alias"], "expires_in": TTL,
+            "browser_url": self._account_pages.invite(item, make_active),
+            "terminal_command": result["terminal_command"],
+            "how": "Откройте ссылку на машине MCP, проверьте адрес Testy и введите пароль или токен. "
+                   "Аккаунт сохранится автоматически. Либо выполните terminal_command в терминале на той же машине. "
+                   "Не отправляйте секрет в чат или MCP-форму.",
+        }
+
     def overview(self) -> dict[str, Any]:
         """Возвращает заранее написанный обзор интеграции для человека
 
@@ -804,6 +832,7 @@ class TestyService:
         return {
             "config": ["get"],
             "overview": ["get"],
+            "accounts": ["add", "list", "use"],
             "case": [
                 "list",
                 "stats",

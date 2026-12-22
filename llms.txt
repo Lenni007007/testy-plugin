@@ -35,7 +35,7 @@ To verify live access, ask to read a case from the configured project;
 `testy-mcp-server doctor --live` checks authentication.
 
 `testy_config` also reports the active `profile` and `tool_count`. `core` is the default
-catalog (65 tools); `TESTY_MCP_PROFILE=full` exposes all 140, and a tool outside the active
+catalog (66 tools); `TESTY_MCP_PROFILE=full` exposes all 141, and a tool outside the active
 profile answers `unsupported`.
 
 `TESTY_MCP_ACCESS=read` (or `--access read`) makes the session read-only: only
@@ -49,7 +49,8 @@ before any request leaves the process. The default is `write`.
 - `.claude-plugin/plugin.json` — Claude Code manifest with `userConfig`
 - `.mcp.json` — Claude Code MCP declaration
 - `gemini-extension.json` — Gemini CLI extension manifest
-- `skills/` — nine skills, one `SKILL.md` each
+- `testy-accounts`: use `testy_account_add` for non-secret fields (MCP form or chat), then let the user open the one-use local link or run the terminal command on the MCP host. Never collect credentials in chat or MCP forms.
+- `skills/` — ten skills, one `SKILL.md` each
 - `testy-mcp/` — the `testy-mcp` package: MCP server and Python client
 - `AGENTS.md` — repository rules for maintainers
 - `README.md` / `README.ru.md` — user documentation

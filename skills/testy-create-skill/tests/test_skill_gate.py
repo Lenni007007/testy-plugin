@@ -981,6 +981,14 @@ class DraftGateTests(GateTestCase):
 
         self.assertIn("unsupported fields: license", self.errors("skill-only"))
 
+    def test_accounts_skill_uses_only_read_tools(self) -> None:
+        tools = tuple(ToolSpec(name="testy_account_" + action, description="Local account setup",
+                               method="account_" + action, properties={}, required=[], annotations=", read_only=True")
+                      for action in ("add", "list", "use"))
+        self.build("skill-only", extra_tools=tools, skill_name="testy-accounts",
+                   skill_source=REPO_ROOT / "skills" / "testy-accounts" / "SKILL.md")
+        self.assertEqual(self.report("skill-only").errors, [])
+
     def test_shipped_autotest_metadata_skill_satisfies_the_canon(self) -> None:
         self.build(
             "skill-only",

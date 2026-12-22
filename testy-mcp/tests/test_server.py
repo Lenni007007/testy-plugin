@@ -12,6 +12,7 @@ import os
 import re
 import io
 import logging
+import shlex
 import subprocess
 import sys
 import threading
@@ -306,6 +307,7 @@ def test_overview_describes_the_integration_without_credentials():
     # The overview names the shipped consumer skills, not the contributor tooling.
     skills = {entry["name"] for entry in payload["skills"]}
     assert "testy-case-search" in skills
+    assert "testy-accounts" in skills
     assert "testy-create-skill" not in skills and "testy-plugin-analysis" not in skills
 
 
@@ -1571,6 +1573,121 @@ def test_tool_catalog_has_no_raw_request_and_has_safety_annotations():
         "expected_case_ids",
         "confirmation",
     ]
+
+
+def test_public_client_account_add(monkeypatch):
+    calls = []
+    monkeypatch.setattr(McpClient, "call_tool", lambda _, name, args: calls.append((name, args)))
+    client = object.__new__(McpClient)
+    client.account_add("qa", auth="token", project_id="7", make_active=True)
+    assert calls == [("testy_account_add", {"alias": "qa", "auth": "token", "project_id": "7", "make_active": True})]
+
+
+@pytest.mark.parametrize("bad", [{"alias": "../bad"}, {"url": "file:///tmp"}, {"project_id": "0"},
+                                 {"password": "private-value"}, {"token": "private-value"}, {"auth": "private-value"}])
+def test_account_add_rejects_invalid_arguments(bad):
+    service = service_module.TestyService(transport_module.TestyClient(settings_without_credentials()))
+    try:
+        result = invoke(server_module.build_server(lambda: service), "testy_account_add", bad)
+        assert result.structured_content["code"] == "validation_error"
+        assert "private-value" not in str(result)
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("mode", ["accept", "decline", "cancel", "error", "invalid", "secret"])
+def test_account_add_handler(tmp_path, monkeypatch, mode, caplog):
+    from mcp.shared.exceptions import NoBackChannelError
+
+    path = tmp_path / "accounts.json"
+    monkeypatch.setenv("TESTY_ACCOUNTS_FILE", str(path))
+    service = service_module.TestyService(transport_module.TestyClient(settings_without_credentials()))
+    assert "add" in service.capabilities()["accounts"]
+    server = server_module.build_server(lambda: service, access="read")
+    seen = []
+
+    async def form(message, schema):
+        seen.append(schema)
+        if mode == "error":
+            raise NoBackChannelError("elicitation/create")
+        if mode in ("cancel", "decline"):
+            return types.ElicitResult(action=mode)
+        values = {"alias": "qa", "url": "https://testy.example", "project_id": "7", "auth": "token"}
+        if mode == "invalid":
+            values["url"] = "https://name:private-value@testy.example"
+        if mode == "secret":
+            values["token"] = "private-value"
+        return types.ElicitResult(action="accept", content=values)
+
+    ctx = SimpleNamespace(session=SimpleNamespace(elicit_form=form))
+    params = types.CallToolRequestParams(name="testy_account_add", arguments={"alias": "qa"})
+    try:
+        result = asyncio.run(server.get_request_handler("tools/call").handler(ctx, params))
+        body = result.structured_content
+        assert seen[0]["properties"]["alias"]["default"] == "qa"
+        assert not {"password", "token"}.intersection(seen[0]["properties"])
+        if mode in ("secret", "invalid", "cancel"):
+            assert body["code"] == ("cancelled" if mode == "cancel" else "validation_error")
+        elif mode == "accept":
+            assert body["data"]["status"] == "needs_secret"
+            assert "--username" not in body["data"]["terminal_command"]
+            assert not path.exists()
+            calls = []
+            monkeypatch.setattr(server_module.configure, "live_check", lambda config: calls.append(config.account) or {"ok": False})
+            done = requests.post(body["data"]["browser_url"], data={"secret": "private-value"}, timeout=3)
+            assert done.status_code == 200 and calls == ["qa"]
+            assert json.loads(path.read_text())["active"] == "qa"
+            for tool in ("testy_config", "testy_account_list"):
+                assert "private-value" not in str(invoke(server, tool, {}))
+        else:
+            assert body["data"]["status"] == "needs_terminal_secret"
+            assert "url" in body["data"]["fields_needed_in_chat"]
+        assert "private-value" not in str(result) + caplog.text
+        assert path.exists() == (mode == "accept")
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("mode", ["accept", "decline", "error", "none"])
+def test_account_add_stdio(tmp_path, mode):
+    path = tmp_path / "accounts.json"
+    env = profile_env(TESTY_ACCOUNTS_FILE=str(path), TESTY_MCP_ACCESS="read")
+    fields = {"alias": "qa", "url": "https://testy.example", "project_id": "7", "auth": "password",
+              "username": "alice'; echo unsafe", "access": "read"}
+    seen = []
+
+    async def callback(ctx, form):
+        seen.append(form.requested_schema)
+        if mode == "error":
+            return types.ErrorData(code=types.INVALID_REQUEST, message="private-value")
+        return types.ElicitResult(action=mode, content=fields if mode == "accept" else None)
+
+    async def run():
+        params = StdioServerParameters(command=sys.executable, args=["-m", "testy_mcp.server"], env=env)
+        async with (
+            stdio_client(params) as (read, write),
+            ClientSession(read, write, elicitation_callback=callback if mode != "none" else None) as session,
+        ):
+            await session.initialize()
+            tools = await session.list_tools()
+            tool = next(t for t in tools.tools if t.name == "testy_account_add")
+            assert tool.annotations.read_only_hint and not {"token", "password"}.intersection(tool.input_schema["properties"])
+            result = await session.call_tool("testy_account_add", {})
+            assert "private-value" not in str(result)
+            data = result.structured_content["data"]
+            if mode != "accept":
+                assert data["status"] == "needs_terminal_secret" and data["terminal_command"]
+                assert "alias" in data["fields_needed_in_chat"]
+                result = await session.call_tool("testy_account_add", fields)
+                data = result.structured_content["data"]
+            assert data["status"] == "needs_secret" and data["expires_in"] == 600
+            assert "--username=" + fields["username"] in shlex.split(data["terminal_command"])
+            assert data["browser_url"].startswith("http://127.0.0.1:")
+            assert requests.get(data["browser_url"], timeout=3).status_code == 200
+            assert not path.exists()
+            assert len(seen) == int(mode != "none")
+
+    asyncio.run(run())
 
 
 def test_public_client_maps_case_delete_arguments(monkeypatch):
@@ -7303,7 +7420,7 @@ def test_core_profile_includes_the_profile_additions():
     """Core сохраняет добавки, которых нет в текстах потребительских скиллов"""
 
     assert PROFILE_ADDITIONS <= set(server_module.CORE_TOOL_NAMES)
-    assert len(server_module.CORE_TOOL_NAMES) == 65
+    assert len(server_module.CORE_TOOL_NAMES) == 66
 
 
 def test_core_profile_is_a_subset_of_the_full_catalog():
@@ -7328,7 +7445,7 @@ def test_full_profile_handshake_lists_every_tool():
     """TESTY_MCP_PROFILE=full отдаёт полный каталог"""
 
     listed, _ = stdio_probe(profile_env(TESTY_MCP_PROFILE="full"))
-    assert len(listed.tools) == 140
+    assert len(listed.tools) == 141
     assert "testy_project_delete" in {tool.name for tool in listed.tools}
 
 
@@ -7396,7 +7513,7 @@ def test_core_profile_handshake_lists_only_the_core_catalog():
 
     listed, result = stdio_probe(profile_env(TESTY_MCP_PROFILE="core"), call=("testy_case_get", {}))
     assert {tool.name for tool in listed.tools} == set(server_module.CORE_TOOL_NAMES)
-    assert len(listed.tools) == 65
+    assert len(listed.tools) == 66
     assert result.structured_content["code"] == "validation_error"
 
 
@@ -7455,7 +7572,7 @@ def test_cli_profile_wins_over_the_environment():
     listed, _ = stdio_probe(
         profile_env(TESTY_MCP_PROFILE="full"), ["-m", "testy_mcp.server", "--profile", "core"]
     )
-    assert len(listed.tools) == 65
+    assert len(listed.tools) == 66
 
 
 def test_public_client_runs_the_default_core_and_the_full_profile():

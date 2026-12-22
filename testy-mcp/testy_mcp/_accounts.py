@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -147,6 +148,54 @@ def lookup(registry: Registry, alias: str) -> dict[str, Any]:
     raise _invalid(f"unknown active alias or TESTY_ACCOUNT; available: {available}")
 
 
+def _valid_alias(alias: Any) -> bool:
+    return isinstance(alias, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", alias)) and ".." not in alias
+
+
+def terminal_setup(values: dict[str, str], *, make_active: bool) -> dict[str, Any]:
+    """Prepare a POSIX command, never a partial registry entry or a credential."""
+    fields = {key: value.strip() for key, value in values.items() if value.strip()}
+    alias = fields.get("alias")
+    auth = fields.get("auth", "password" if "username" in fields else None)
+    if alias and not _valid_alias(alias):
+        raise TestyError("validation_error", "alias: используйте латиницу, цифры, точку, дефис или подчёркивание")
+    for key in ("url", "dev_url"):
+        if key in fields and not _url(fields[key]):
+            raise TestyError("validation_error", f"{key}: нужен HTTP(S) адрес без учётных данных и параметров")
+    project = fields.get("project_id")
+    if project and not re.fullmatch(r"0*[1-9][0-9]{0,18}", project):
+        raise TestyError("validation_error", "project_id: укажите положительное целое число")
+    if auth == "token" and "username" in fields:
+        raise TestyError("validation_error", "Для токена оставьте логин пустым")
+    if any(not value.isprintable() for value in fields.values()):
+        raise TestyError("validation_error", "Уберите управляющие символы")
+    required = ["alias", "url", "project_id"]
+    if not auth:
+        required.append("auth")
+    if auth != "token":
+        required.append("username")
+    missing = [key for key in required if key not in fields]
+    if project:
+        project = fields["project_id"] = project.lstrip("0")
+    args = ["testy-mcp-server", "account", "add", alias or "<alias>", "--url", fields.get("url", "<url>"),
+            "--project-id", project or "<project_id>"]
+    if auth != "token":
+        args.append("--username=" + fields.get("username", "<username>"))
+    if "dev_url" in fields:
+        args.extend(["--dev-url", fields["dev_url"]])
+    if "access" in fields:
+        args.extend(["--access", fields["access"]])
+    args.extend(["--make-active" if make_active else "--activate-if-empty", "--prompt-secret", "--live"])
+    return {
+        "status": "needs_terminal_secret", "alias": alias, "terminal_command": shlex.join(args),
+        "fields_needed_in_chat": missing, "fields": fields,
+        "message": ("Уточните только недостающие несекретные поля и повторите testy_account_add. Для token логин не нужен. "
+                    if missing else "Передайте команду без изменений пользователю для запуска в POSIX-терминале на машине MCP. ")
+                   + "Пароль или токен вводите только в терминале без эха, не в чате и не в форме. "
+                     "После выполнения проверьте testy_account_list или переключитесь через testy_account_use.",
+    }
+
+
 def _validate(registry: Any) -> Registry:
     if not isinstance(registry, dict) or not isinstance(registry.get("accounts"), list):
         raise _invalid("expected an object with an accounts array")
@@ -157,7 +206,7 @@ def _validate(registry: Any) -> Registry:
         if not isinstance(item, dict):
             raise _invalid(f"accounts[{index}] must be an object")
         alias = item.get("alias")
-        if not isinstance(alias, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", alias) or ".." in alias:
+        if not _valid_alias(alias):
             raise _invalid(f"accounts[{index}].alias must be a slug without '..'")
         if alias in seen:
             raise _invalid(f"duplicate alias: {alias}")
@@ -271,7 +320,8 @@ def list_accounts(path: str | Path | None = None, *, session: TestyConfig | None
     }
 
 
-def add_or_update_account(item: dict[str, Any], path: str | Path | None = None) -> None:
+def add_or_update_account(item: dict[str, Any], path: str | Path | None = None, *,
+                          make_active: bool = False, activate_if_empty: bool = False) -> None:
     registry = load_registry(path)
     entries = registry["accounts"]
     for index, old in enumerate(entries):
@@ -283,6 +333,8 @@ def add_or_update_account(item: dict[str, Any], path: str | Path | None = None) 
             break
     else:
         entries.append(item)
+    if make_active or (activate_if_empty and not registry.get("active")):
+        registry["active"] = item["alias"]
     save_registry(registry, path)
 
 

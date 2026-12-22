@@ -86,7 +86,7 @@ openclaw plugins inspect testy          # Format: bundle / Bundle capabilities: 
 hermes mcp add testy --command "$P/bin/testy-mcp-server" \
   --env TESTY_ENV_FILE=~/.config/testy/plugin.env --args
 # It asks "Enable all tools? [Y/n/select]", naming the active catalog size in the prompt
-# (65 under the default profile). Answer Y. There is no non-interactive flag.
+# (66 under the default profile). Answer Y. There is no non-interactive flag.
 # Instead of copying the skills, point Hermes at the same folder in ~/.hermes/config.yaml:
 #   skills: {external_dirs: ["$P/skills"]}
 
@@ -94,7 +94,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 # Cursor  -- Customize > Plugins > install from source, or a team/imported marketplace
 # VS Code -- Chat: Install Plugin from Source, or chat.plugins.marketplaces in Settings
 # Both read the portable plugin.json + skills/ + mcp.json, so the pinned contour and the
-# 9 skills arrive together. A hand-written mcp.json is the fallback when neither is available:
+# 10 skills arrive together. A hand-written mcp.json is the fallback when neither is available:
 ```
 
 </details>
@@ -103,7 +103,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 the unrelated npm package `testy@0.0.8`, and `omp plugin doctor` then reports `No omp
 manifest (not an omp plugin)`: the skills and the MCP server never load. Always keep the
 marketplace qualifier, and check the installed version with `omp plugin list` — it must
-show `testy@mlg-qa (0.2.101)`.
+show `testy@mlg-qa (0.2.104)`.
 
 ### Written by hand, without a plugin
 
@@ -204,6 +204,19 @@ environment overrides any file.
 
 ## Accounts
 
+Ask in chat: “Add a Testy account.” The `testy-accounts` skill calls `testy_account_add`.
+The tool also works without skills. Enter the account name, URL, project ID and sign-in method in the MCP form.
+If the client has no forms, the agent asks for those fields in chat. Include a username for password sign-in.
+
+Open the one-use link on the MCP host within ten minutes. Check the Testy address, then enter the password
+or token. Never send it in chat or an MCP form. The server saves the entry and checks sign-in.
+If the browser runs elsewhere, run the supplied command in a POSIX terminal on the MCP host instead:
+`--prompt-secret` prompts without echo. Failed sign-in leaves the entry saved; repeat setup with the same name to fix it.
+
+The new entry becomes the default only if none is set or you ask to remember it. After saving, ask to list accounts
+or switch the current session. Editing JSONC by hand is optional.
+
+
 On first startup or `testy-mcp-server account list`, the plugin creates `~/.config/testy/accounts.json`
 (mode `0600`, directory `0700`) with a commented JSONC template containing first, second, and token-account examples. It leaves existing files alone. Uncomment and fill one block, then set its alias in `active`. With no active alias, Testy keeps using `plugin.env`. Edit the file locally, then restart MCP:
 
@@ -238,6 +251,7 @@ Secrets stay in the local file and never go into MCP arguments. In chat, switch 
 | Skill | Purpose |
 |---|---|
 | `testy-onboarding` | Explains what the plugin is for, where to get the settings, and what to ask in chat to get started. Read-only |
+| `testy-accounts` | List, add or switch accounts without sharing credentials in chat |
 | `testy-autotest-metadata` | Bind one case to its autotest: `auto_name` plus project-scoped lifecycle labels resolved against the full label dictionary, and on explicit request `manual_unreviewed` → `reviewed`. One verified write via `testy_autotest_metadata_sync` |
 | `testy-manual-review` | Review manual plan-test records or testcases: completeness, design techniques, duplicates, analogues, an interactive list of fixes. An external rules directory supplies project calibration without a release. Case labels are reported as-is; the codebase is not touched |
 | `testy-case-search` | Find cases by mode (`manual`/`auto`) or by a project label; optional code-binding cross-check through `scripts/case_bindings.py` when the marker name is confirmed |
@@ -251,13 +265,13 @@ Consumer skills need only the plugin. Maintainer skills operate on this checkout
 stay inside it. General engineering guides and consumer-specific procedures are not
 distributed here.
 
-Skills are also invoked directly by name: `$testy-onboarding`, `$testy-capabilities`, `$testy-autotest-metadata`,
+Skills are also invoked directly by name: `$testy-onboarding`, `$testy-accounts`, `$testy-capabilities`, `$testy-autotest-metadata`,
 `$testy-manual-review`, `$testy-case-search`, `$testy-case-contract`,
 `$testy-review-finish`, `$testy-create-skill`, `$testy-plugin-analysis`.
 
 ## MCP server
 
-`testy-mcp-server` is a stdio server exposing 140 tools over the Testy REST API: cases,
+`testy-mcp-server` is a stdio server exposing 141 tools over the Testy REST API: cases,
 plans and their membership, results, comments, statuses, suites, labels, parameters,
 users, attachments, review bundles, and autotest metadata. Lists support server-side and
 local paging; writes are read-modify-write with a fresh read and verification.
@@ -272,7 +286,7 @@ never a first match.
 Every response is the `{ok, data, meta}` envelope; read `structuredContent` of the MCP
 result. The Python client `testy_mcp.TestyMcpClient` returns `data` alone.
 
-`TESTY_MCP_PROFILE=core` is the default and exposes the 65 tools the consumer skills
+`TESTY_MCP_PROFILE=core` is the default and exposes the 66 tools the consumer skills
 need; `TESTY_MCP_PROFILE=full` adds the remaining operations, and every tool outside the
 active profile answers `unsupported` before reaching Testy. The CLI flag `--profile`
 wins over the variable.
@@ -340,7 +354,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.101`, package version — `0.2.62`.
+Current release: plugin version — `0.2.104`, package version — `0.2.65`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass
