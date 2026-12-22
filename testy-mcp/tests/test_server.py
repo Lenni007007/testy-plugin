@@ -7289,7 +7289,7 @@ def test_stdio_scaffolds_registry_without_overriding_legacy(tmp_path):
     assert config["account"] is None and config["configured"]
     assert config["project_id"] == 13 and config["base_url"] == "https://testy.example"
     assert config["accounts_file"] == str(path)
-    assert json.loads(path.read_text()) == {"active": None, "accounts": []}
+    assert json.loads(__import__("testy_mcp._accounts", fromlist=["_strip_jsonc"])._strip_jsonc(path.read_text())) == {"active": None, "accounts": []}
 
 
 def console_script() -> str:

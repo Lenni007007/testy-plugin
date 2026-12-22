@@ -32,8 +32,32 @@ def test_account_list_creates_private_legacy_template(home_registry, capsys):
     assert report["legacy"] and report["active"] is None and report["accounts"] == []
     assert stat.S_IMODE(home_registry.stat().st_mode) == 0o600
     assert stat.S_IMODE(home_registry.parent.stat().st_mode) == 0o700
-    assert json.loads(home_registry.read_text()) == {"active": None, "accounts": []}
+    text = home_registry.read_text()
+    assert json.loads(_accounts._strip_jsonc(text)) == {"active": None, "accounts": []}
+    assert all(field in text for field in ('"alias"', '"url"', '"project_id"', '"username"', '"password"', '"token"', '"dev_url"', '"access"'))
+    assert '"alias": "second"' in text and '"alias": "third"' in text
     assert _accounts.selected(_accounts.load_registry()) is None
+
+
+def test_jsonc_comments_strings_and_trailing_commas():
+    text = r'''{
+      // comment
+      "url": "https://testy.example/a//b", /* inline */
+      "quote": "escaped \\\" quote",
+      "items": [1, 2,],
+    }'''
+    parsed = json.loads(_accounts._strip_jsonc(text))
+    assert parsed["url"] == "https://testy.example/a//b"
+    assert parsed["items"] == [1, 2]
+
+
+def test_jsonc_registry_is_rewritten_as_plain_json(tmp_path):
+    path = tmp_path / "accounts.json"
+    path.write_text('''{"active": null, /* keep */ "accounts": [],}''', encoding="utf-8")
+    _accounts.add_or_update_account(account(), path)
+    text = path.read_text(encoding="utf-8")
+    assert "/*" not in text and "// keep" not in text
+    assert _accounts.load_registry(path)["accounts"][0]["alias"] == "qa"
 
 
 def test_existing_registry_is_untouched(home_registry):

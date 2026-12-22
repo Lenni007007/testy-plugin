@@ -16,6 +16,109 @@ from testy_mcp._transport import TestyConfig, TestyError
 Registry = dict[str, Any]
 FIELDS = {"alias", "url", "dev_url", "project_id", "username", "password", "token", "access"}
 
+TEMPLATE = '''{
+  // Заполните данные, раскомментируйте аккаунт и укажите его alias в active.
+  // До выбора active продолжает работать старый plugin.env.
+  "active": null,
+  "accounts": [
+    // Первый аккаунт:
+    // {
+    //   "alias": "main",
+    //   "url": "https://testy.example",
+    //   "project_id": 13,
+    //   "username": "your-login",
+    //   "password": "your-password",
+    //   // Вместо username+password можно указать токен:
+    //   "token": "your-api-token",
+    //   // Необязательно:
+    //   "dev_url": "https://testy-dev.example",
+    //   "access": "read"
+    // },
+    // Второй аккаунт:
+    // {
+    //   "alias": "second",
+    //   "url": "https://testy.example",
+    //   "project_id": 13,
+    //   "username": "your-login",
+    //   "password": "your-password"
+    // },
+    // Третий аккаунт (по токену):
+    // {
+    //   "alias": "third",
+    //   "url": "https://testy.example",
+    //   "project_id": 13,
+    //   "token": "your-api-token"
+    // }
+  ]
+}
+'''
+
+
+def _strip_jsonc(text: str) -> str:
+    """Remove JSONC comments and trailing commas while respecting quoted strings."""
+    output: list[str] = []
+    i = 0
+    in_string = False
+    escaped = False
+    while i < len(text):
+        char = text[i]
+        if in_string:
+            output.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            i += 1
+            continue
+        if char == '"':
+            in_string = True
+            output.append(char)
+            i += 1
+        elif char == "/" and i + 1 < len(text) and text[i + 1] == "/":
+            newline = text.find("\n", i + 2)
+            if newline < 0:
+                break
+            output.append("\n")
+            i = newline + 1
+        elif char == "/" and i + 1 < len(text) and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            if end < 0:
+                raise ValueError("unterminated comment")
+            output.extend("\n" if c == "\n" else " " for c in text[i:end + 2])
+            i = end + 2
+        else:
+            output.append(char)
+            i += 1
+    cleaned = "".join(output)
+    result: list[str] = []
+    in_string = False
+    escaped = False
+    i = 0
+    while i < len(cleaned):
+        char = cleaned[i]
+        result.append(char)
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            i += 1
+            continue
+        if char == '"':
+            in_string = True
+        elif char == ",":
+            j = i + 1
+            while j < len(cleaned) and cleaned[j].isspace():
+                j += 1
+            if j < len(cleaned) and cleaned[j] in "}]":
+                result.pop()
+        i += 1
+    return "".join(result)
+
 
 def registry_path(path: str | Path | None = None) -> Path:
     explicit = path or os.getenv("TESTY_ACCOUNTS_FILE")
@@ -84,13 +187,13 @@ def load_registry(path: str | Path | None = None) -> Registry:
     try:
         if target.is_symlink():
             raise _invalid("refusing to read a symlink")
-        data = json.loads(target.read_text(encoding="utf-8"))
+        data = json.loads(_strip_jsonc(target.read_text(encoding="utf-8")))
     except FileNotFoundError:
         empty: Registry = {"active": None, "accounts": []}
         # Explicit paths and isolated TESTY_ENV_FILE sessions must not populate the user's home.
         if path is None and not os.getenv("TESTY_ACCOUNTS_FILE") and not os.getenv("TESTY_ENV_FILE"):
             try:
-                _write_registry(empty, target, create_only=True)
+                _write_registry(empty, target, create_only=True, content=TEMPLATE)
             except FileExistsError:
                 # Another process published its registry first. Read that file without retrying creation.
                 return load_registry(target)
@@ -115,8 +218,8 @@ def save_registry(registry: Registry, path: str | Path | None = None) -> None:
         raise _invalid("cannot save registry") from None
 
 
-def _write_registry(registry: Registry, target: Path, *, create_only: bool) -> None:
-    content = json.dumps(_validate(registry), indent=2, ensure_ascii=False) + "\n"
+def _write_registry(registry: Registry, target: Path, *, create_only: bool, content: str | None = None) -> None:
+    content = content if content is not None else json.dumps(_validate(registry), indent=2, ensure_ascii=False) + "\n"
     if target.is_symlink() or target.parent.is_symlink() or _configure._inside_repository(target.resolve()):
         raise _invalid("refusing to write a symlink or a file inside a git repository")
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -129,6 +232,7 @@ def _write_registry(registry: Registry, target: Path, *, create_only: bool) -> N
         os.chmod(tmp.name, 0o600)
         if create_only:
             os.link(tmp.name, target)  # Atomic publication without replacing a concurrent edit.
+            os.unlink(tmp.name)
         else:
             os.replace(tmp.name, target)
 

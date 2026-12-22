@@ -205,10 +205,9 @@ environment overrides any file.
 ## Accounts
 
 On first startup or `testy-mcp-server account list`, the plugin creates `~/.config/testy/accounts.json`
-(mode `0600`, directory `0700`) with `{"active": null, "accounts": []}`. It leaves existing files alone.
-With no active alias, Testy keeps using `plugin.env`. Edit the file locally, then restart MCP:
+(mode `0600`, directory `0700`) with a commented JSONC template containing first, second, and token-account examples. It leaves existing files alone. Uncomment and fill one block, then set its alias in `active`. With no active alias, Testy keeps using `plugin.env`. Edit the file locally, then restart MCP:
 
-```json
+```jsonc
 {
   "active": "qa",
   "accounts": [
@@ -218,7 +217,7 @@ With no active alias, Testy keeps using `plugin.env`. Edit the file locally, the
 ```
 
 Replace the example password or use `token` instead of `username` and `password`.
-`TESTY_ACCOUNT` overrides `active`. Explicit paths (`--accounts-file`, `TESTY_ACCOUNTS_FILE`)
+`account add`, `account use`, and `account rm` rewrite the file as plain JSON, so comments disappear. `TESTY_ACCOUNT` overrides `active`. Explicit paths (`--accounts-file`, `TESTY_ACCOUNTS_FILE`)
 and sessions with `TESTY_ENV_FILE` skip automatic creation.
 
 ```bash
