@@ -48,8 +48,13 @@ def run(args: argparse.Namespace) -> int:
     current = next((entry for entry in registry['accounts'] if entry['alias'] == registry.get('active')), {})
     defaults = _accounts.connection_defaults(_transport.TestyConfig.from_values())
     if current:
-        defaults = {'url': current['url'], 'project_id': str(current['project_id'])}
-    url = args.url
+        defaults = {'url': _accounts.resolved(current, registry)['url'], 'project_id': str(current['project_id'])}
+    stand = args.stand or (old.get('stand') if not args.url else None)
+    if stand and stand not in registry.get('stands', {}):
+        raise _accounts.TestyError('validation_error', 'Стенд не найден')
+    if old:
+        old = _accounts.resolved(old, registry)
+    url = registry['stands'][stand]['url'] if stand else args.url
     if not _accounts._url(url):
         url = _ask('Адрес Testy (HTTP или HTTPS)', old.get('url', defaults.get('url', '')), _accounts._url)
     project = args.project_id
@@ -65,7 +70,8 @@ def run(args: argparse.Namespace) -> int:
     if not args.prompt_secret and old.get('url') == url and old.get('username') == item.get('username'):
         saved = old.get(auth)
     item[auth] = _secret(auth, saved)
-    dev = _ask('DEV URL (необязательно, «-» — убрать)', args.dev_url or old.get('dev_url', ''),
+    dev = registry['stands'][stand].get('dev_url') if stand else _ask(
+               'DEV URL (необязательно, «-» — убрать)', args.dev_url or old.get('dev_url', ''),
                lambda s: s in ('', '-') or _accounts._url(s))
     if dev and dev != '-':
         item['dev_url'] = dev
@@ -85,8 +91,12 @@ def run(args: argparse.Namespace) -> int:
     if not _yes('Сохранить и проверить вход?', True):
         print('Отменено. Изменения не сохранены.')
         return 0
+    if stand:
+        item.pop('url')
+        item.pop('dev_url', None)
+        item['stand'] = stand
     _accounts.add_or_update_account(item, path, make_active=select, activate_if_empty=True)
-    live = _configure.live_check(_accounts.account_config(item))
+    live = _configure.live_check(_accounts.account_config(item, registry=_accounts.load_registry(path)))
     print(f'Аккаунт {alias} сохранён.')
     if not live['ok']:
         print('Вход не удался. Проверьте адрес и учётные данные.')

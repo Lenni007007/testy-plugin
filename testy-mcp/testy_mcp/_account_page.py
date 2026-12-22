@@ -103,6 +103,8 @@ class _Handler(BaseHTTPRequestHandler):
 
         nonce = secrets.token_urlsafe(24)
         alias = entry.fields.get('alias')
+        stand = entry.fields.get('stand')
+        fixed_url = 'readonly' if stand else ''
         token = values.get('auth') == 'token'
         current = 'Сейчас: ' + escape(entry.current) if entry.current else 'Подключите проект для работы в чате'
         notice = f'<p role="alert">{escape(error)}</p>' if error else ''
@@ -113,7 +115,7 @@ class _Handler(BaseHTTPRequestHandler):
  pattern="[A-Za-z0-9][A-Za-z0-9._\\-]*" title="Латиница, цифры, точка, дефис или подчёркивание"
  value="{escape(alias) if alias else value('alias')}" {'readonly' if alias else ''}></label>
 <label>Номер проекта<input name="project_id" type="number" min="1" required placeholder="13" value="{value('project_id')}"></label></div>
-<label>Адрес Testy<input name="url" type="url" placeholder="https://testy.example" required value="{value('url')}"></label>
+<label>Адрес Testy<input name="url" type="url" placeholder="https://testy.example" required value="{value('url')}" {fixed_url}></label>
 </fieldset>
 <fieldset><legend>Вход</legend>
 <div class="choices"><label><input type="radio" name="auth" value="password" {'' if token else 'checked'}>Логин и пароль</label>
@@ -124,7 +126,7 @@ class _Handler(BaseHTTPRequestHandler):
 <small>Пароль или токен сохраняется только в локальном файле <code>{escape(str(_accounts.registry_path()))}</code> (0600).</small>
 </fieldset>
 <fieldset><legend>Дополнительно</legend>
-<div class="row"><label>DEV URL <small>необязательно</small><input type="url" name="dev_url" placeholder="Только для отладки" value="{value('dev_url')}"></label>
+<div class="row"><label>DEV URL <small>необязательно</small><input type="url" name="dev_url" placeholder="Только для отладки" value="{value('dev_url')}" {fixed_url}></label>
 <label>Доступ<select name="access"><option value="write">Чтение и запись</option>
 <option value="read" {'selected' if values.get('access') == 'read' else ''}>Только чтение</option></select></label></div>
 <label class="check"><input type="checkbox" name="make_active" value="1" {'checked' if values.get('make_active') else ''}>Сделать аккаунтом по умолчанию</label>
@@ -182,12 +184,19 @@ toggle();
             with self.pages.lock:
                 if entry.used or time.monotonic() >= entry.expires or entry not in self.pages.pending:
                     return self._reply(410)
+                if stand := entry.fields.get('stand'):
+                    if any(item.get(k) != entry.fields.get(k) for k in ('url', 'dev_url')):
+                        raise TestyError('validation_error', 'Адрес стенда изменён')
+                    item.pop('url')
+                    item.pop('dev_url', None)
+                    item['stand'] = stand
                 _accounts.add_or_update_account(item, make_active=fields.get('make_active') in ('1', 'on', 'true'),
                                                 activate_if_empty=True)
                 entry.used = True
         except TestyError:
             return self._form(entry, fields, 'Не удалось сохранить аккаунт. Проверьте настройки и права на файл.')
         try:
+            item = _accounts.resolved(item, _accounts.load_registry())
             live = _configure.live_check(_accounts.account_config(item))
         except (TestyError, ValueError, OSError):
             live = {'ok': False}

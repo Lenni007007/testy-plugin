@@ -1574,6 +1574,31 @@ def test_tool_catalog_has_no_raw_request_and_has_safety_annotations():
     ]
 
 
+def test_public_client_admin(tmp_path):
+    with McpClient(env={"TESTY_ACCOUNTS_FILE": str(tmp_path / "accounts.json"), "TESTY_MCP_ACCESS": "read"}) as client:
+        assert "testy_admin" in client.capabilities()["active_tools"]
+        data = client.admin()
+        assert data["status"] == "admin_url" and data["expires_in"] == 900
+        with requests.Session() as browser:
+            page = browser.get(data["browser_url"], timeout=3)
+            assert page.url.endswith("/admin") and "Стенды" in page.text
+            assert client.admin()["browser_url"] != data["browser_url"]
+            assert browser.get(page.url, timeout=3).status_code == 403
+
+
+def test_admin_dispatch(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("TESTY_ACCOUNTS_FILE", str(tmp_path / "accounts.json"))
+    service = service_module.TestyService(transport_module.TestyClient(settings_without_credentials()))
+    try:
+        result = invoke(server_module.build_server(lambda: service, access="read"), "testy_admin", {})
+        link = result.structured_content["data"]["browser_url"]
+        assert link.startswith("http://127.0.0.1:") and "/admin/" in link
+        assert link not in capsys.readouterr().err and link not in str(result.structured_content["meta"])
+        assert service.capabilities()["admin"] == ["open"]
+    finally:
+        service.close()
+
+
 def test_public_client_account_add(monkeypatch):
     calls = []
     monkeypatch.setattr(McpClient, "call_tool", lambda _, name, args: calls.append((name, args)))
@@ -7412,7 +7437,7 @@ def test_core_profile_includes_the_profile_additions():
     """Core сохраняет добавки, которых нет в текстах потребительских скиллов"""
 
     assert PROFILE_ADDITIONS <= set(server_module.CORE_TOOL_NAMES)
-    assert len(server_module.CORE_TOOL_NAMES) == 66
+    assert len(server_module.CORE_TOOL_NAMES) == 67
 
 
 def test_core_profile_is_a_subset_of_the_full_catalog():
@@ -7437,7 +7462,7 @@ def test_full_profile_handshake_lists_every_tool():
     """TESTY_MCP_PROFILE=full отдаёт полный каталог"""
 
     listed, _ = stdio_probe(profile_env(TESTY_MCP_PROFILE="full"))
-    assert len(listed.tools) == 141
+    assert len(listed.tools) == 142
     assert "testy_project_delete" in {tool.name for tool in listed.tools}
 
 
@@ -7505,7 +7530,7 @@ def test_core_profile_handshake_lists_only_the_core_catalog():
 
     listed, result = stdio_probe(profile_env(TESTY_MCP_PROFILE="core"), call=("testy_case_get", {}))
     assert {tool.name for tool in listed.tools} == set(server_module.CORE_TOOL_NAMES)
-    assert len(listed.tools) == 66
+    assert len(listed.tools) == 67
     assert result.structured_content["code"] == "validation_error"
 
 
@@ -7564,7 +7589,7 @@ def test_cli_profile_wins_over_the_environment():
     listed, _ = stdio_probe(
         profile_env(TESTY_MCP_PROFILE="full"), ["-m", "testy_mcp.server", "--profile", "core"]
     )
-    assert len(listed.tools) == 66
+    assert len(listed.tools) == 67
 
 
 def test_public_client_runs_the_default_core_and_the_full_profile():

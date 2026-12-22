@@ -311,6 +311,62 @@ def test_wizard_no_input_or_eof(home_registry, tty, flags, code, monkeypatch):
     assert result.value.code == code and not home_registry.exists()
 
 
+@pytest.mark.parametrize('bad', [
+    {'stands': {'../test': {'url': 'https://testy.example'}}}, {'stands': {'qa': {'url': 'bad'}}},
+    {'stands': {'qa': {'url': 'https://testy.example', 'dev_url': 'ftp://invalid'}}},
+    {'stands': {'qa': {'url': 'https://testy.example', 'extra': True}}},
+    {'accounts': [account(stand='qa')], 'stands': {'qa': {'url': 'https://testy.example'}}},
+    {'accounts': [{'alias': 'a', 'stand': 'missing', 'project_id': 7, 'token': 'secret'}]},
+    *[{'settings': {key: value}} for key, value in [('bad', 1), ('page_size', 201), ('page_size', 0),
+      ('access', 'rw'), ('api_timeout', -1), ('verify_ssl', 1), ('auth_scheme', '')]],
+])
+def test_bad_registry_extensions(home_registry, bad):
+    with pytest.raises(AccountError):
+        _accounts.save_registry({'accounts': [], **bad})
+    assert not home_registry.exists()
+
+
+@pytest.mark.parametrize('auth', ['token', 'password'])
+def test_import_stand_and_precedence(home_registry, monkeypatch, auth):
+    path = home_registry.with_name('plugin.env')
+    path.parent.mkdir()
+    creds = 'TESTY_API_TOKEN=private' if auth == 'token' else 'TESTY_USERNAME=user\nTESTY_PASSWORD=private'
+    path.write_text('TESTY_URL=https://testy.example\nTESTY_DEV_URL=https://dev.example\nTESTY_PROJECT_ID=23\n'
+                    'TESTY_MCP_ACCESS=read\nTESTY_VERIFY_SSL=false\nTESTY_PAGE_SIZE=15\n' + creds)
+    for key in _transport.SETTING_KEYS.values():
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv('TESTY_ENV_FILE', str(path))
+    _accounts.import_legacy()
+    _accounts.import_legacy()
+    registry = _accounts.load_registry()
+    assert registry['active'] == 'main' and len(registry['accounts']) == 1
+    assert _accounts.list_stands()['prod']['url'] == 'https://testy.example'
+    item = _accounts.lookup(registry, 'main')
+    assert item[auth] == 'private' and item['stand'] == 'prod'
+    cfg = _accounts.account_config(item)
+    assert cfg.dev_url == cfg.base_url == 'https://dev.example' and not cfg.verify_ssl
+    assert cfg.access == 'read' and cfg.page_size == 15
+    _accounts.update_settings({'access': 'write', 'page_size': 19, 'api_timeout': 11, 'auth_scheme': 'Token'})
+    cfg = _transport.TestyConfig.from_env()
+    assert cfg.access == 'write' and cfg.page_size == 19 and cfg.timeout == 11 and cfg.auth_scheme == 'Token'
+    monkeypatch.setenv('TESTY_PAGE_SIZE', '21')
+    monkeypatch.setenv('TESTY_MCP_ACCESS', 'read')
+    assert _transport.TestyConfig.from_env().page_size == 21
+    assert _transport.TestyConfig.from_env().access == 'read'
+    assert _transport.TestyConfig.from_env(access='write').access == 'write'
+    with pytest.raises(AccountError, match='main'):
+        _accounts.remove_stand('prod')
+    with pytest.raises(AccountError):
+        _accounts.add_or_update_stand('prod', 'https://x.example', create_only=True)
+
+
+def test_duplicate_stands_are_not_silently_overwritten(home_registry):
+    home_registry.parent.mkdir()
+    home_registry.write_text('{"stands":{"qa":{"url":"https://one"},"qa":{"url":"https://two"}},"accounts":[]}')
+    with pytest.raises(AccountError, match='Повторяющееся'):
+        _accounts.load_registry()
+
+
 def test_registry_validation_rejects_unknown_and_duplicate_alias(tmp_path):
     with pytest.raises(AccountError, match="unknown field"):
         _accounts.save_registry({"accounts": [account(foo="bar")]}, tmp_path / "a.json")

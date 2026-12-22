@@ -86,7 +86,7 @@ openclaw plugins inspect testy          # Format: bundle / Bundle capabilities: 
 hermes mcp add testy --command "$P/bin/testy-mcp-server" \
   --env TESTY_ENV_FILE=~/.config/testy/plugin.env --args
 # It asks "Enable all tools? [Y/n/select]", naming the active catalog size in the prompt
-# (66 under the default profile). Answer Y. There is no non-interactive flag.
+# (67 under the default profile). Answer Y. There is no non-interactive flag.
 # Instead of copying the skills, point Hermes at the same folder in ~/.hermes/config.yaml:
 #   skills: {external_dirs: ["$P/skills"]}
 
@@ -103,7 +103,7 @@ hermes mcp add testy --command "$P/bin/testy-mcp-server" \
 the unrelated npm package `testy@0.0.8`, and `omp plugin doctor` then reports `No omp
 manifest (not an omp plugin)`: the skills and the MCP server never load. Always keep the
 marketplace qualifier, and check the installed version with `omp plugin list` — it must
-show `testy@mlg-qa (0.2.105)`.
+show `testy@mlg-qa (0.2.106)`.
 
 ### Written by hand, without a plugin
 
@@ -202,6 +202,28 @@ Settings resolution: `TESTY_ENV_FILE` (replaces everything) → the home file �
 `.env` from the working directory upwards → `.env` next to the package. Process
 environment overrides any file.
 
+## Administration
+
+Ask “Open Testy settings” or call `testy_admin`. Alternatively run `testy-mcp-server admin` (`--json` for automation, Ctrl+C to stop).
+Open the private one-use link on the MCP host. For remote use, forward the port from the link with
+`ssh -L <port>:127.0.0.1:<port> <host>`. A new link ends the previous session. Sessions expire after 15 idle minutes or one hour total.
+
+- Stands: manage shared URLs and an optional DEV pin. Changing a stand redirects every linked account. Remove its references before deleting it.
+- Accounts: choose a stand or an inline URL, project, credentials and default account. For unchanged login and destination leave the secret blank to keep it. The CLI accepts `--stand prod` instead of `--url`.
+- Settings: change access and networking, or import `plugin.env` into prod/main. Process variables override registry settings, then file defaults. Session `--access` takes priority; an account may restrict access further. Restart MCP to apply settings. Change profile, environment file and debug mode in the launcher only.
+- Diagnostics: check effective connection details and test login. No Testy data is changed.
+
+The local `accounts.json` file (0600) still accepts inline accounts. Example with a shared stand:
+
+```json
+{
+  "active": "main",
+  "stands": {"prod": {"url": "https://testy.example"}},
+  "settings": {"access": "write", "verify_ssl": true, "api_timeout": 30, "page_size": 100, "auth_scheme": "Bearer"},
+  "accounts": [{"alias": "main", "stand": "prod", "project_id": 13, "username": "qa", "password": "replace-me"}]
+}
+```
+
 ## Accounts
 
 Ask “Add a Testy account.” The `testy-accounts` skill calls `testy_account_add` without arguments.
@@ -272,7 +294,7 @@ Skills are also invoked directly by name: `$testy-onboarding`, `$testy-accounts`
 
 ## MCP server
 
-`testy-mcp-server` is a stdio server exposing 141 tools over the Testy REST API: cases,
+`testy-mcp-server` is a stdio server exposing 142 tools over the Testy REST API: cases,
 plans and their membership, results, comments, statuses, suites, labels, parameters,
 users, attachments, review bundles, and autotest metadata. Lists support server-side and
 local paging; writes are read-modify-write with a fresh read and verification.
@@ -287,7 +309,7 @@ never a first match.
 Every response is the `{ok, data, meta}` envelope; read `structuredContent` of the MCP
 result. The Python client `testy_mcp.TestyMcpClient` returns `data` alone.
 
-`TESTY_MCP_PROFILE=core` is the default and exposes the 66 tools the consumer skills
+`TESTY_MCP_PROFILE=core` is the default and exposes the 67 tools the consumer skills
 need; `TESTY_MCP_PROFILE=full` adds the remaining operations, and every tool outside the
 active profile answers `unsupported` before reaching Testy. The CLI flag `--profile`
 wins over the variable.
@@ -355,7 +377,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.105`, package version — `0.2.66`.
+Current release: plugin version — `0.2.106`, package version — `0.2.67`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

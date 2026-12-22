@@ -378,10 +378,14 @@ class TestyService:
 
         self.client = client or TestyClient()
         self._account_pages = None
+        self._admin = None
 
     def close(self) -> None:
         """Освобождает сетевые ресурсы сервиса"""
 
+        if self._admin is not None:
+            self._admin.close()
+            self._admin = None
         if self._account_pages is not None:
             self._account_pages.close()
             self._account_pages = None
@@ -793,6 +797,14 @@ class TestyService:
 
         return {int(record["case"]) for record in self._plan_direct_records(plan_id, project_id)}
 
+    def admin(self, *, profile: str, access: str, tool_count: int, version: str, port: int = 0) -> dict[str, Any]:
+        from ._admin import Admin
+
+        if self._admin is None:
+            self._admin = Admin({'profile': profile, 'access': access, 'tool_count': tool_count,
+                                 'version': version, 'debug_dev': self.client.debug_dev}, port)
+        return self._admin.invite()
+
     def account_add(self, fields: dict[str, str], *, make_active: bool = False) -> dict[str, Any]:
         """Prepare local setup without receiving credentials through MCP."""
         from testy_mcp import _accounts
@@ -806,7 +818,10 @@ class TestyService:
                 return result
         defaults = _accounts.connection_defaults(self.client.config)
         current = self.client.config.account or defaults.get("url")
-        link = self._account_pages.invite(defaults | result["fields"], make_active, current)
+        prefill = defaults | result["fields"]
+        if "stand" in prefill:
+            prefill.update(_accounts.list_stands()[prefill["stand"]])
+        link = self._account_pages.invite(prefill, make_active, current)
         port = self._account_pages.server_port
         return {
             "status": "needs_secret", "alias": result["alias"], "expires_in": TTL,
@@ -832,6 +847,7 @@ class TestyService:
             "config": ["get"],
             "overview": ["get"],
             "accounts": ["add", "list", "use"],
+            "admin": ["open"],
             "case": [
                 "list",
                 "stats",

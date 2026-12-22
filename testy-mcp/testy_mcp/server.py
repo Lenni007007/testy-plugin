@@ -32,7 +32,7 @@ from testy_mcp._transport import TestyConfig, TestyError, load_project_env
 
 
 PROCESS_SECRETS = {name: getenv(name) for name in ("TESTY_PASSWORD", "TESTY_API_TOKEN") if getenv(name)}
-load_project_env()
+load_project_env(export_auxiliary=False)
 
 INSTRUCTIONS = (
     "This server is the sole supported Testy interface; direct HTTP and compatibility fallbacks are prohibited. "
@@ -42,7 +42,8 @@ INSTRUCTIONS = (
     "SETUP, FIRST MESSAGE: on the first user turn about Testy, call `testy_config` first. Open with its "
     "`first_message` verbatim. If `configured` is false, briefly explain what the plugin is for when the user "
     "is getting started, relay `help` verbatim, and stop ordinary work. For local setup even when unconfigured, "
-    "use testy-accounts. For a new account call testy_account_add without arguments and show the one-use "
+    "use testy-accounts. For stands, settings or diagnostics call testy_admin and give the link to the user. "
+    "For a new account call testy_account_add without arguments and show the one-use "
     "browser link. The user enters all fields there, never send credentials through chat or MCP. "
     "Check `pinned_to_dev_url` and `debug_dev` before "
     "using Testy data. If either is true, stop ordinary work: DEV is only for explicit MCP debugging, never "
@@ -93,7 +94,7 @@ INSTRUCTIONS = (
 
 
 PROFILES = ("full", "core")
-# `core` is the default catalog: a fresh install should not hand the model 141 tools it will
+# `core` is the default catalog: a fresh install should not hand the model 142 tools it will
 # never use. `full` stays one variable away for the integrations that need every operation.
 DEFAULT_PROFILE = "core"
 FULL_PROFILE = "full"
@@ -140,6 +141,7 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset(
         "testy_comment_get",
         "testy_comment_list",
         "testy_comment_update",
+        "testy_admin",
         "testy_account_add",
         "testy_account_list",
         "testy_account_use",
@@ -186,7 +188,7 @@ def select_tools(profile: str, access: str = transport.ACCESS_WRITE) -> tuple[ty
     выбрать его по ошибке. Проверка в диспетчере и в транспорте остаётся второй
     линией защиты на случай прямого вызова по имени.
 
-    Каталог из 141 описаний собирается дорого, а меняется только при смене профиля
+    Каталог из 142 описаний собирается дорого, а меняется только при смене профиля
     или режима, поэтому результат кэшируется и отдаётся неизменяемым: вызывающий не
     может испортить общий кэш.
     """
@@ -455,6 +457,7 @@ def _describe_schema_error(error: Any) -> str:
 ACCOUNT_FIELDS: dict[str, Any] = {
     "alias": {"type": "string", "title": "Имя аккаунта (латиница, цифры, точка, дефис, подчёркивание)"},
     "url": {"type": "string", "format": "uri", "title": "Адрес Testy"},
+    "stand": {"type": "string", "title": "Имя сохранённого стенда вместо адреса"},
     "project_id": {"type": "string", "title": "Номер проекта"},
     "auth": {"type": "string", "enum": ["password", "token"], "title": "Способ входа"},
     "username": {"type": "string", "title": "Логин (оставьте пустым для токена)"},
@@ -470,7 +473,7 @@ ACCOUNT_FIELDS: dict[str, Any] = {
 def tool_definitions() -> tuple[types.Tool, ...]:
     """Возвращает подтверждённый набор MCP-инструментов и их схемы
 
-    Список из 141 описаний со схемами строится один раз: `list_tools` и
+    Список из 142 описаний со схемами строится один раз: `list_tools` и
     `select_tools` вызываются на каждое соединение хоста, и пересборка каталога
     была чистой работой без результата.
     """
@@ -1126,6 +1129,12 @@ def tool_definitions() -> tuple[types.Tool, ...]:
             _schema({}),
             read_only=True,
             idempotent=True,
+        ),
+        _tool(
+            "testy_admin",
+            "Open local administration for Testy stands, accounts, settings and diagnostics. Show browser_url "
+            "only to the requesting user; never open it yourself. No Testy writes. Each new link ends the previous session.",
+            _schema({}), read_only=True, destructive=False, idempotent=False,
         ),
         _tool(
             "testy_account_add",
@@ -2264,6 +2273,7 @@ def build_server(
     tools = select_tools(profile, access)
     read_only_catalog = {tool.name: bool(tool.annotations and tool.annotations.read_only_hint) for tool in tool_definitions()}
     read_only_catalog["testy_account_use"] = False
+    read_only_catalog["testy_admin"] = False
     read_only_catalog["testy_account_add"] = False  # The listener belongs to the shared service.
     hidden_by_access = (
         {tool.name for tool in tool_definitions() if not tool.annotations.read_only_hint}
@@ -2527,6 +2537,7 @@ def build_server(
                 "testy_instance_info": lambda: service.instance_info(),
                 "testy_account_list": lambda: __import__("testy_mcp._accounts", fromlist=["list_accounts"]).list_accounts(),
                 "testy_account_use": lambda: _account_use(arguments, service),
+                "testy_admin": lambda: service.admin(profile=profile, access=access, tool_count=len(tools), version=_server_version()),
                 "testy_account_add": lambda: service.account_add(
                     {k: v for k, v in arguments.items() if k in ACCOUNT_FIELDS}, make_active=arguments.get("make_active", False)
                 ),
@@ -2773,6 +2784,10 @@ def _cli_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command")
 
+    admin = commands.add_parser("admin", help="Открыть локальную админку Testy MCP")
+    admin.add_argument("--json", action="store_true")
+    admin.add_argument("--port", type=int, default=0)
+
     settings = commands.add_parser(
         "configure",
         help="Write the user settings file with 0600 permissions without echoing secrets",
@@ -2812,6 +2827,7 @@ def _cli_parser() -> argparse.ArgumentParser:
     add = account_commands.add_parser("add", help="Create or update an account")
     add.add_argument("alias", nargs="?")
     add.add_argument("--url")
+    add.add_argument("--stand", help="Имя сохранённого стенда вместо URL")
     add.add_argument("--project-id")
     add.add_argument("--no-input", action="store_true", help="Не задавать вопросов, использовать флаги")
     add.add_argument("--username")
@@ -3026,7 +3042,9 @@ def _run_account(arguments: argparse.Namespace) -> int:
             _accounts.remove_account(arguments.alias, arguments.confirm or "", path)
             print(json.dumps({"removed": arguments.alias}))
             return 0
-        if not (arguments.alias and arguments.url and arguments.project_id):
+        if arguments.stand and (arguments.url or arguments.dev_url):
+            raise TestyError("validation_error", "Укажите --stand без --url и --dev-url")
+        if not (arguments.alias and (arguments.url or arguments.stand) and arguments.project_id):
             if arguments.no_input or not sys.stdin.isatty() or arguments.password_stdin or arguments.token_stdin:
                 raise TestyError("validation_error", "Укажите имя аккаунта, --url и --project-id или запустите мастер в терминале")
             from testy_mcp import _account_wizard
@@ -3034,7 +3052,11 @@ def _run_account(arguments: argparse.Namespace) -> int:
             return _account_wizard.run(arguments)
         if arguments.no_input and arguments.prompt_secret:
             raise TestyError("validation_error", "--no-input несовместим с --prompt-secret")
-        item = {"alias": arguments.alias, "url": arguments.url, "project_id": int(arguments.project_id)}
+        item = {"alias": arguments.alias, "project_id": int(arguments.project_id)}
+        if arguments.stand:
+            item["stand"] = arguments.stand
+        else:
+            item["url"] = arguments.url
         if arguments.dev_url:
             item["dev_url"] = arguments.dev_url
         if arguments.access:
@@ -3055,7 +3077,7 @@ def _run_account(arguments: argparse.Namespace) -> int:
             entries = _accounts.load_registry(_accounts.registry_path(path))["accounts"]
             old: dict[str, Any] = next((
                 entry for entry in entries
-                if entry["alias"] == arguments.alias and entry["url"] == arguments.url
+                if entry["alias"] == arguments.alias and entry.get("url") == arguments.url and entry.get("stand") == arguments.stand
                 and entry.get("dev_url") == arguments.dev_url
             ), {})
             if arguments.username:
@@ -3077,8 +3099,9 @@ def _run_account(arguments: argparse.Namespace) -> int:
                                         activate_if_empty=arguments.activate_if_empty)
         report = _accounts.list_accounts(path)
         if arguments.live:
-            saved = _accounts.lookup(_accounts.load_registry(path), arguments.alias)
-            report["live"] = configure.live_check(_accounts.account_config(saved))
+            registry = _accounts.load_registry(path)
+            saved = _accounts.lookup(registry, arguments.alias)
+            report["live"] = configure.live_check(_accounts.account_config(saved, registry=registry))
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 1 if arguments.live and not report["live"]["ok"] else 0
     except (EOFError, KeyboardInterrupt):
@@ -3092,6 +3115,25 @@ def _run_account(arguments: argparse.Namespace) -> int:
 def _run_command(arguments: argparse.Namespace) -> int:
     """Выполняет подкоманду CLI до запуска STDIO"""
 
+    if arguments.command == "admin":
+        import threading
+
+        profile = _entry_profile(arguments.profile)
+        access = _entry_access(arguments.access)
+        service = TestyService()
+        try:
+            result = service.admin(profile=profile, access=access, tool_count=len(select_tools(profile, access)),
+                                   version=_server_version(), port=arguments.port)
+            print(json.dumps(result, ensure_ascii=False) if arguments.json else result["browser_url"], flush=True)
+            threading.Event().wait()
+        except KeyboardInterrupt:
+            return 0
+        except (OSError, OverflowError):
+            print("Не удалось открыть локальный порт админки", file=sys.stderr)
+            return 2
+        finally:
+            service.close()
+        return 0
     if arguments.command == "configure":
         return _run_configure(arguments)
     if arguments.command == "settings":

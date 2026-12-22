@@ -985,6 +985,8 @@ class DraftGateTests(GateTestCase):
         tools = tuple(ToolSpec(name="testy_account_" + action, description="Local account setup",
                                method="account_" + action, properties={}, required=[], annotations=", read_only=True")
                       for action in ("add", "list", "use"))
+        tools += (ToolSpec(name="testy_admin", description="Local administration", method="admin",
+                           properties={}, required=[], annotations=", read_only=True"),)
         self.build("skill-only", extra_tools=tools, skill_name="testy-accounts",
                    skill_source=REPO_ROOT / "skills" / "testy-accounts" / "SKILL.md")
         self.assertEqual(self.report("skill-only").errors, [])

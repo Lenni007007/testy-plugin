@@ -125,16 +125,36 @@ ENV_SETTING_NAMES = (
 )
 
 
-def auxiliary_settings() -> dict[str, str]:
-    names = ("TESTY_VERIFY_SSL", "TESTY_API_TIMEOUT", "TESTY_PAGE_SIZE", "TESTY_AUTH_SCHEME", ACCESS_ENV_NAME)
-    values = {name: value for name in names if (value := getenv(name)) and "${" not in value}
+SETTING_KEYS = {"access": ACCESS_ENV_NAME, "verify_ssl": "TESTY_VERIFY_SSL", "api_timeout": "TESTY_API_TIMEOUT",
+                "page_size": "TESTY_PAGE_SIZE", "auth_scheme": "TESTY_AUTH_SCHEME"}
+
+
+def setting_layers(settings: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
+    values: dict[str, str] = {}
+    sources: dict[str, str] = {}
+    for key, name in SETTING_KEYS.items():
+        value = getenv(name)
+        if value and "${" not in value:
+            values[name], sources[key] = value, "env"
+        elif key in settings:
+            values[name], sources[key] = str(settings[key]), "registry"
     for path in _settings_paths():
+        if len(values) == len(SETTING_KEYS):
+            break
         if path and path.is_file():
-            settings = dotenv_values(path)
-            for name in names:
-                if (value := settings.get(name)) and "${" not in value:
-                    values.setdefault(name, value)
-    return values
+            provided = dotenv_values(path)
+            for key, name in SETTING_KEYS.items():
+                value = provided.get(name)
+                if name not in values and value and "${" not in value:
+                    values[name], sources[key] = value, str(path)
+    return values, sources
+
+
+def auxiliary_settings(settings: Mapping[str, Any] | None = None) -> dict[str, str]:
+    if settings is None:
+        from testy_mcp import _accounts
+        settings = _accounts.load_registry().get("settings", {})
+    return setting_layers(settings)[0]
 
 
 def configuration_hint() -> str:
@@ -211,13 +231,16 @@ def _nearest_project_env(start: Path) -> Path | None:
     return None
 
 
-def _apply_env_file(candidate: Path) -> bool:
+def _apply_env_file(candidate: Path, *, export_auxiliary: bool) -> bool:
     """Загружает файл и сообщает, задаёт ли он хотя бы одну настройку"""
 
     provided = dotenv_values(candidate)
     # Registry selectors belong to the process, never to a checkout's .env.
     for key, value in provided.items():
         if key not in ("TESTY_ACCOUNT", "TESTY_ACCOUNTS_FILE") and value is not None:
+            # The MCP runtime resolves these separately, preserving the process/file distinction.
+            if not export_auxiliary and key in SETTING_KEYS.values():
+                continue
             environ.setdefault(key, value)
     _clear_empty_testy_env()
     return any(provided.get(name) for name in ENV_SETTING_NAMES)
@@ -292,7 +315,7 @@ def _settings_paths() -> tuple[Path | None, ...]:
     return HOME_CONFIG_PATH, _nearest_project_env(Path.cwd()), PACKAGE_ROOT / ".env"
 
 
-def load_project_env() -> bool:
+def load_project_env(*, export_auxiliary: bool = True) -> bool:
     """Загружает настройки: явный файл, затем домашний конфиг, затем файлы рабочего каталога
 
     Пользовательский файл идёт раньше `.env` из рабочего каталога: склонированный
@@ -308,7 +331,7 @@ def load_project_env() -> bool:
         _ensure_home_config()
     LOADED_ENV_FILE = None
     for candidate in _settings_paths():
-        if candidate is not None and candidate.is_file() and _apply_env_file(candidate):
+        if candidate is not None and candidate.is_file() and _apply_env_file(candidate, export_auxiliary=export_auxiliary):
             if LOADED_ENV_FILE is None:
                 LOADED_ENV_FILE = candidate
     return LOADED_ENV_FILE is not None
@@ -393,9 +416,12 @@ class TestyConfig:
         registry = _accounts.load_registry()
         alias = _accounts.selected(registry)
         if alias is not None:
-            return _accounts.account_config(_accounts.lookup(registry, alias), access)
-        load_project_env()
-        return cls.from_mapping(lambda key, default: access if key == ACCESS_ENV_NAME and access else getenv(key, default))
+            return _accounts.account_config(_accounts.lookup(registry, alias), access, registry=registry)
+        load_project_env(export_auxiliary=False)
+        values = auxiliary_settings(registry.get("settings", {}))
+        if access:
+            values[ACCESS_ENV_NAME] = access
+        return cls.from_mapping(lambda key, default: values.get(key, getenv(key, default)))
 
     @classmethod
     def from_values(cls) -> TestyConfig:

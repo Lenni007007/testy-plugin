@@ -1,7 +1,7 @@
 ---
 name: testy-accounts
-description: 'Shipped by the testy plugin and needs its MCP server. Use when someone wants to list Testy accounts, add a login, switch accounts for this session, or remember a default alias. Read-only in Testy; local settings can change.'
-compatibility: 'Requires the testy plugin: testy_config, testy_account_list, testy_account_add and testy_account_use on its MCP server.'
+description: 'Shipped by the testy plugin and needs its MCP server. Use when someone wants to open Testy administration, manage stands, configure MCP, diagnose a connection, list Testy accounts, add a login, switch accounts for this session, or remember a default alias. Read-only in Testy; local settings can change.'
+compatibility: 'Requires the testy plugin: testy_config, testy_admin, testy_account_list, testy_account_add and testy_account_use on its MCP server.'
 ---
 
 # Testy accounts
@@ -10,13 +10,15 @@ Manage local Testy logins. Never change Testy data or collect credentials.
 
 ## Input
 
-Identify list, add or switch from the request. Ask which alias to switch to if unclear. Distinguish a session switch from an explicit request to remember the default. Do not infer the stand, project, or login from another account.
+Identify administration, list, add or switch from the request. Ask which alias to switch to if unclear. Distinguish a session switch from an explicit request to remember the default. Do not infer the stand, project, or login from another account.
 
 ## Testy access
 
 Call `testy_config` first. With `configured: false`, stop ordinary Testy work, report `settings_template` and `setup_command` for manual setup, and continue only with requested local account setup or listing. `TESTY_MCP_ACCESS=read` allows these account tools because they do not change Testy.
 
 ## Workflow
+
+For administration, stands, MCP settings or diagnostics, call `testy_admin` even before the first login. Give the requesting user the one-use `browser_url` with `how` and stop. Never follow or share the link. Each call replaces the old session. The user manages local configuration; process options require a restart.
 
 1. To list accounts, call `testy_account_list`. For a switch, call `testy_account_use` with the exact alias. Set `persist` only on an explicit request to remember the choice.
 2. To add an account, call `testy_account_add` without arguments. Only prefill non-secret fields the user supplied. Set `make_active` only on request. The first saved default is automatic.

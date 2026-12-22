@@ -1462,14 +1462,18 @@ class TestyMcpClient:
             )
         return self.call_tool("testy_review_bundle", arguments)
 
-    def account_add(self, alias: str | None = None, *, url: str | None = None, project_id: str | None = None,
+    def account_add(self, alias: str | None = None, *, stand: str | None = None,
+                    url: str | None = None, project_id: str | None = None,
                     username: str | None = None, auth: str | None = None, dev_url: str | None = None,
                     access: str | None = None, make_active: bool = False) -> dict[str, Any]:
-        fields = {"alias": alias, "url": url, "project_id": project_id, "username": username,
+        fields = {"alias": alias, "stand": stand, "url": url, "project_id": project_id, "username": username,
                   "auth": auth, "dev_url": dev_url, "access": access}
         arguments: dict[str, Any] = {k: v for k, v in fields.items() if v is not None}
         arguments["make_active"] = make_active
         return self.call_tool("testy_account_add", arguments)
+
+    def admin(self) -> dict[str, Any]:
+        return self.call_tool("testy_admin", {})
 
     def account_list(self) -> dict[str, Any]:
         return self.call_tool("testy_account_list", {})
