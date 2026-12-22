@@ -39,6 +39,41 @@ def test_account_list_creates_private_legacy_template(home_registry, capsys):
     assert _accounts.selected(_accounts.load_registry()) is None
 
 
+def _uncomment_block(text: str, marker: str) -> str:
+    lines = text.splitlines()
+    inside = False
+    output = []
+    for line in lines:
+        if marker in line:
+            inside = True
+            output.append(line)
+            continue
+        if inside and line.startswith("    // "):
+            line = line[7:]
+        output.append(line)
+        if inside and line.strip() == "},":
+            inside = False
+    return "\n".join(output)
+
+
+def test_template_blocks_become_valid_accounts_when_uncommented():
+    first = _uncomment_block(_accounts.TEMPLATE, "// Первый аккаунт:")
+    first = first.replace('"active": null', '"active": "main"').replace('your-login', 'alice').replace('your-password', 'secret')
+    registry = _accounts._validate(json.loads(_accounts._strip_jsonc(first)))
+    config = _accounts.account_config(registry["accounts"][0])
+    assert config.account == "main" and config.access == "write" and config.dev_url is None
+
+    second = _uncomment_block(_accounts.TEMPLATE, "// Второй аккаунт:")
+    second = second.replace('"active": null', '"active": "second"').replace('your-login', 'bob').replace('your-password', 'secret')
+    registry = _accounts._validate(json.loads(_accounts._strip_jsonc(second)))
+    assert registry["accounts"][0]["alias"] == "second"
+
+    third = _uncomment_block(_accounts.TEMPLATE, "// Третий аккаунт")
+    third = third.replace('"active": null', '"active": "third"').replace('"token": "your-api-token"', '"token": "real-token"')
+    registry = _accounts._validate(json.loads(_accounts._strip_jsonc(third)))
+    assert registry["accounts"][0]["alias"] == "third" and "token" in registry["accounts"][0]
+
+
 def test_jsonc_comments_strings_and_trailing_commas():
     text = r'''{
       // comment

@@ -29,10 +29,10 @@ TEMPLATE = '''{
     //   "username": "your-login",
     //   "password": "your-password",
     //   // Вместо username+password можно указать токен:
-    //   "token": "your-api-token",
+    //   // "token": "your-api-token"
     //   // Необязательно:
-    //   "dev_url": "https://testy-dev.example",
-    //   "access": "read"
+    //   // "dev_url": "https://testy-dev.example",
+    //   // "access": "read"
     // },
     // Второй аккаунт:
     // {
