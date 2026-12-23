@@ -1591,7 +1591,7 @@ def test_public_client_admin(tmp_path):
     with McpClient(env={"TESTY_ACCOUNTS_FILE": str(tmp_path / "accounts.json"), "TESTY_MCP_ACCESS": "read"}) as client:
         assert "testy_admin" in client.capabilities()["active_tools"]
         data = client.admin()
-        assert data["status"] == "admin_url" and data["expires_in"] == 900
+        assert data["status"] == "admin_url" and data["expires_in"] is None
         with requests.Session() as browser:
             page = browser.get(data["browser_url"], timeout=3)
             assert page.url.endswith("/admin") and "Стенды" in page.text

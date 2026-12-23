@@ -40,7 +40,7 @@ def test_prompts_over_stdio_without_setup(tmp_path, profile, access):
                     assert all(marker in text for marker in ('дословно', 'help', 'TESTY_MCP_ACCESS', 'добавь аккаунт Testy'))
                     assert all(marker in text for marker in ('overview.skills', 'overview.examples', 'testy_case_update', 'testy_admin'))
                 else:
-                    assert all(marker in text for marker in ('testy_admin', 'browser_url', 'how', '15 минут', 'Не вводи'))
+                    assert all(marker in text for marker in ('testy_admin', 'browser_url', 'how', 'одноразовая', 'действует', 'Не вводи'))
             with pytest.raises(MCPError) as error:
                 await session.get_prompt('unknown')
             assert error.value.code == types.INVALID_PARAMS and 'не найден' in error.value.message

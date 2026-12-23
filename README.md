@@ -229,7 +229,7 @@ Ask “Open Testy settings” or call `testy_admin`. Alternatively run `testy-mc
 Set `settings.browser_opener` or `TESTY_BROWSER_OPENER` to a shell template containing `{url}`, `{port}` and `{token}`, for example `ssh -R {port}:127.0.0.1:{port} host "open {url}"`. The opener runs on the MCP host with shell-quoted values. Without it, automatic desktop opening is allowed only on Wayland, macOS, or with `TESTY_ADMIN_OPEN_DESKTOP=1`; Linux Xvfb/server displays stay disabled. If no opener runs, open the returned link manually.
 
 Open the private one-use link on the MCP host. For remote use, forward the port from the link with
-`ssh -L <port>:127.0.0.1:<port> <host>`. A new link ends the previous session. Sessions expire after 15 idle minutes or one hour total.
+`ssh -L <port>:127.0.0.1:<port> <host>`. Admin sessions have no time limit (`testy_admin` returns `expires_in: null`). The session ends when the MCP server stops or you request a new link.
 
 - Stands: set a shared URL. Changing a stand redirects every linked account. Remove its references before deleting it.
 - Accounts: choose a stand or an inline URL, project, credentials and default account. The editor masks saved passwords and tokens. Click the eye to show the saved value and click again to hide it. Changing the URL or username clears the retrieved value. Enter it again. If the login and URL are unchanged, leave the field blank to keep the saved secret. Account and stand forms close after a successful save. The CLI accepts `--stand prod` instead of `--url`.
@@ -407,7 +407,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.116`, package version — `0.2.75`.
+Current release: plugin version — `0.2.117`, package version — `0.2.76`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

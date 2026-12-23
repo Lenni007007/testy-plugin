@@ -2,6 +2,7 @@ import re
 import shutil
 import stat
 import subprocess
+import time
 from html import escape
 
 import pytest
@@ -36,7 +37,7 @@ def login(admin, client):
     return response.url, re.search('name="csrf" value="([^"]+)"', response.text)[1]
 
 
-def test_sessions_and_csrf(admin):
+def test_sessions_and_csrf(admin, monkeypatch):
     with requests.Session() as client:
         url, csrf = login(admin, client)
         assert requests.get(url, timeout=3).status_code == 403
@@ -68,11 +69,12 @@ def test_sessions_and_csrf(admin):
         assert 'Стенд сохранён' in response.text
         assert client.post(url, data={'body': 'x' * 32768}, timeout=3).status_code == 413
         assert client.get(url, headers={'Host': 'other.example'}, timeout=3).status_code == 404
-        admin.session.touched -= 901
-        assert client.get(url, timeout=3).status_code == 401
-        login(admin, client)
-        admin.session.started -= 3601
-        assert client.get(url, timeout=3).status_code == 401
+        monotonic = time.monotonic
+        with monkeypatch.context() as clock:
+            clock.setattr(time, 'monotonic', lambda: monotonic() + 10**7)
+            assert client.get(url, timeout=3).status_code == 200
+            admin.invite()
+            assert client.get(url, timeout=3).status_code == 403
 
 
 def test_admin_changes(admin, monkeypatch):
@@ -202,8 +204,8 @@ def test_reveal_secret(saved_accounts):
             assert response.status_code == status
             assert response.json() == dict(ok=False, error='not_found' if status == 404 else 'invalid_field')
         assert _accounts.registry_path().read_bytes() == before
-        saved_accounts.session.touched -= 901
-        assert client.post(url, data=data, timeout=3).status_code == 401
+        saved_accounts.invite()
+        assert client.post(url, data=data, timeout=3).status_code == 403
 
 
 def test_reveal_saved_password_in_browser(saved_accounts, tmp_path, monkeypatch):

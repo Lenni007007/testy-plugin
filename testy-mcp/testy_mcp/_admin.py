@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import secrets
 import threading
-import time
 from dataclasses import dataclass
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,22 +14,15 @@ from urllib.parse import parse_qs, urlsplit
 from . import _accounts as accounts, _admin_page as page, _configure, _opener, _transport
 from ._transport import TestyError
 
-IDLE = 900
-ABSOLUTE = 3600
 MAX_BODY = 32768
 
 
 @dataclass
 class Session:
     invitation: str
-    started: float
-    touched: float
     cookie: str = ''
     csrf: str = ''
     flash: str = ''
-
-    def expired(self, now: float) -> bool:
-        return now - self.started >= ABSOLUTE or now - self.touched >= IDLE
 
 
 class Admin(ThreadingHTTPServer):
@@ -44,8 +36,7 @@ class Admin(ThreadingHTTPServer):
         self.thread.start()
 
     def invite(self) -> dict[str, Any]:
-        now = time.monotonic()
-        session = Session(secrets.token_urlsafe(32), now, now)
+        session = Session(secrets.token_urlsafe(32))
         with self.lock:
             self.session = session
         port = self.server_port
@@ -54,8 +45,9 @@ class Admin(ThreadingHTTPServer):
         opener = _transport.auxiliary_settings(settings).get('TESTY_BROWSER_OPENER')
         result = _opener.open_admin(url, port, session.invitation, opener)
         how = f'Откройте ссылку на машине MCP. Для удалённого хоста: ssh -L {port}:127.0.0.1:{port} <хост>. '
-        how += 'Если вкладка не появилась, откройте ссылку вручную. Ссылка одноразовая. Сессия завершается после 15 минут простоя или через час. Пароли в чат не вводите.'
-        return {'status': 'admin_url', 'browser_url': url, 'expires_in': IDLE,
+        how += ('Если вкладка не появилась, откройте ссылку вручную. Ссылка одноразовая. '
+                'Сессия действует до остановки MCP-сервера или выдачи новой ссылки. Пароли в чат не вводите.')
+        return {'status': 'admin_url', 'browser_url': url, 'expires_in': None,
                 'accounts_file': str(accounts.registry_path()), 'how': how, **result}
 
     def close(self) -> None:
@@ -127,17 +119,12 @@ class Handler(BaseHTTPRequestHandler):
                     supplied.encode(), (session.invitation if login else session.cookie).encode())):
                 self._reply(404 if login else 403)
                 return None
-            now = time.monotonic()
-            if session.expired(now):
-                self._reply(401, 'Сессия истекла, вызовите testy_admin снова.')
-                return None
             if login:
                 session.invitation = ''
                 session.cookie = secrets.token_urlsafe(32)
                 session.csrf = secrets.token_urlsafe(32)
                 self._reply(303, location='/admin', cookie=session.cookie)
                 return None
-            session.touched = now
             return session
 
     def _render(self, session: Session, error: str = '', fields: dict[str, str] | None = None) -> None:
@@ -194,8 +181,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(404)
         try:
             with self.admin.lock:
-                if self.admin.session is not session or session.expired(time.monotonic()):
-                    return self._reply(401, 'Сессия истекла, вызовите testy_admin снова.')
+                if self.admin.session is not session:
+                    return self._reply(403)
                 if fields.get('action') == 'reveal_secret':
                     return self._reveal_secret(fields.get('alias', ''), fields.get('field', ''))
                 session.flash = _apply(fields, data)
