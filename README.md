@@ -138,6 +138,7 @@ use this question or the `testy-onboarding` skill.
 Once configured, onboarding explains all eight consumer skills and suggests 3–5 requests, such as
 “Check case 3685 for duplicates in plan 123” or “Edit the expected result of step 3 in case 3685.”
 Invoke `/skill:testy-admin` without arguments in OMP to open local administration.
+In the dark interface, use the pencil to edit, the trash can to delete, and the star to set the default account.
 
 For «Знакомство с Testy», replace `<server>` with the server name shown in your client:
 
@@ -406,7 +407,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.112`, package version — `0.2.71`.
+Current release: plugin version — `0.2.113`, package version — `0.2.72`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

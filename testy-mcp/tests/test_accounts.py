@@ -232,6 +232,13 @@ def test_empty_form_retries_and_activates(home_registry, monkeypatch):
         assert "color-scheme: dark" in page.text and "Новый аккаунт Testy" in page.text
         nonce = re.search(r'<script nonce="([^"]+)"', page.text)[1]
         assert f"script-src 'nonce-{nonce}'" in page.headers["Content-Security-Policy"]
+        policy = page.headers['Content-Security-Policy']
+        assert "default-src 'none'" in policy and f"style-src 'nonce-{nonce}'" in policy and 'unsafe-inline' not in policy
+        assert not re.search(r'<link\b|<script[^>]*\bsrc=|@import|[\U0001f300-\U0001faff\u2600-\u27bf]', page.text)
+        assert 'class="segments" role="radiogroup"' in page.text
+        assert page.text.count('type="radio" name="auth"') == 2
+        assert page.text.count('autocomplete="new-password"') == 2
+        assert '<svg class="icon" aria-hidden="true"' in page.text
         assert 'name="dev_url"' not in page.text and 'DEV URL' not in page.text
         for name, noun in [('password', 'пароль'), ('token', 'токен')]:
             assert f'type="password" name="{name}"' in page.text
