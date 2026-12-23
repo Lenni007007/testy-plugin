@@ -42,18 +42,25 @@ def notice(message: str, kind: str) -> str:
     return f'<p class="notice {kind}"{role}>{icon(symbol)}{escape(message)}</p>'
 
 
-def secret_field(name: str, *, editing: bool = False) -> str:
+def secret_field(name: str, *, editing: bool = False, has_secret: bool = False) -> str:
     title, noun = ('Пароль', 'пароль') if name == 'password' else ('API-токен', 'токен')
-    hint = ' placeholder="Без изменений"' if editing else ''
+    attrs = hint = ''
+    if editing and has_secret:
+        attrs = f' placeholder="••••••••" aria-describedby="{name}-hint"'
+        hint = (f'<small class="hint" id="{name}-hint">Сохранённый {noun} скрыт. '
+                'Оставьте поле пустым, чтобы сохранить прежний, или введите новый.</small>')
     return f'''<div class="field field-secret"><label for="{name}">{title}</label>
-<input type="password" name="{name}" id="{name}" autocomplete="new-password"{hint}>
-<button type="button" class="icon-btn reveal" hidden aria-label="Показать {noun}" title="Показать {noun}"
- aria-pressed="false" data-noun="{noun}">{icon('eye')}{icon('eye-off')}</button></div>'''
+<div class="secret-control"><input type="password" name="{name}" id="{name}" autocomplete="new-password"{attrs}>
+<button type="button" class="icon-btn reveal" hidden disabled aria-label="Показать {noun}" title="Показать {noun}"
+ aria-pressed="false" data-noun="{noun}">{icon('eye')}{icon('eye-off')}</button></div>{hint}</div>'''
 
 
 REVEAL_SCRIPT = '''
 for (const button of document.querySelectorAll('.reveal')) {
   const input = button.closest('.field').querySelector('input');
+  const sync = () => { button.disabled = input.value.length === 0; };
+  input.addEventListener('input', sync);
+  sync();
   button.hidden = false;
   button.addEventListener('click', () => {
     const show = input.type === 'password';
@@ -95,7 +102,8 @@ button,.btn,summary,.segments>*{display:inline-flex;align-items:center;justify-c
 .danger{color:var(--danger);border-color:rgba(255,143,134,.35)}.danger:hover{color:var(--danger);background:var(--red)}
 :focus-visible,.segments label:has(:focus-visible){outline:2px solid var(--mint);outline-offset:2px}
 :disabled{opacity:.5;cursor:not-allowed}[hidden]{display:none!important}
-.field-secret{position:relative}.field-secret input[name]{padding-right:44px}.reveal{position:absolute;right:3px;bottom:3px}
+.secret-control{position:relative}.field-secret input[name]{padding-right:44px}.reveal{position:absolute;right:3px;bottom:3px}
+.hint{display:block;margin-top:6px;font-weight:400}.reveal:disabled{background:transparent;color:var(--muted)}
 .reveal[aria-pressed=false] svg:last-child,.reveal[aria-pressed=true] svg:first-child{display:none}
 .segments{padding:4px;gap:4px;border-radius:14px;background:var(--surface);border:1px solid var(--border);overflow-x:auto}
 .segments>*{color:var(--muted);background:transparent;border-color:transparent;white-space:nowrap;min-height:34px;font-weight:500}

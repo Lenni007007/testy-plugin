@@ -20,7 +20,7 @@ main{width:min(68rem,100% - 48px);gap:24px}header,.heading,.actions,.source{disp
 header,.heading,.source{justify-content:space-between;flex-wrap:wrap}.brand small{font-size:14px}
 nav{width:fit-content;max-width:100%}.segments a{flex:none}.heading h2 .icon{color:var(--mint)}
 .empty{display:grid;justify-items:center;gap:16px;padding:32px 0;color:var(--muted)}
-#editor.collapsed:not(:target){display:none}#editor{scroll-margin:20px}.wide{grid-column:1/-1}
+#editor.collapsed{display:none}.wide{grid-column:1/-1}
 .source{gap:4px}.source small{font-weight:400;background:var(--surface-2);border-radius:6px;padding:2px 6px}
 .check:has(.source){align-self:end;min-height:40px}.check .source{flex:1}
 table{border-collapse:collapse;text-align:left;width:100%;font-size:14px}td,th{padding:6px 8px;border-bottom:1px solid var(--border)}
@@ -171,7 +171,9 @@ def _settings(registry: dict[str, Any], submitted: dict[str, str]) -> str:
 
 
 def render(context: dict[str, Any], csrf: str, nonce: str, tab: str, edit: str, message: str,
-           submitted: dict[str, str], error: bool) -> str:
+           submitted: dict[str, str], error: bool, *, new: bool = False) -> str:
+    if new:
+        edit = ''
     registry = accounts.load_registry()
     stands = registry.get('stands', {})
     rows = registry['accounts']
@@ -204,14 +206,14 @@ def render(context: dict[str, Any], csrf: str, nonce: str, tab: str, edit: str, 
 <h2>Удалить {noun} «{e(name)}»?</h2><div class="row"><button type="submit" class="danger">Удалить</button>
 <a class="btn cancel" href="{base}" autofocus>Отмена</a></div>''')
         trash = 'class="icon-btn danger" aria-label="Удалить" title="Удалить"'
-        return f'''<div class="actions">{star}<a class="btn icon-btn" href="{base}&amp;edit={quote(name)}#editor"
+        return f'''<div class="actions">{star}<a class="btn icon-btn" href="{base}&amp;edit={quote(name)}"
  aria-label="Изменить" title="Изменить">{icon('pencil')}</a>
 <button type="button" {trash} hidden aria-haspopup="dialog" aria-expanded="false">{icon('trash')}</button>
 <details><summary {trash}>{icon('trash')}</summary>{delete}</details></div>'''
 
     def table(headers: list[str], records: list[list[str]], add: str) -> str:
         symbol = SYMBOLS[tab]
-        button = f'<a class="btn primary" href="{base}#editor">{icon("plus")}{add}</a>'
+        button = f'<a class="btn primary" href="{base}&amp;new=1">{icon("plus")}{add}</a>'
         if not records:
             text = 'Стендов пока нет' if tab == 'stands' else 'Аккаунтов пока нет'
             return _panel(symbol, TABS[tab], f'<div class="empty">{icon(symbol, 32)}{text}{button}</div>')
@@ -225,7 +227,7 @@ def render(context: dict[str, Any], csrf: str, nonce: str, tab: str, edit: str, 
         return _panel(symbol, TABS[tab], content, button)
 
     def editor(action: str, title: str, controls: str, hint: str = '') -> str:
-        collapsed = '' if edit or action == 'settings' or submitted.get('action') == action else ' collapsed'
+        collapsed = '' if new or edit or action == 'settings' or submitted.get('action') == action else ' collapsed'
         symbol = 'gear' if action == 'settings' else ('pencil' if edit else 'plus')
         content = f'''<input type="hidden" name="original" value="{e(edit)}">{hint}<div class="grid">{controls}</div>
 <div class="row"><button class="primary" type="submit">{icon('check')}Сохранить</button>
@@ -254,7 +256,8 @@ def render(context: dict[str, Any], csrf: str, nonce: str, tab: str, edit: str, 
                             f'<code>{e(item.get("stand", item.get("url")))}</code>', e(item['project_id']),
                             _badge(item.get('access', 'write')), actions(name, not primary)])
         body += table(['Имя', 'Логин', 'Стенд', 'Проект', 'Доступ'], records, 'Добавить аккаунт')
-        values = submitted if submitted.get('action') == 'account' else next((a for a in rows if a['alias'] == edit), {})
+        old = next((a for a in rows if a['alias'] == edit), {}) if edit else {}
+        values = submitted if submitted.get('action') == 'account' else old
         controls = _input('alias', 'Имя аккаунта', edit or values.get('alias'), attrs='readonly' if edit else 'required')
         controls += _input('project_id', 'Проект', values.get('project_id'), 'number', 'min="1" required')
         controls += _select('stand', 'Стенд', {'': 'Свой URL', **{s: s for s in stands}}, values.get('stand'))
@@ -265,8 +268,10 @@ def render(context: dict[str, Any], csrf: str, nonce: str, tab: str, edit: str, 
         auth = values.get('auth', 'token' if 'token' in values else 'password')
         controls += _select('auth', 'Вход', {'password': 'Логин и пароль', 'token': 'API-токен'}, auth)
         controls += _input('username', 'Логин', values.get('username'))
-        controls += secret_field('password', editing=bool(edit)) + secret_field('token', editing=bool(edit))
-        controls += '<small class="wide">Секрет не отображается. При смене адреса или логина введите его заново.</small>'
+        for key in ('password', 'token'):
+            controls += secret_field(key, editing=bool(edit), has_secret=bool(old.get(key)))
+        if edit:
+            controls += '<small class="wide">При смене адреса или логина введите пароль или токен заново.</small>'
         body += editor('account', 'Изменить аккаунт' if edit else 'Добавить аккаунт', controls)
     elif tab == 'settings':
         body += editor('settings', 'Настройки подключения', _settings(registry, submitted),

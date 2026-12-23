@@ -54,6 +54,11 @@ def test_sessions_and_csrf(admin):
             if tab in ('stands', 'accounts'):
                 assert ('Добавить стенд' if tab == 'stands' else 'Добавить аккаунт') in page.text
                 assert 'пока нет' in page.text
+                assert f'href="/admin?tab={tab}&amp;new=1"' in page.text
+                assert 'id="editor" class="panel collapsed"' in page.text
+                assert ':target' not in page.text and '#editor"' not in page.text
+            elif tab == 'settings':
+                assert 'id="editor" class="panel"' in page.text
         data = {'action': 'stand', 'name': 'prod', 'url': 'https://testy.example'}
         assert client.post(url, data=data, timeout=3).status_code == 403
         data['csrf'] = csrf
@@ -84,7 +89,14 @@ def test_admin_changes(admin, monkeypatch):
         assert 'Стенд сохранён' in post('stands', 'stand', name='prod', url='https://testy.example')
         assert stat.S_IMODE(_accounts.registry_path().stat().st_mode) == 0o600
         fields = dict(alias='qa', username='alice', auth='password', stand='prod', project_id='13', access='write')
-        assert 'Аккаунт сохранён' in post('accounts', 'account', **fields, password='private-value')
+        html = client.get(url + '?tab=accounts&new=1', timeout=3).text
+        assert 'id="editor" class="panel"' in html and 'name="alias" value=""' in html
+        assert 'placeholder="••••••••"' not in html
+        html = post('accounts&new=1', 'account', **fields, password='')
+        assert 'role="alert"' in html and 'id="editor" class="panel"' in html
+        assert 'name="username" value="alice"' in html
+        html = post('accounts&new=1', 'account', **fields, password='private-value')
+        assert 'Аккаунт сохранён' in html and 'id="editor" class="panel collapsed"' in html
         for tab in ('stands', 'stands&edit=prod', 'accounts', 'accounts&edit=qa', 'settings', 'diagnostics'):
             html = client.get(url + '?tab=' + tab, timeout=3).text
             assert 'private-value' not in html and 'name="dev_url"' not in html and 'DEV URL' not in html
@@ -94,12 +106,22 @@ def test_admin_changes(admin, monkeypatch):
                     assert re.search(fr'aria-label="{title}"[^>]*><svg class="icon" aria-hidden="true"', html)
                 assert 'aria-haspopup="dialog"' in html and 'name="confirm" value="yes"' in html
                 assert 'Добавить стенд' in html or 'Добавить аккаунт' in html
+                base = tab.split('&')[0]
+                name = 'prod' if base == 'stands' else 'qa'
+                assert f'href="/admin?tab={base}&amp;edit={name}"' in html
+                assert f'href="/admin?tab={base}">Отмена</a>' in html
+            if tab == 'accounts&edit=qa':
+                assert 'placeholder="••••••••" aria-describedby="password-hint"' in html
+                assert 'Сохранённый пароль скрыт' in html and 'Сохранённый токен' not in html
+                assert re.search(r'class="icon-btn reveal"[^>]*disabled[^>]*aria-label="Показать пароль"', html)
             if tab.startswith('accounts'):
                 for name, noun in [('password', 'пароль'), ('token', 'токен')]:
                     assert f'type="password" name="{name}"' in html
                     assert f'aria-label="Показать {noun}"' in html
         fields.update(original='qa', access='read')
-        post('accounts', 'account', **fields, password='')
+        html = post('accounts&edit=qa', 'account', **{**fields, 'project_id': '0'}, password='private-value2')
+        assert 'role="alert"' in html and 'id="editor" class="panel"' in html and 'Сохранённый пароль скрыт' in html
+        assert 'id="editor" class="panel collapsed"' in post('accounts&edit=qa', 'account', **fields, password='')
         saved = _accounts.load_registry()['accounts'][0]
         assert saved['password'] == 'private-value' and saved['access'] == 'read'
         post('accounts', 'account', **fields, password='private-value2')
@@ -113,6 +135,7 @@ def test_admin_changes(admin, monkeypatch):
         html = client.get(url + '?tab=accounts&edit=other', timeout=3).text
         assert 'private-value' not in html and '>Основной<' in html and 'aria-label="Сделать основным"' in html
         assert '>Только чтение<' in html and '>Запись<' in html
+        assert 'placeholder="••••••••" aria-describedby="token-hint"' in html and 'Сохранённый токен скрыт' in html
         before = _accounts.registry_path().read_bytes()
         for tab, action, target in [('stands', 'delete_stand', {'name': 'prod'}),
                                     ('accounts', 'delete_account', {'alias': 'other'})]:
@@ -153,19 +176,36 @@ def test_account_actions_do_not_overlap(admin, tmp_path, width):
         )
     with requests.Session() as client:
         url, _ = login(admin, client)
-        html = client.get(url + '?tab=accounts', timeout=3).text
+        pages = [client.get(url + '?tab=accounts' + suffix, timeout=3).text
+                 for suffix in ('', '&new=1', '&edit=main')]
     # Measure the actual row after the page script has replaced the no-JS fallback.
     probe = '''<script>
-    const star = document.querySelector('[aria-label="Сделать основным"]');
+    window.onload = () => {
+    const [list, add, edit] = Array.from(frames, frame => frame.document);
+    const star = list.querySelector('[aria-label="Сделать основным"]');
     const row = star.closest('.actions');
     const [a, b, c] = [star, row.querySelector('a'), row.querySelector('[aria-haspopup]')]
         .map(button => button.getBoundingClientRect());
-    parent.document.title = JSON.stringify([innerWidth, a.width, b.width, c.width, b.left-a.right, c.left-b.right]);
+    const visible = doc => !!doc.querySelector('#editor').offsetParent;
+    const input = edit.querySelector('#token');
+    const eye = input.closest('.field').querySelector('.reveal');
+    const empty = eye.disabled && !eye.hidden && !input.value;
+    input.value = 'demo';
+    input.dispatchEvent(new Event('input'));
+    eye.click();
+    const shown = !eye.disabled && input.type === 'text';
+    eye.click();
+    const masked = input.type === 'password';
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
+    document.title = JSON.stringify([frames[0].innerWidth, a.width, b.width, c.width, b.left-a.right, c.left-b.right,
+        ...[!visible(list), visible(add), visible(edit), empty, shown, masked, eye.disabled].map(Number)]);
+    };
     </script>'''
     page = tmp_path / 'accounts.html'
     # Chrome enforces a 500px minimum top-level window, but not for frames.
-    source = escape(html.replace('</html>', probe + '</html>'))
-    page.write_text(f'<!doctype html><iframe width="{width}" height="1600" srcdoc="{source}"></iframe>', encoding='utf-8')
+    frames = ''.join(f'<iframe width="{width}" height="1600" srcdoc="{escape(html)}"></iframe>' for html in pages)
+    page.write_text(f'<!doctype html>{frames}{probe}', encoding='utf-8')
     result = subprocess.run(
         [chrome, '--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking',
          f'--user-data-dir={tmp_path / "profile"}', '--dump-dom', page.as_uri()],

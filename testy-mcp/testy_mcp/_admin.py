@@ -137,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
         nonce = secrets.token_urlsafe(18)
         try:
             body = page.render(self.admin.context, session.csrf, nonce, tab, query.get('edit', [''])[0],
-                               error or session.flash, fields or {}, bool(error))
+                               error or session.flash, fields or {}, bool(error), new=query.get('new') == ['1'])
         except (TestyError, OSError):
             return self._reply(400, 'Не удалось прочитать конфигурацию. Проверьте файл настроек.')
         session.flash = ''

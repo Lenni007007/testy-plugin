@@ -238,6 +238,9 @@ def test_empty_form_retries_and_activates(home_registry, monkeypatch):
         assert 'class="segments" role="radiogroup"' in page.text
         assert page.text.count('type="radio" name="auth"') == 2
         assert page.text.count('autocomplete="new-password"') == 2
+        assert 'placeholder="••••••••"' not in page.text
+        assert not re.search(r'<input type="password"[^>]*disabled', page.text)
+        assert page.text.count('class="icon-btn reveal" hidden disabled') == 2
         assert '<svg class="icon" aria-hidden="true"' in page.text
         assert 'name="dev_url"' not in page.text and 'DEV URL' not in page.text
         for name, noun in [('password', 'пароль'), ('token', 'токен')]:

@@ -232,7 +232,7 @@ Open the private one-use link on the MCP host. For remote use, forward the port 
 `ssh -L <port>:127.0.0.1:<port> <host>`. A new link ends the previous session. Sessions expire after 15 idle minutes or one hour total.
 
 - Stands: set a shared URL. Changing a stand redirects every linked account. Remove its references before deleting it.
-- Accounts: choose a stand or an inline URL, project, credentials and default account. For unchanged login and destination leave the secret blank to keep it. The CLI accepts `--stand prod` instead of `--url`.
+- Accounts: choose a stand or an inline URL, project, credentials and default account. When you edit an account, dots indicate a saved password or token. The eye button shows only what you type. If the login and URL are unchanged, leave the field blank to keep the saved secret. Account and stand forms close after a successful save. The CLI accepts `--stand prod` instead of `--url`.
 - Settings: change access and networking, or import `plugin.env` into prod/main. Process variables override registry settings, then file defaults. Session `--access` takes priority; an account may restrict access further. Restart MCP to apply settings. Change profile, environment file and debug mode in the launcher only.
 - Diagnostics: check effective connection details and test login. No Testy data is changed.
 
@@ -407,7 +407,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.114`, package version — `0.2.73`.
+Current release: plugin version — `0.2.115`, package version — `0.2.74`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass
