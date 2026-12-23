@@ -1612,6 +1612,12 @@ def test_admin_dispatch(tmp_path, monkeypatch, capsys):
         service.close()
 
 
+def test_account_add_has_no_debug_pin():
+    tool = next(t for t in server_module.tool_definitions() if t.name == 'testy_account_add')
+    assert 'dev_url' not in str(tool.input_schema)
+    assert 'DEV URL' not in tool.description and 'dev_url' not in tool.description
+
+
 def test_public_client_account_add(monkeypatch):
     calls = []
     monkeypatch.setattr(McpClient, "call_tool", lambda _, name, args: calls.append((name, args)))
@@ -1621,6 +1627,7 @@ def test_public_client_account_add(monkeypatch):
 
 
 @pytest.mark.parametrize("bad", [{"alias": "../bad"}, {"url": "file:///tmp"}, {"project_id": "0"},
+                                 {"dev_url": "https://dev.example"},
                                  {"password": "private-value"}, {"token": "private-value"}, {"auth": "private-value"}])
 def test_account_add_rejects_invalid_arguments(bad):
     service = service_module.TestyService(transport_module.TestyClient(settings_without_credentials()))

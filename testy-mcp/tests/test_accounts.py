@@ -37,7 +37,8 @@ def test_account_list_creates_private_legacy_template(home_registry, capsys):
     assert stat.S_IMODE(home_registry.parent.stat().st_mode) == 0o700
     text = home_registry.read_text()
     assert json.loads(_accounts._strip_jsonc(text)) == {"active": None, "accounts": []}
-    assert all(field in text for field in ('"alias"', '"url"', '"project_id"', '"username"', '"password"', '"token"', '"dev_url"', '"access"'))
+    assert all(field in text for field in ('"alias"', '"url"', '"project_id"', '"username"', '"password"', '"token"', '"access"'))
+    assert 'dev_url' not in text
     assert '"alias": "second"' in text and '"alias": "third"' in text
     assert _accounts.selected(_accounts.load_registry()) is None
 
@@ -231,21 +232,26 @@ def test_empty_form_retries_and_activates(home_registry, monkeypatch):
         assert "color-scheme: dark" in page.text and "Новый аккаунт Testy" in page.text
         nonce = re.search(r'<script nonce="([^"]+)"', page.text)[1]
         assert f"script-src 'nonce-{nonce}'" in page.headers["Content-Security-Policy"]
-        for field in ["alias", "url", "project_id", "auth", "username", "password", "token", "dev_url", "access", "make_active"]:
+        assert 'name="dev_url"' not in page.text and 'DEV URL' not in page.text
+        for name, noun in [('password', 'пароль'), ('token', 'токен')]:
+            assert f'type="password" name="{name}"' in page.text
+            assert f'aria-label="Показать {noun}"' in page.text
+        for field in ["alias", "url", "project_id", "auth", "username", "access", "make_active"]:
             assert f'name="{field}"' in page.text
         fields = {"alias": "next", "url": "https://testy.example", "project_id": "12", "username": "alice",
-                  "auth": "password", "password": "private-value", "dev_url": "https://dev.example", "access": "read",
+                  "auth": "password", "password": "private-value", "access": "read",
                   "make_active": "on"}
         for invalid in ({"url": "bad"}, {"alias": "../other"}, {"username": ""}, {"project_id": "0"}, {"password": ""}):
             fail = requests.post(url, data=fields | invalid, timeout=3)
             assert fail.status_code == 200 and 'role="alert"' in fail.text
-            assert 'value="https://dev.example"' in fail.text and "private-value" not in fail.text
+            assert 'value="next"' in fail.text or 'alias' in invalid
+            assert "private-value" not in fail.text
             assert home_registry.read_bytes() == original
         assert "Готово" in requests.post(url, data=fields, timeout=3).text
         registry = _accounts.load_registry()
         assert registry["active"] == "next"
         saved = _accounts.lookup(registry, "next")
-        assert saved["access"] == "read" and saved["dev_url"] == fields["dev_url"]
+        assert saved["access"] == "read" and saved["url"] == fields["url"]
         assert saved["password"] == "private-value" and "token" not in saved
     finally:
         service.close()
@@ -262,7 +268,7 @@ def test_wizard(home_registry, mode, monkeypatch, capsys):
     answers = ["../bad", "qa", "invalid", "", "0", "", "2" if mode == "token" else ""]
     if mode != "token":
         answers.append("" if mode == "defaults" else "alice")
-    answers.extend(["", "2", "n" if mode == "cancel" else ""])
+    answers.extend(["2", "n" if mode == "cancel" else ""])
     prompts = []
 
     def ask(prompt):
@@ -313,7 +319,6 @@ def test_wizard_no_input_or_eof(home_registry, tty, flags, code, monkeypatch):
 
 @pytest.mark.parametrize('bad', [
     {'stands': {'../test': {'url': 'https://testy.example'}}}, {'stands': {'qa': {'url': 'bad'}}},
-    {'stands': {'qa': {'url': 'https://testy.example', 'dev_url': 'ftp://invalid'}}},
     {'stands': {'qa': {'url': 'https://testy.example', 'extra': True}}},
     {'accounts': [account(stand='qa')], 'stands': {'qa': {'url': 'https://testy.example'}}},
     {'accounts': [{'alias': 'a', 'stand': 'missing', 'project_id': 7, 'token': 'secret'}]},
@@ -324,6 +329,26 @@ def test_bad_registry_extensions(home_registry, bad):
     with pytest.raises(AccountError):
         _accounts.save_registry({'accounts': [], **bad})
     assert not home_registry.exists()
+
+
+def test_legacy_debug_urls_are_ignored_and_removed_on_save(home_registry):
+    home_registry.parent.mkdir()
+    home_registry.write_text(json.dumps({
+        'stands': {'prod': {'url': 'https://prod.example', 'dev_url': 'https://dev.example'}},
+        'accounts': [
+            {'alias': 'main', 'stand': 'prod', 'project_id': 13, 'token': 'private', 'dev_url': 'invalid'},
+            account(dev_url='https://dev.example'),
+        ],
+    }))
+    registry = _accounts.load_registry()
+    urls = ['https://prod.example', 'https://testy.example']
+    for item, url in zip(registry['accounts'], urls, strict=True):
+        cfg = _accounts.account_config(item, registry=registry)
+        assert cfg.dev_url is None and cfg.base_url == url
+    assert [row['base_url'] for row in _accounts.list_accounts()['accounts']] == urls
+    assert 'dev_url' in home_registry.read_text()
+    _accounts.save_registry(registry)
+    assert 'dev_url' not in home_registry.read_text()
 
 
 @pytest.mark.parametrize('auth', ['token', 'password'])
@@ -344,7 +369,9 @@ def test_import_stand_and_precedence(home_registry, monkeypatch, auth):
     item = _accounts.lookup(registry, 'main')
     assert item[auth] == 'private' and item['stand'] == 'prod'
     cfg = _accounts.account_config(item)
-    assert cfg.dev_url == cfg.base_url == 'https://dev.example' and not cfg.verify_ssl
+    assert cfg.dev_url is None and cfg.base_url == 'https://testy.example' and not cfg.verify_ssl
+    assert 'TESTY_DEV_URL=https://dev.example' in path.read_text()
+    assert 'dev_url' not in home_registry.read_text()
     assert cfg.access == 'read' and cfg.page_size == 15
     _accounts.update_settings({'access': 'write', 'page_size': 19, 'api_timeout': 11, 'auth_scheme': 'Token'})
     cfg = _transport.TestyConfig.from_env()

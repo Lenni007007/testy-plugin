@@ -73,7 +73,13 @@ def test_admin_changes(admin, monkeypatch):
         assert stat.S_IMODE(_accounts.registry_path().stat().st_mode) == 0o600
         fields = dict(alias='qa', username='alice', auth='password', stand='prod', project_id='13', access='write')
         assert 'Аккаунт сохранён' in post('accounts', 'account', **fields, password='private-value')
-        assert 'private-value' not in client.get(url + '?tab=accounts&edit=qa', timeout=3).text
+        for tab in ('stands', 'stands&edit=prod', 'accounts', 'accounts&edit=qa'):
+            html = client.get(url + '?tab=' + tab, timeout=3).text
+            assert 'private-value' not in html and 'name="dev_url"' not in html and 'DEV URL' not in html
+            if tab.startswith('accounts'):
+                for name, noun in [('password', 'пароль'), ('token', 'токен')]:
+                    assert f'type="password" name="{name}"' in html
+                    assert f'aria-label="Показать {noun}"' in html
         fields.update(original='qa', access='read')
         post('accounts', 'account', **fields, password='')
         saved = _accounts.load_registry()['accounts'][0]
@@ -86,6 +92,7 @@ def test_admin_changes(admin, monkeypatch):
         post('accounts', 'account', alias='other', auth='token', url='https://other.example', access='write',
              project_id='123', token='private-value', make_active='yes')
         assert _accounts.load_registry()['active'] == 'other'
+        assert 'private-value' not in client.get(url + '?tab=accounts&edit=other', timeout=3).text
         post('accounts', 'activate', alias='qa')
         assert _accounts.load_registry()['active'] == 'qa'
         post('settings', 'settings', api_timeout='32', verify_ssl='yes', access='read', page_size='12', auth_scheme='Token')

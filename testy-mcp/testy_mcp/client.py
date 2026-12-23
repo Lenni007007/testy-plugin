@@ -1464,10 +1464,10 @@ class TestyMcpClient:
 
     def account_add(self, alias: str | None = None, *, stand: str | None = None,
                     url: str | None = None, project_id: str | None = None,
-                    username: str | None = None, auth: str | None = None, dev_url: str | None = None,
+                    username: str | None = None, auth: str | None = None,
                     access: str | None = None, make_active: bool = False) -> dict[str, Any]:
         fields = {"alias": alias, "stand": stand, "url": url, "project_id": project_id, "username": username,
-                  "auth": auth, "dev_url": dev_url, "access": access}
+                  "auth": auth, "access": access}
         arguments: dict[str, Any] = {k: v for k, v in fields.items() if v is not None}
         arguments["make_active"] = make_active
         return self.call_tool("testy_account_add", arguments)

@@ -70,14 +70,6 @@ def run(args: argparse.Namespace) -> int:
     if not args.prompt_secret and old.get('url') == url and old.get('username') == item.get('username'):
         saved = old.get(auth)
     item[auth] = _secret(auth, saved)
-    dev = registry['stands'][stand].get('dev_url') if stand else _ask(
-               'DEV URL (необязательно, «-» — убрать)', args.dev_url or old.get('dev_url', ''),
-               lambda s: s in ('', '-') or _accounts._url(s))
-    if dev and dev != '-':
-        item['dev_url'] = dev
-    if saved and item[auth] == saved and item.get('dev_url') != old.get('dev_url'):
-        print('Адрес DEV изменился. Для нового адреса введите секрет заново.')
-        item[auth] = _secret(auth, None)
     access = args.access or old.get('access', 'write')
     choice = _ask('Доступ: 1) чтение и запись  2) только чтение', '2' if access == 'read' else '1',
                   lambda s: s in ('1', '2'))
@@ -87,13 +79,12 @@ def run(args: argparse.Namespace) -> int:
     if not select and not args.activate_if_empty:
         select = _yes('Сделать аккаунтом по умолчанию?', False)
     print(f"Аккаунт: {alias}\nАдрес: {url}\nПроект: {item['project_id']}\nВход: {item.get('username', 'по токену')}\n"
-          f"DEV URL: {item.get('dev_url', 'не задан')}\nДоступ: {item['access']}\nОсновной: {alias if select else active}")
+          f"Доступ: {item['access']}\nОсновной: {alias if select else active}")
     if not _yes('Сохранить и проверить вход?', True):
         print('Отменено. Изменения не сохранены.')
         return 0
     if stand:
         item.pop('url')
-        item.pop('dev_url', None)
         item['stand'] = stand
     _accounts.add_or_update_account(item, path, make_active=select, activate_if_empty=True)
     live = _configure.live_check(_accounts.account_config(item, registry=_accounts.load_registry(path)))

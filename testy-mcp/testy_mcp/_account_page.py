@@ -18,6 +18,31 @@ TTL = 600
 MAX_BODY = 16 * 1024
 
 
+def secret_field(name: str, *, editing: bool = False) -> str:
+    title, noun = ('Пароль', 'пароль') if name == 'password' else ('API-токен', 'токен')
+    hint = ' placeholder="Оставьте пустым для сохранения"' if editing else ''
+    return f'''<div class="secret"><label for="{name}">{title}</label>
+<input type="password" name="{name}" id="{name}" autocomplete="new-password"{hint}>
+<button type="button" class="reveal" hidden aria-label="Показать {noun}" aria-pressed="false" data-noun="{noun}">
+<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+<path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3L21 21"/>
+</svg></button></div>'''
+
+
+REVEAL_SCRIPT = '''
+for (const button of document.querySelectorAll('.reveal')) {
+  const input = button.previousElementSibling;
+  button.hidden = false;
+  button.addEventListener('click', () => {
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    button.setAttribute('aria-pressed', String(show));
+    button.setAttribute('aria-label', (show ? 'Скрыть ' : 'Показать ') + button.dataset.noun);
+  });
+}
+'''
+
+
 @dataclass
 class Invitation:
     key: str
@@ -121,19 +146,18 @@ class _Handler(BaseHTTPRequestHandler):
 <div class="choices"><label><input type="radio" name="auth" value="password" {'' if token else 'checked'}>Логин и пароль</label>
 <label><input type="radio" name="auth" value="token" {'checked' if token else ''}>API-токен</label></div>
 <div id="login" class="row"><label>Логин<input name="username" type="text" placeholder="Логин" value="{value('username')}"></label>
-<label>Пароль<input name="password" type="password" autocomplete="new-password"></label></div>
-<label id="api">API-токен<input name="token" type="password" autocomplete="off"></label>
+{secret_field('password')}</div>
+<div id="api">{secret_field('token')}</div>
 <small>Пароль или токен сохраняется только в локальном файле <code>{escape(str(_accounts.registry_path()))}</code> (0600).</small>
 </fieldset>
 <fieldset><legend>Дополнительно</legend>
-<div class="row"><label>DEV URL <small>необязательно</small><input type="url" name="dev_url" placeholder="Только для отладки" value="{value('dev_url')}" {fixed_url}></label>
 <label>Доступ<select name="access"><option value="write">Чтение и запись</option>
-<option value="read" {'selected' if values.get('access') == 'read' else ''}>Только чтение</option></select></label></div>
+<option value="read" {'selected' if values.get('access') == 'read' else ''}>Только чтение</option></select></label>
 <label class="check"><input type="checkbox" name="make_active" value="1" {'checked' if values.get('make_active') else ''}>Сделать аккаунтом по умолчанию</label>
 <small>Первый аккаунт станет основным автоматически. Запись с тем же именем будет заменена.</small></fieldset>
-<p>Проверьте адреса: для входа секрет отправится на DEV URL, если он задан, иначе на адрес Testy.</p>
 <button>Сохранить и проверить</button></form>
 <script nonce="{nonce}">
+{REVEAL_SCRIPT}
 const form = document.forms[0];
 function toggle() {{
   const token = form.elements.auth.value === 'token';
@@ -185,10 +209,9 @@ toggle();
                 if entry.used or time.monotonic() >= entry.expires or entry not in self.pages.pending:
                     return self._reply(410)
                 if stand := entry.fields.get('stand'):
-                    if any(item.get(k) != entry.fields.get(k) for k in ('url', 'dev_url')):
+                    if item['url'] != entry.fields['url']:
                         raise TestyError('validation_error', 'Адрес стенда изменён')
                     item.pop('url')
-                    item.pop('dev_url', None)
                     item['stand'] = stand
                 _accounts.add_or_update_account(item, make_active=fields.get('make_active') in ('1', 'on', 'true'),
                                                 activate_if_empty=True)
@@ -208,18 +231,18 @@ toggle();
         else:
             message = 'вход не удался. Запись сохранена. Для повторного ввода вызовите testy_account_add.'
         self._reply(200, f"<h1>Готово: аккаунт {escape(item['alias'])} добавлен</h1><p>{message}</p>"
-                    f"<p>{escape(item.get('dev_url', item['url']))} · Проект {item['project_id']} · "
+                    f"<p>{escape(item['url'])} · Проект {item['project_id']} · "
                     f"{'Только чтение' if item['access'] == 'read' else 'Чтение и запись'}</p>")
 
 
-PUBLIC_FIELDS = {'alias', 'url', 'project_id', 'auth', 'username', 'dev_url', 'access', 'make_active'}
+PUBLIC_FIELDS = {'alias', 'url', 'project_id', 'auth', 'username', 'access', 'make_active'}
 
 
 def _submission(fields: dict[str, str], data: dict[str, list[str]], fixed: str | None) -> dict[str, Any]:
     alias = fields.get('alias')
     if not _accounts._valid_alias(alias) or (fixed and alias != fixed):
         raise ValueError('Проверьте имя аккаунта. Начните с латинской буквы или цифры, не используйте две точки подряд.')
-    if not _accounts._url(fields.get('url')) or (fields.get('dev_url') and not _accounts._url(fields['dev_url'])):
+    if not _accounts._url(fields.get('url')):
         raise ValueError('Укажите адрес HTTP или HTTPS без логина, пароля и параметров.')
     project = fields.get('project_id', '')
     if not _accounts.valid_project(project):
@@ -236,8 +259,6 @@ def _submission(fields: dict[str, str], data: dict[str, list[str]], fixed: str |
         if not fields.get('username'):
             raise ValueError('Для входа по паролю укажите логин.')
         item['username'] = fields['username']
-    if fields.get('dev_url'):
-        item['dev_url'] = fields['dev_url']
     return item
 
 
@@ -255,6 +276,11 @@ input::placeholder{color:#a3b2c0}input:read-only:not([type=radio],[type=checkbox
 .row{display:grid;grid-template-columns:1.2fr 1fr;gap:.85rem}.choices,.choices label,.check{display:flex;align-items:center;gap:.5rem}
 .choices{gap:1.4rem;flex-wrap:wrap}input:is([type=radio],[type=checkbox]){width:1.1rem;height:1.1rem;margin:0}
 button{background:var(--mint);border:0;color:#09241e;font-weight:700;cursor:pointer}button:hover{background:#96f4d8}
+.secret{position:relative;min-width:0;align-self:start}.secret input[name]{padding-right:3rem}
+.reveal{position:absolute;right:2px;bottom:2px;width:2.65rem;min-height:0;height:calc(2.8rem - 4px);
+margin:0;padding:0;background:transparent;color:var(--muted)}.reveal svg{display:block;margin:auto}
+.reveal:hover,.reveal[aria-pressed=true]{color:var(--mint);background:transparent}
+.reveal:focus-visible{outline-offset:-3px}.reveal[aria-pressed=false] .slash{display:none}
 :focus-visible{outline:3px solid var(--mint);outline-offset:3px}[role=alert]{color:#ffb6ad}[hidden]{display:none}
 @media(max-width:28rem){.row{grid-template-columns:1fr}main{padding-top:1.3rem}}
 '''

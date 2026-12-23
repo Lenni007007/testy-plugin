@@ -469,7 +469,6 @@ ACCOUNT_FIELDS: dict[str, Any] = {
     "project_id": {"type": "string", "title": "Номер проекта"},
     "auth": {"type": "string", "enum": ["password", "token"], "title": "Способ входа"},
     "username": {"type": "string", "title": "Логин (оставьте пустым для токена)"},
-    "dev_url": {"type": "string", "title": "DEV URL (только для отладки)"},
     "access": {"type": "string", "enum": ["write", "read"], "default": "write", "title": "Доступ"},
 }
 
@@ -2887,7 +2886,6 @@ def _cli_parser() -> argparse.ArgumentParser:
     activation = add.add_mutually_exclusive_group()
     activation.add_argument("--make-active", action="store_true", help="Set the saved default account")
     activation.add_argument("--activate-if-empty", action="store_true", help="Select only if no default is saved")
-    add.add_argument("--dev-url")
     add.add_argument("--access", choices=list(transport.ACCESS_MODES))
     add.add_argument("--accounts-file")
     add.add_argument("--live", action="store_true")
@@ -3091,8 +3089,8 @@ def _run_account(arguments: argparse.Namespace) -> int:
             _accounts.remove_account(arguments.alias, arguments.confirm or "", path)
             print(json.dumps({"removed": arguments.alias}))
             return 0
-        if arguments.stand and (arguments.url or arguments.dev_url):
-            raise TestyError("validation_error", "Укажите --stand без --url и --dev-url")
+        if arguments.stand and arguments.url:
+            raise TestyError("validation_error", "Укажите --stand без --url")
         if not (arguments.alias and (arguments.url or arguments.stand) and arguments.project_id):
             if arguments.no_input or not sys.stdin.isatty() or arguments.password_stdin or arguments.token_stdin:
                 raise TestyError("validation_error", "Укажите имя аккаунта, --url и --project-id или запустите мастер в терминале")
@@ -3106,8 +3104,6 @@ def _run_account(arguments: argparse.Namespace) -> int:
             item["stand"] = arguments.stand
         else:
             item["url"] = arguments.url
-        if arguments.dev_url:
-            item["dev_url"] = arguments.dev_url
         if arguments.access:
             item["access"] = arguments.access
         if arguments.username:
@@ -3127,7 +3123,6 @@ def _run_account(arguments: argparse.Namespace) -> int:
             old: dict[str, Any] = next((
                 entry for entry in entries
                 if entry["alias"] == arguments.alias and entry.get("url") == arguments.url and entry.get("stand") == arguments.stand
-                and entry.get("dev_url") == arguments.dev_url
             ), {})
             if arguments.username:
                 previous = old.get("password") if old.get("username") == arguments.username else None

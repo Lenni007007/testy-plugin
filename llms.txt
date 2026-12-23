@@ -67,3 +67,6 @@ Edit `~/.config/testy/plugin.env` (mode `0600`, created with a template on first
 `testy-mcp-server settings` opens that file in `$EDITOR`.
 Stop ordinary work if `testy_config` reports `debug_dev` or `pinned_to_dev_url`.
 Only MCP debugging uses `--debug-dev` with `TESTY_DEV_URL` in a separate settings file.
+In `accounts.json`, each stand has only a `url`; accounts specify either `stand` or an inline `url`.
+For DEV, create a separate stand named `dev` with its own URL and an account with `"stand": "dev"`.
+`TESTY_DEV_URL` in `plugin.env` is an MCP debugging pin, not a stand or account property.

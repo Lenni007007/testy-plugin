@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import quote
 
 from . import _accounts as accounts, _transport as transport
-from ._account_page import STYLE
+from ._account_page import REVEAL_SCRIPT, STYLE, secret_field
 
 TABS = {'stands': 'Стенды', 'accounts': 'Аккаунты', 'settings': 'Настройки', 'diagnostics': 'Диагностика'}
 EXTRA = '''
@@ -92,13 +92,12 @@ def render(context: dict[str, Any], csrf: str, nonce: str, tab: str, edit: str, 
         records = ''
         for name, stand in stands.items():
             count = sum(a.get('stand') == name for a in rows)
-            records += (f'<tr><td>{e(name)}</td><td>{e(stand["url"])}</td><td>{e(stand.get("dev_url", "—"))}</td>'
+            records += (f'<tr><td>{e(name)}</td><td>{e(stand["url"])}</td>'
                         f'<td>{count}</td>{actions("name", name)}</tr>')
-        body += table(['Имя', 'Адрес', 'DEV URL', 'Аккаунты'], records)
+        body += table(['Имя', 'Адрес', 'Аккаунты'], records)
         values = submitted if submitted.get('action') == 'stand' else stands.get(edit, {})
         controls = _input('name', 'Имя стенда', edit or values.get('name'), attrs='readonly' if edit else 'required')
         controls += _input('url', 'Адрес Testy', values.get('url'), 'url', 'required')
-        controls += _input('dev_url', 'DEV URL · только для отладки', values.get('dev_url'), 'url')
         if edit:
             controls += '<p>Изменение адреса затронет все связанные аккаунты. Проверьте получателя учётных данных.</p>'
         body += editor('stand', 'Изменить стенд' if edit else 'Добавить стенд', controls)
@@ -116,11 +115,10 @@ def render(context: dict[str, Any], csrf: str, nonce: str, tab: str, edit: str, 
         controls += _input('project_id', 'Проект', values.get('project_id'), 'number', 'min="1" required')
         controls += _select('stand', 'Стенд', {'': 'Свой URL', **{s: s for s in stands}}, values.get('stand'))
         controls += _select('access', 'Доступ', access, values.get('access'))
-        controls += _input('url', 'Свой URL', values.get('url'), 'url') + _input('dev_url', 'Свой DEV URL', values.get('dev_url'), 'url')
+        controls += _input('url', 'Свой URL', values.get('url'), 'url')
         controls += _select('auth', 'Вход', {'password': 'Логин и пароль', 'token': 'API-токен'}, values.get('auth', 'token' if 'token' in values else 'password'))
         controls += _input('username', 'Логин', values.get('username'))
-        attrs = 'autocomplete="new-password"' + (' placeholder="Оставьте пустым для сохранения"' if edit else '')
-        controls += _input('password', 'Пароль', '', 'password', attrs) + _input('token', 'API-токен', '', 'password', attrs)
+        controls += secret_field('password', editing=bool(edit)) + secret_field('token', editing=bool(edit))
         controls += _check('make_active', 'Сделать основным', 'make_active' in values)
         controls += '<small>Секрет не отображается. При смене адреса или логина введите его заново.</small>'
         body += editor('account', 'Изменить аккаунт' if edit else 'Добавить аккаунт', controls)
@@ -164,12 +162,13 @@ def render(context: dict[str, Any], csrf: str, nonce: str, tab: str, edit: str, 
     return f'''<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Testy MCP — админка</title><style nonce="{nonce}">{STYLE}{EXTRA}</style><main>{body}</main>
 <script nonce="{nonce}">
+{REVEAL_SCRIPT}
 const editor = document.querySelector('select[name=stand]')?.form;
 if (editor) {{
  const update = () => {{
   const fields = editor.elements;
-  for (const name of ['url','dev_url','username','password','token']) {{
-   const hide = ['url','dev_url'].includes(name) ? !!fields.stand.value : (name === 'token') !== (fields.auth.value === 'token');
+  for (const name of ['url','username','password','token']) {{
+   const hide = name === 'url' ? !!fields.stand.value : (name === 'token') !== (fields.auth.value === 'token');
    fields[name].disabled = hide;
    fields[name].parentElement.hidden = hide;
   }}

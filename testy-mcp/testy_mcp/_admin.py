@@ -194,8 +194,6 @@ def _save_account(fields: dict[str, str], data: dict[str, list[str]]) -> None:
             item['stand'] = fields['stand']
         else:
             item['url'] = fields['url']
-            if fields.get('dev_url'):
-                item['dev_url'] = fields['dev_url']
         auth = fields['auth']
         if auth not in ('token', 'password'):
             raise ValueError
@@ -205,7 +203,7 @@ def _save_account(fields: dict[str, str], data: dict[str, list[str]]) -> None:
         if not secret and old:
             previous = accounts.resolved(old, registry)
             target = accounts.resolved(item, registry)
-            if all(previous.get(k) == target.get(k) for k in ('url', 'dev_url', 'username')):
+            if all(previous.get(k) == target.get(k) for k in ('url', 'username')):
                 secret = old.get(auth, '')
         if not secret.strip():
             raise TestyError('validation_error', 'Введите пароль или токен для выбранного адреса и логина.')
@@ -220,7 +218,7 @@ def _apply(f: dict[str, str], data: dict[str, list[str]]) -> str:
     if action == 'stand':
         if f.get('original') and f['original'] != f['name']:
             raise ValueError
-        accounts.add_or_update_stand(f['name'], f['url'], f.get('dev_url'), create_only=not f.get('original'))
+        accounts.add_or_update_stand(f['name'], f['url'], create_only=not f.get('original'))
         return 'Стенд сохранён.'
     if action == 'delete_stand':
         accounts.remove_stand(f['name'])

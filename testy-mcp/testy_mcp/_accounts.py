@@ -20,7 +20,7 @@ from testy_mcp import _configure, _transport as transport
 from testy_mcp._transport import TestyConfig, TestyError
 
 Registry = dict[str, Any]
-FIELDS = {"alias", "stand", "url", "dev_url", "project_id", "username", "password", "token", "access"}
+FIELDS = {"alias", "stand", "url", "project_id", "username", "password", "token", "access"}
 
 TEMPLATE = '''{
   // Заполните данные, раскомментируйте аккаунт и укажите его alias в active.
@@ -37,7 +37,6 @@ TEMPLATE = '''{
     //   // Вместо username+password можно указать токен:
     //   // "token": "your-api-token"
     //   // Необязательно:
-    //   // "dev_url": "https://testy-dev.example",
     //   // "access": "read"
     // },
     // Второй аккаунт:
@@ -176,13 +175,12 @@ def terminal_setup(values: dict[str, str], *, make_active: bool) -> dict[str, An
     fields = {key: value.strip() for key, value in values.items() if value.strip()}
     alias = fields.get("alias")
     if "stand" in fields:
-        if "url" in fields or "dev_url" in fields or fields["stand"] not in list_stands():
+        if "url" in fields or fields["stand"] not in list_stands():
             raise TestyError("validation_error", "Укажите существующий стенд без URL")
     if alias and not _valid_alias(alias):
         raise TestyError("validation_error", "Имя аккаунта должно начинаться с латинской буквы или цифры")
-    for key in ("url", "dev_url"):
-        if key in fields and not _url(fields[key]):
-            raise TestyError("validation_error", f"{key}: нужен HTTP(S) адрес без учётных данных и параметров")
+    if "url" in fields and not _url(fields["url"]):
+        raise TestyError("validation_error", "url: нужен HTTP(S) адрес без учётных данных и параметров")
     if "project_id" in fields:
         if not valid_project(fields["project_id"]):
             raise TestyError("validation_error", "project_id: укажите положительное целое число")
@@ -206,8 +204,6 @@ def terminal_setup(values: dict[str, str], *, make_active: bool) -> dict[str, An
         args.extend(["--" + address, fields[address], "--project-id", fields["project_id"]])
         if auth == "password":
             args.append("--username=" + fields["username"])
-        if "dev_url" in fields:
-            args.extend(["--dev-url", fields["dev_url"]])
         if "access" in fields:
             args.extend(["--access", fields["access"]])
         args.extend(["--make-active" if make_active else "--activate-if-empty", "--prompt-secret", "--live"])
@@ -229,10 +225,12 @@ def _validate(registry: Any) -> Registry:
     if not isinstance(stands, dict):
         raise _invalid("Стенды должны быть объектом")
     for name, stand in stands.items():
-        if not _valid_alias(name) or not isinstance(stand, dict) or stand.keys() - {"url", "dev_url"}:
+        if not _valid_alias(name) or not isinstance(stand, dict):
             raise _invalid("Проверьте имя и поля стенда")
-        if not _url(stand.get("url")) or ("dev_url" in stand and not _url(stand["dev_url"])):
-            raise _invalid("Проверьте адреса стенда: нужен HTTP(S) без учётных данных и параметров")
+        # Discard legacy debug pins on load and on the next registry write.
+        stand.pop("dev_url", None)
+        if stand.keys() - {"url"} or not _url(stand.get("url")):
+            raise _invalid("Проверьте поля стенда: нужен только адрес HTTP(S) без учётных данных и параметров")
     _validate_settings(registry.get("settings", {}))
     seen = set()
     for index, item in enumerate(registry["accounts"]):
@@ -244,14 +242,15 @@ def _validate(registry: Any) -> Registry:
         if alias in seen:
             raise _invalid(f"duplicate alias: {alias}")
         seen.add(alias)
+        item.pop("dev_url", None)
         if extra := item.keys() - FIELDS:
             raise _invalid(f"{alias}: unknown field: {min(extra)}")
         if "stand" in item:
             if not _valid_alias(item["stand"]) or item["stand"] not in stands:
                 raise _invalid("Неизвестный стенд")
-            if "url" in item or "dev_url" in item:
+            if "url" in item:
                 raise _invalid("Выберите стенд или свой URL, не оба варианта")
-        elif not _url(item.get("url")) or ("dev_url" in item and not _url(item["dev_url"])):
+        elif not _url(item.get("url")):
             raise _invalid(f"{alias}.url: expected an absolute HTTP(S) URL without credentials or query")
         project = item.get("project_id")
         if type(project) is not int or project <= 0:
@@ -349,7 +348,7 @@ def account_config(item: dict[str, Any], access: str | None = None, *, registry:
     item = resolved(item, registry)
     values = transport.auxiliary_settings(registry.get("settings", {}))
     values.update({"TESTY_URL": item["url"], "TESTY_PROJECT_ID": str(item["project_id"])})
-    for field, key in (("username", "USERNAME"), ("password", "PASSWORD"), ("token", "API_TOKEN"), ("dev_url", "DEV_URL")):
+    for field, key in (("username", "USERNAME"), ("password", "PASSWORD"), ("token", "API_TOKEN")):
         if field in item:
             values[f"TESTY_{key}"] = item[field]
     if access is not None:
@@ -365,7 +364,7 @@ def list_accounts(path: str | Path | None = None, *, session: TestyConfig | None
     return {
         "accounts_file": str(registry_path(path)), "active": active, "legacy": active is None,
         "accounts": [
-            {"alias": item["alias"], "username": item.get("username"), "base_url": item.get("dev_url", item["url"]),
+            {"alias": item["alias"], "username": item.get("username"), "base_url": item["url"],
              "project_id": item["project_id"], "access": item.get("access", "write"),
              "auth": "token" if "token" in item else "password", "active": item["alias"] == active, "configured": True}
             for item in (resolved(row, registry) for row in registry["accounts"])
@@ -457,13 +456,13 @@ def list_stands(path: str | Path | None = None) -> Registry:
     return load_registry(path).get('stands', {})
 
 
-def add_or_update_stand(name: str, url: str, dev_url: str | None = None, path: str | Path | None = None,
+def add_or_update_stand(name: str, url: str, path: str | Path | None = None,
                         *, create_only: bool = False) -> None:
     with edit_registry(path) as registry:
         stands = registry.setdefault('stands', {})
         if create_only and name in stands:
             raise _invalid('Стенд уже существует')
-        stands[name] = {'url': url, **({'dev_url': dev_url} if dev_url else {})}
+        stands[name] = {'url': url}
 
 
 def remove_stand(name: str, path: str | Path | None = None) -> None:
@@ -488,14 +487,11 @@ def import_legacy(alias: str = 'main', stand: str = 'prod', path: str | Path | N
     config = TestyConfig.from_mapping(values.get)
     if not config.configured or not _url(values.get('TESTY_URL')):
         raise _invalid('Заполните адрес, проект и данные для входа в plugin.env')
-    connection = {'url': values['TESTY_URL']}
-    if config.dev_url:
-        connection['dev_url'] = config.dev_url
     credentials = {'token': config.token} if config.token else {'username': config.username, 'password': config.password}
     settings = {'verify_ssl': config.verify_ssl, 'api_timeout': config.timeout, 'page_size': config.page_size,
                 'auth_scheme': config.auth_scheme, 'access': config.access}
     with edit_registry(path) as registry:
-        registry.setdefault('stands', {})[stand] = connection
+        registry.setdefault('stands', {})[stand] = {'url': values['TESTY_URL']}
         registry.setdefault('settings', {}).update({k: v for k, v in settings.items() if transport.SETTING_KEYS[k] in values})
         put_account(registry, {'alias': alias, 'stand': stand, 'project_id': config.project_id, **credentials},
                     make_active=False, activate_if_empty=True)
