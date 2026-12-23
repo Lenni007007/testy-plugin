@@ -92,6 +92,7 @@ def test_admin_changes(admin, monkeypatch):
         html = client.get(url + '?tab=accounts&new=1', timeout=3).text
         assert 'id="editor" class="panel"' in html and 'name="alias" value=""' in html
         assert 'placeholder="••••••••"' not in html
+        assert html.count('class="icon-btn reveal" hidden disabled') == 2 and 'data-saved=' not in html
         html = post('accounts&new=1', 'account', **fields, password='')
         assert 'role="alert"' in html and 'id="editor" class="panel"' in html
         assert 'name="username" value="alice"' in html
@@ -113,7 +114,7 @@ def test_admin_changes(admin, monkeypatch):
             if tab == 'accounts&edit=qa':
                 assert 'placeholder="••••••••" aria-describedby="password-hint"' in html
                 assert 'Сохранённый пароль скрыт' in html and 'Сохранённый токен' not in html
-                assert re.search(r'class="icon-btn reveal"[^>]*disabled[^>]*aria-label="Показать пароль"', html)
+                assert 'class="icon-btn reveal" hidden data-saved="1" data-alias="qa" aria-label="Показать пароль"' in html
             if tab.startswith('accounts'):
                 for name, noun in [('password', 'пароль'), ('token', 'токен')]:
                     assert f'type="password" name="{name}"' in html
@@ -136,6 +137,7 @@ def test_admin_changes(admin, monkeypatch):
         assert 'private-value' not in html and '>Основной<' in html and 'aria-label="Сделать основным"' in html
         assert '>Только чтение<' in html and '>Запись<' in html
         assert 'placeholder="••••••••" aria-describedby="token-hint"' in html and 'Сохранённый токен скрыт' in html
+        assert 'class="icon-btn reveal" hidden data-saved="1" data-alias="other" aria-label="Показать токен"' in html
         before = _accounts.registry_path().read_bytes()
         for tab, action, target in [('stands', 'delete_stand', {'name': 'prod'}),
                                     ('accounts', 'delete_account', {'alias': 'other'})]:
@@ -164,6 +166,81 @@ def test_admin_changes(admin, monkeypatch):
         assert _accounts.load_registry()['active'] == 'main'
 
 
+@pytest.fixture
+def saved_accounts(admin):
+    for alias, auth in [('qa', dict(username='alice', password='private-value')), ('api', dict(token='private-token'))]:
+        _accounts.add_or_update_account(dict(alias=alias, url='https://testy.example', project_id=13, **auth),
+                                        make_active=alias == 'qa', activate_if_empty=True)
+    return admin
+
+
+def test_reveal_secret(saved_accounts):
+    with requests.Session() as client:
+        url, csrf = login(saved_accounts, client)
+        url += '?tab=accounts'
+        before = _accounts.registry_path().read_bytes()
+        data = dict(action='reveal_secret', alias='qa', field='password')
+        assert client.post(url, data=data, timeout=3).status_code == 403
+        data['csrf'] = csrf
+        for cookies in ({}, {'tadmin': 'wrong'}):
+            assert requests.post(url, data=data, cookies=cookies, timeout=3).status_code == 403
+        for headers, status in [({'Origin': 'https://other.example'}, 403), ({'Sec-Fetch-Site': 'same-site'}, 403),
+                                ({'Host': 'other.example'}, 404)]:
+            assert client.post(url, data=data, headers=headers, timeout=3).status_code == status
+        for alias, field, secret in [('qa', 'password', 'private-value'), ('api', 'token', 'private-token')]:
+            response = client.post(url, data=dict(data, alias=alias, field=field), timeout=3, allow_redirects=False)
+            assert response.status_code == 200
+            assert response.json() == dict(ok=True, alias=alias, field=field, secret=secret)
+            assert response.headers['Content-Type'] == 'application/json; charset=utf-8'
+            assert response.headers['Cache-Control'] == 'no-store'
+            assert response.headers['Referrer-Policy'] == 'no-referrer'
+            assert response.headers['X-Content-Type-Options'] == 'nosniff'
+            assert response.headers['Content-Security-Policy'] == "default-src 'none'"
+        for alias, field, status in [('missing', 'password', 404), ('qa', 'token', 404),
+                                     ('qa', '', 400), ('qa', 'username', 400)]:
+            response = client.post(url, data=dict(data, alias=alias, field=field), timeout=3)
+            assert response.status_code == status
+            assert response.json() == dict(ok=False, error='not_found' if status == 404 else 'invalid_field')
+        assert _accounts.registry_path().read_bytes() == before
+        saved_accounts.session.touched -= 901
+        assert client.post(url, data=data, timeout=3).status_code == 401
+
+
+def test_reveal_saved_password_in_browser(saved_accounts, tmp_path, monkeypatch):
+    chrome = shutil.which('google-chrome') or shutil.which('chromium')
+    if not chrome:
+        pytest.skip('Chrome or Chromium is required for browser checks')
+    probe = '''
+    if (!location.search) {
+      location.replace('/admin?tab=accounts&edit=qa');
+    } else {
+      const password = document.querySelector('#password');
+      const eye = password.nextElementSibling;
+      const ready = !eye.hidden && !eye.disabled && !password.value;
+      const observer = new MutationObserver(() => {
+        if (eye.disabled) return;
+        observer.disconnect();
+        const shown = password.value === 'private-value' && password.type === 'text' && eye.ariaPressed === 'true';
+        eye.click();
+        const hidden = password.type === 'password' && password.value === 'private-value';
+        const user = password.form.elements.username;
+        user.value = 'bob';
+        user.dispatchEvent(new Event('input'));
+        if (ready && shown && hidden && !password.value && eye.ariaPressed === 'false') document.title = 'passed';
+      });
+      observer.observe(eye, {attributes:true, attributeFilter:['disabled']});
+      eye.click();
+    }
+    '''
+    monkeypatch.setattr(_admin.page, 'SCRIPT', _admin.page.SCRIPT + probe)
+    result = subprocess.run(
+        [chrome, '--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking',
+         f'--user-data-dir={tmp_path / "profile"}', '--virtual-time-budget=3000', '--dump-dom',
+         saved_accounts.invite()['browser_url']], capture_output=True, text=True, timeout=20, check=True,
+    )
+    assert '<title>passed</title>' in result.stdout
+
+
 @pytest.mark.parametrize('width', [1160, 390])
 def test_account_actions_do_not_overlap(admin, tmp_path, width):
     chrome = shutil.which('google-chrome') or shutil.which('chromium')
@@ -187,7 +264,7 @@ def test_account_actions_do_not_overlap(admin, tmp_path, width):
     const [a, b, c] = [star, row.querySelector('a'), row.querySelector('[aria-haspopup]')]
         .map(button => button.getBoundingClientRect());
     const visible = doc => !!doc.querySelector('#editor').offsetParent;
-    const input = edit.querySelector('#token');
+    const input = add.querySelector('#password');
     const eye = input.closest('.field').querySelector('.reveal');
     const empty = eye.disabled && !eye.hidden && !input.value;
     input.value = 'demo';

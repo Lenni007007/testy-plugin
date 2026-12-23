@@ -232,7 +232,7 @@ Open the private one-use link on the MCP host. For remote use, forward the port 
 `ssh -L <port>:127.0.0.1:<port> <host>`. A new link ends the previous session. Sessions expire after 15 idle minutes or one hour total.
 
 - Stands: set a shared URL. Changing a stand redirects every linked account. Remove its references before deleting it.
-- Accounts: choose a stand or an inline URL, project, credentials and default account. When you edit an account, dots indicate a saved password or token. The eye button shows only what you type. If the login and URL are unchanged, leave the field blank to keep the saved secret. Account and stand forms close after a successful save. The CLI accepts `--stand prod` instead of `--url`.
+- Accounts: choose a stand or an inline URL, project, credentials and default account. The editor masks saved passwords and tokens. Click the eye to show the saved value and click again to hide it. Changing the URL or username clears the retrieved value. Enter it again. If the login and URL are unchanged, leave the field blank to keep the saved secret. Account and stand forms close after a successful save. The CLI accepts `--stand prod` instead of `--url`.
 - Settings: change access and networking, or import `plugin.env` into prod/main. Process variables override registry settings, then file defaults. Session `--access` takes priority; an account may restrict access further. Restart MCP to apply settings. Change profile, environment file and debug mode in the launcher only.
 - Diagnostics: check effective connection details and test login. No Testy data is changed.
 
@@ -258,7 +258,7 @@ For a remote host, run `ssh -L <port>:127.0.0.1:<port> <host>` using the port in
 
 The dark browser form collects the account name, Testy URL, project ID, sign-in method (username and password
 or API token), read/write access and default selection. Check the destination before saving.
-The eye button in either form shows or hides only the password or token you just entered.
+In the one-use form, the eye button shows or hides only the password or token you just entered.
 Never send credentials in chat or MCP forms. The first account becomes the default. Failed sign-in leaves the
 entry saved; request a fresh link to correct it. Ask to list accounts or switch the current session after saving.
 
@@ -407,7 +407,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.115`, package version — `0.2.74`.
+Current release: plugin version — `0.2.116`, package version — `0.2.75`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

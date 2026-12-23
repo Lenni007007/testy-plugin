@@ -42,32 +42,85 @@ def notice(message: str, kind: str) -> str:
     return f'<p class="notice {kind}"{role}>{icon(symbol)}{escape(message)}</p>'
 
 
-def secret_field(name: str, *, editing: bool = False, has_secret: bool = False) -> str:
+def secret_field(name: str, *, editing: bool = False, has_secret: bool = False, alias: str = '') -> str:
     title, noun = ('Пароль', 'пароль') if name == 'password' else ('API-токен', 'токен')
     attrs = hint = ''
+    button_attrs = 'disabled'
     if editing and has_secret:
+        button_attrs = f'data-saved="1" data-alias="{escape(alias)}"'
         attrs = f' placeholder="••••••••" aria-describedby="{name}-hint"'
         hint = (f'<small class="hint" id="{name}-hint">Сохранённый {noun} скрыт. '
                 'Оставьте поле пустым, чтобы сохранить прежний, или введите новый.</small>')
     return f'''<div class="field field-secret"><label for="{name}">{title}</label>
 <div class="secret-control"><input type="password" name="{name}" id="{name}" autocomplete="new-password"{attrs}>
-<button type="button" class="icon-btn reveal" hidden disabled aria-label="Показать {noun}" title="Показать {noun}"
+<button type="button" class="icon-btn reveal" hidden {button_attrs} aria-label="Показать {noun}" title="Показать {noun}"
  aria-pressed="false" data-noun="{noun}">{icon('eye')}{icon('eye-off')}</button></div>{hint}</div>'''
 
 
 REVEAL_SCRIPT = '''
 for (const button of document.querySelectorAll('.reveal')) {
   const input = button.closest('.field').querySelector('input');
-  const sync = () => { button.disabled = input.value.length === 0; };
-  input.addEventListener('input', sync);
-  sync();
-  button.hidden = false;
-  button.addEventListener('click', () => {
-    const show = input.type === 'password';
+  const saved = button.dataset.saved === '1';
+  const hint = document.getElementById(input.name + '-hint');
+  let pending = false;
+  let revision = 0;
+  const sync = () => {
+    button.disabled = pending || (!input.value && !saved);
+    if (hint) hint.hidden = !!input.value;
+  };
+  const display = show => {
     input.type = show ? 'text' : 'password';
     button.setAttribute('aria-pressed', String(show));
     button.title = (show ? 'Скрыть ' : 'Показать ') + button.dataset.noun;
     button.setAttribute('aria-label', button.title);
+  };
+  input.addEventListener('input', () => {
+    revision++;
+    delete input.dataset.revealed;
+    if (!input.value) display(false);
+    sync();
+  });
+  if (saved) {
+    const reset = () => {
+      revision++;
+      if (input.dataset.revealed !== '1') return;
+      input.value = '';
+      delete input.dataset.revealed;
+      display(false);
+      sync();
+    };
+    for (const target of input.form.querySelectorAll('input[name=url], input[name=username], select[name=stand]')) {
+      target.addEventListener('input', reset);
+      target.addEventListener('change', reset);
+    }
+  }
+  sync();
+  button.hidden = false;
+  button.addEventListener('click', async () => {
+    if (input.value) return display(input.type === 'password');
+    if (!saved || pending) return;
+    pending = true;
+    sync();
+    const requested = revision;
+    try {
+      const response = await fetch(location.href, {
+        method: 'POST', credentials: 'same-origin',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: new URLSearchParams({csrf: input.form.elements.csrf.value, action: 'reveal_secret',
+                                   alias: button.dataset.alias, field: input.name})
+      });
+      const result = response.ok && await response.json();
+      if (requested !== revision || input.value) return;
+      if (!result.ok) throw new Error();
+      input.value = result.secret;
+      input.dataset.revealed = '1';
+      display(true);
+    } catch {
+      console.warn('Не удалось показать секрет. Обновите страницу и повторите попытку.');
+    } finally {
+      pending = false;
+      sync();
+    }
   });
 }
 '''

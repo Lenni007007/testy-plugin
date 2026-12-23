@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 import threading
 import time
@@ -77,17 +78,27 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return
 
-    def _reply(self, status: int, body: str = '', *, location: str = '', cookie: str = '', nonce: str = '') -> None:
-        payload = body.encode()
+    def _headers(self, status: int, payload: bytes, content_type: str) -> None:
         self.send_response(status)
-        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Type', content_type + '; charset=utf-8')
         self.send_header('Content-Length', str(len(payload)))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
+
+    def _reply_json(self, status: int, obj: dict[str, Any]) -> None:
+        payload = json.dumps(obj).encode()
+        self._headers(status, payload, 'application/json')
+        self.send_header('Content-Security-Policy', "default-src 'none'")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _reply(self, status: int, body: str = '', *, location: str = '', cookie: str = '', nonce: str = '') -> None:
+        payload = body.encode()
+        self._headers(status, payload, 'text/html')
         self.send_header('Content-Security-Policy', "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
-                         f"style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; form-action 'self'; img-src data:")
+                         f"style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; form-action 'self'; connect-src 'self'; img-src data:")
         if cookie:
             self.send_header('Set-Cookie', f'tadmin={cookie}; HttpOnly; SameSite=Strict; Path=/admin')
         if location:
@@ -147,6 +158,18 @@ class Handler(BaseHTTPRequestHandler):
         if session := self._session():
             self._render(session)
 
+    def _reveal_secret(self, alias: str, field: str) -> None:
+        if field not in ('password', 'token'):
+            return self._reply_json(400, {'ok': False, 'error': 'invalid_field'})
+        try:
+            rows = accounts.load_registry()['accounts']
+        except (TestyError, OSError):
+            return self._reply_json(500, {'ok': False, 'error': 'registry_unavailable'})
+        secret = next((row.get(field) for row in rows if row['alias'] == alias), None)
+        if not secret:
+            return self._reply_json(404, {'ok': False, 'error': 'not_found'})
+        self._reply_json(200, {'ok': True, 'secret': secret, 'field': field, 'alias': alias})
+
     def do_POST(self) -> None:
         session = self._session()
         if not session:
@@ -173,6 +196,8 @@ class Handler(BaseHTTPRequestHandler):
             with self.admin.lock:
                 if self.admin.session is not session or session.expired(time.monotonic()):
                     return self._reply(401, 'Сессия истекла, вызовите testy_admin снова.')
+                if fields.get('action') == 'reveal_secret':
+                    return self._reveal_secret(fields.get('alias', ''), fields.get('field', ''))
                 session.flash = _apply(fields, data)
         except TestyError as exc:
             return self._render(session, str(exc) if exc.code == 'validation_error' else 'Проверьте поля и права на файл.', fields)

@@ -269,7 +269,7 @@ def render(context: dict[str, Any], csrf: str, nonce: str, tab: str, edit: str, 
         controls += _select('auth', 'Вход', {'password': 'Логин и пароль', 'token': 'API-токен'}, auth)
         controls += _input('username', 'Логин', values.get('username'))
         for key in ('password', 'token'):
-            controls += secret_field(key, editing=bool(edit), has_secret=bool(old.get(key)))
+            controls += secret_field(key, editing=bool(edit), has_secret=bool(old.get(key)), alias=edit)
         if edit:
             controls += '<small class="wide">При смене адреса или логина введите пароль или токен заново.</small>'
         body += editor('account', 'Изменить аккаунт' if edit else 'Добавить аккаунт', controls)
