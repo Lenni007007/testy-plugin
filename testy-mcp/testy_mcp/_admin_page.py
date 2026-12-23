@@ -27,6 +27,7 @@ table{border-collapse:collapse;text-align:left;width:100%;font-size:14px}td,th{p
 th{font-weight:500;letter-spacing:.04em;text-transform:uppercase;font-size:12px;color:var(--muted)}td{height:48px}
 tr:last-child td{border-bottom:0}tbody tr:nth-child(even){background:rgba(255,255,255,.015)}tbody tr:hover{background:var(--surface-2)}
 th:last-child,td:last-child{text-align:right;width:1%}.actions{justify-content:flex-end;gap:4px}.actions .danger{border-color:transparent}
+form.inline{display:flex;flex:none;gap:0;max-width:100%}
 .actions .danger:hover{border-color:rgba(255,143,134,.35)}summary{list-style:none}summary::-webkit-details-marker{display:none}
 details[open] form{width:16rem;padding:12px;text-align:left;background:var(--bg)}
 dialog{background:var(--surface);color:var(--text);padding:24px;border:1px solid var(--border);border-radius:14px;
@@ -189,15 +190,16 @@ def render(context: dict[str, Any], csrf: str, nonce: str, tab: str, edit: str, 
     if message:
         body += notice(message, 'alert' if error or message.startswith('Вход не удался') else 'status')
 
-    def form(action: str, content: str) -> str:
-        return (f'<form method="post" class="stack" autocomplete="off"><input type="hidden" name="csrf" value="{csrf}">'
+    def form(action: str, content: str, *, inline: bool = False) -> str:
+        layout = 'inline' if inline else 'stack'
+        return (f'<form method="post" class="{layout}" autocomplete="off"><input type="hidden" name="csrf" value="{csrf}">'
                 f'<input type="hidden" name="action" value="{action}">{content}</form>')
 
     def actions(name: str, activate: bool = False) -> str:
         key, action, noun = ('name', 'delete_stand', 'стенд') if tab == 'stands' else ('alias', 'delete_account', 'аккаунт')
         field = f'<input type="hidden" name="{key}" value="{e(name)}">'
         star = form('activate', field + '<button type="submit" class="icon-btn" aria-label="Сделать основным" '
-                    f'title="Сделать основным">{icon("star")}</button>') if activate else ''
+                    f'title="Сделать основным">{icon("star")}</button>', inline=True) if activate else ''
         delete = form(action, f'''{field}<input type="hidden" name="confirm" value="yes">
 <h2>Удалить {noun} «{e(name)}»?</h2><div class="row"><button type="submit" class="danger">Удалить</button>
 <a class="btn cancel" href="{base}" autofocus>Отмена</a></div>''')
@@ -279,12 +281,12 @@ def render(context: dict[str, Any], csrf: str, nonce: str, tab: str, edit: str, 
                       'Секреты': 'Скрыты', 'DEV закреплён': bool(config.dev_url), 'Отладка DEV': context['debug_dev'],
                       'Профиль': context['profile'], 'Инструменты': context['tool_count'], 'Версия': context['version'],
                       'Файлы настроек': ', '.join(str(p) for p in transport._settings_paths() if p and p.is_file())})
-        check = form('check', f'<button type="submit" class="primary">{icon("check")}Проверить вход</button>')
+        check = form('check', f'<button type="submit" class="primary">{icon("check")}Проверить вход</button>', inline=True)
         body += _panel('activity', 'Диагностика', info, check)
     if tab == 'diagnostics' or (tab == 'settings' and not active):
         warning = notice('Импорт заменит стенд prod и аккаунт main данными из plugin.env.', 'warning')
         button = f'<button type="submit">{icon("download")}Импортировать plugin.env</button>'
-        body += _panel('download', 'Импорт настроек', warning, form('import', button))
+        body += _panel('download', 'Импорт настроек', warning, form('import', button, inline=True))
     return f'''<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{TABS[tab]} · Testy MCP — админка</title><style nonce="{nonce}">{STYLE}{EXTRA}</style><main>{body}</main>
 <dialog role="dialog" aria-modal="true"></dialog><script nonce="{nonce}">{REVEAL_SCRIPT}{SCRIPT}</script></html>'''

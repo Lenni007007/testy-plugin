@@ -1,5 +1,8 @@
 import re
+import shutil
 import stat
+import subprocess
+from html import escape
 
 import pytest
 import requests
@@ -136,6 +139,43 @@ def test_admin_changes(admin, monkeypatch):
             'TESTY_URL=https://testy.example\nTESTY_PROJECT_ID=3\nTESTY_API_TOKEN=private-value\n')
         assert 'импортированы' in post('diagnostics', 'import')
         assert _accounts.load_registry()['active'] == 'main'
+
+
+@pytest.mark.parametrize('width', [1160, 390])
+def test_account_actions_do_not_overlap(admin, tmp_path, width):
+    chrome = shutil.which('google-chrome') or shutil.which('chromium')
+    if not chrome:
+        pytest.skip('Chrome or Chromium is required for layout checks')
+    for alias in ('main', 'other'):
+        _accounts.add_or_update_account(
+            dict(alias=alias, url='https://testy.example', project_id=13, token='demo', access='write'),
+            make_active=alias == 'main', activate_if_empty=True,
+        )
+    with requests.Session() as client:
+        url, _ = login(admin, client)
+        html = client.get(url + '?tab=accounts', timeout=3).text
+    # Measure the actual row after the page script has replaced the no-JS fallback.
+    probe = '''<script>
+    const star = document.querySelector('[aria-label="Сделать основным"]');
+    const row = star.closest('.actions');
+    const [a, b, c] = [star, row.querySelector('a'), row.querySelector('[aria-haspopup]')]
+        .map(button => button.getBoundingClientRect());
+    parent.document.title = JSON.stringify([innerWidth, a.width, b.width, c.width, b.left-a.right, c.left-b.right]);
+    </script>'''
+    page = tmp_path / 'accounts.html'
+    # Chrome enforces a 500px minimum top-level window, but not for frames.
+    source = escape(html.replace('</html>', probe + '</html>'))
+    page.write_text(f'<!doctype html><iframe width="{width}" height="1600" srcdoc="{source}"></iframe>', encoding='utf-8')
+    result = subprocess.run(
+        [chrome, '--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking',
+         f'--user-data-dir={tmp_path / "profile"}', '--dump-dom', page.as_uri()],
+        capture_output=True, text=True, timeout=20, check=True,
+    )
+    sizes = re.search(r'<title>\[([\d.,-]+)\]</title>', result.stdout)
+    assert sizes is not None
+    viewport, *dimensions = map(float, sizes[1].split(','))
+    assert viewport == width
+    assert all(value > 0 for value in dimensions), dimensions
 
 
 def test_named_stand_cli_and_page(admin, monkeypatch):
