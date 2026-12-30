@@ -303,7 +303,7 @@ Secrets stay in the local file and never go into MCP arguments. In chat, switch 
 | `testy-onboarding` | Explain setup, list each consumer skill and show example requests. Read-only |
 | `testy-admin` | Open local administration for stands, accounts, settings and diagnostics. List, add or switch accounts on request |
 | `testy-autotest-metadata` | Bind one case to its autotest: `auto_name` plus project-scoped lifecycle labels resolved against the full label dictionary, and on explicit request `manual_unreviewed` → `reviewed`. One verified write via `testy_autotest_metadata_sync` |
-| `testy-manual-review` | Review manual plan-test records or testcases: completeness, design techniques, duplicates, analogues, an interactive list of fixes with proposed step text in code blocks and before/after reports after applying them. An external rules directory supplies project calibration without a release. Case labels are reported as-is; the codebase is not touched |
+| `testy-manual-review` | Review a manual case, compare duplicates and analogues, and see blockers before optional wording fixes. Preview replacements in code blocks, then select individual edits with checkboxes. Only selected changes appear in the verified diff. External rules are optional. Labels and status stay unchanged |
 | `testy-case-search` | Find cases by mode (`manual`/`auto`) or by a project label; optional code-binding cross-check through `scripts/case_bindings.py` when the marker name is confirmed |
 | `testy-capabilities` | Answer what the plugin and its MCP server can do: one read of the fixed integration overview through `testy_overview`, grouped by area, with the write-safety guarantees, the boundaries, the active profile, and the consumer skills. Read-only |
 | `testy-case-contract` | The canonical Testy case contract: payload fields and their meaning, lifecycle labels, canonical links, the offline `testy_case_snapshot` envelope. Normative text in `references/case_contract.md` |
@@ -321,7 +321,8 @@ Skills are also invoked directly by name: `$testy-onboarding`, `$testy-admin`, `
 
 ## MCP server
 
-`prompts/list` advertises `testy-onboarding` and `testy-admin` even before setup. `prompts/get` returns instructions in Russian.
+`prompts/list` advertises `testy-onboarding`, `testy-admin` and `testy-manual-review` even before setup. `prompts/get` returns instructions in Russian.
+For review, pass an optional `task` such as `Проверь кейс 3685`. In OMP the agent calls `functions.ask` after showing the report. Cancelling or submitting nothing leaves Testy untouched. Clients without native multi-select ask for edit numbers. Read-only reviews and reviews without applicable edits skip the menu.
 These prompts are separate from the tool catalog.
 
 `testy-mcp-server` is a stdio server exposing 142 tools over the Testy REST API: cases,
@@ -407,7 +408,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.123`, package version — `0.2.76`.
+Current release: plugin version — `0.2.124`, package version — `0.2.77`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

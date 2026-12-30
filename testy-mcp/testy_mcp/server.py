@@ -2278,6 +2278,11 @@ _PROMPTS = {
         name="testy-admin", title="Админка Testy MCP",
         description="Открыть локальную админку Testy: стенды, аккаунты, настройки, диагностика",
     ),
+    "testy-manual-review": types.Prompt(
+        name="testy-manual-review", title="Ревью ручного кейса",
+        description="Проверить ручной кейс Testy и выбрать правки",
+        arguments=[types.PromptArgument(name="task", description="Номер кейса или записи в плане и условия ревью", required=False)],
+    ),
 }
 
 _ONBOARDING = """Ответь по-русски. Сначала вызови testy_config и покажи first_message дословно.
@@ -2290,6 +2295,14 @@ _ONBOARDING = """Ответь по-русски. Сначала вызови tes
 _ADMIN = """Вызови testy_admin. Если opened равно true, скажи, что админка открыта в браузере. Всегда передай пользователю browser_url и how дословно. Кратко поясни, что в админке можно управлять стендами и аккаунтами, менять настройки и запускать диагностику. Ссылка одноразовая и действует, пока работает MCP-сервер и её не заменила новая. Не вводи данные и не отправляй формы за пользователя, не проси пароль или токен в чате."""
 
 
+_MANUAL_REVIEW = """Выполни скилл testy-manual-review по его стандарту и контракту testy-case-contract. Если скилл недоступен, следуй этим правилам.
+Сначала вызови testy_config без аргументов, при первом обращении покажи пользователю поле first_message из ответа дословно. Без настройки или при debug_dev либо pinned_to_dev_url остановись. Уточни, если неясно, дан номер кейса или записи в плане. Используй только Testy MCP. Загрузи testy_review_bundle с max_cases=1, сравни с текущими кейсами плана (все страницы testy_plan_tests_list с direct=true и testy_case_get) или заданной выборки, найди аналоги через testy_case_list. При ошибке остановись. Не додумывай требования.
+Покажи владельцу полный видимый отчёт в текущем чате, куда поступил запрос, даже если его передали из другого чата через handoff или agent mail. Файл в /tmp, ссылка или ответ отправителю по почте не заменяют отчёт и меню в текущем чате. Не завершай ревью ответом NO_REPLY.
+Пиши по-русски: сначала короткий вывод о готовности, затем что мешает проверке, вопросы владельцу и что лишь улучшает текст. Без кодов приоритета и повторов. Для каждой правки дай номер, место и короткое название действия, исходный текст, «Почему:» с последствиями и полную замену в блоке text. Кратко укажи сравнение и фактические пометки.
+Если правок нет, запрошен только отчёт или access=read, не предлагай запись и не открывай меню. В режиме чтения объясни TESTY_MCP_ACCESS. Иначе отправь отчёт промежуточным сообщением, затем в том же ходу до финального ответа вызови нативный инструмент множественного выбора. В OMP это functions.ask с аргументом html: <form><fieldset><legend>Какие правки применить в Testy?</legend><label><input type="checkbox" name="fixes" value="1">1. Шаг 2: указать имя записи в результате</label></fieldset></form>. Подставь по одному неотмеченному флажку на каждую правку с её номером и названием из отчёта. Не печатай форму или имитацию меню в чат. Только если такого инструмента нет, попроси номера текстом и жди явного ответа.
+Отмена, ошибка, пустой или непонятный выбор завершают выбор без записи и повторного запроса. Ответ {"fixes":["2"]} разрешает только правку 2, если она была в меню. Применяй только выбранные правки текста: перед записью перечитай кейс, при расхождении запроси новый выбор. Вызови testy_case_update с expected_version и только выбранными полями patch, сохрани идентификаторы шагов и вложения. Проверь через testy_case_get, покажи версию и блоки diff с пояснениями. Не меняй пометки, статус и комментарии. Завершение ревью требует отдельной просьбы."""
+
+
 async def _list_prompts(_: Any, __: types.PaginatedRequestParams | None) -> types.ListPromptsResult:
     return types.ListPromptsResult(prompts=list(_PROMPTS.values()))
 
@@ -2297,10 +2310,10 @@ async def _list_prompts(_: Any, __: types.PaginatedRequestParams | None) -> type
 async def _get_prompt(_: Any, params: types.GetPromptRequestParams) -> types.GetPromptResult:
     prompt = _PROMPTS.get(params.name)
     if prompt is None:
-        raise MCPError(types.INVALID_PARAMS, "Промпт не найден. Доступны testy-onboarding и testy-admin.")
+        raise MCPError(types.INVALID_PARAMS, f"Промпт не найден. Доступны: {', '.join(_PROMPTS)}.")
     text = _ADMIN
-    if params.name == "testy-onboarding":
-        text = _ONBOARDING
+    if params.name in ("testy-onboarding", "testy-manual-review"):
+        text = _ONBOARDING if params.name == "testy-onboarding" else _MANUAL_REVIEW
         if task := (params.arguments or {}).get("task", "").strip():
             text += f"\nЦель пользователя: {task}"
     return types.GetPromptResult(description=prompt.description, messages=[

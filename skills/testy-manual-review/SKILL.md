@@ -6,7 +6,7 @@ compatibility: 'Requires the testy plugin: its MCP server provides the testy_* t
 
 # Testy Manual Review
 
-Review manual Testy cases with the Testy MCP server shipped in this plugin. The skill reads Testy only: do not modify cases, comments, labels, or attachments without the explicit authorization described in the standard. Report the case's actual labels as-is; the review does not inspect the automation codebase and does not propose metadata changes.
+Review manual cases through Testy MCP. A review is not permission to write. Show the report first, then collect explicit choices with the client tool before ending the turn.
 
 ## Input
 
@@ -54,26 +54,35 @@ Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, ne
 3. Treat the current case body as the specification and history or plan-test comments as context; report a conflict between them as a question to the owner.
 4. Compare the target with every current direct case in the same Testy plan by default; use a suite or explicit case set only when the user defines that scope. Also find analogs outside the plan through project-wide case-name search using the `project_id` returned by `testy_review_bundle`; when the calibration applies, use its analog axes for the series comparison.
 5. Assess title and scope, preconditions and data, steps and expected results, repeatability and cleanup, and applicable test-design techniques. Report the case's actual labels as-is; do not inspect the automation codebase and do not propose metadata changes.
-6. Render the review in the mandatory layout, including for every finding that changes case or step text a bold step or case heading, a plain-Russian `Почему:` explanation above each changed field, and fenced `text` blocks with full proposed field values, then deliver findings as an interactive fix list and collect the user's selection before any write.
-7. Before each write, perform a fresh read of the current case to obtain its `expected_version`; present the exact before/after text in the structured blocks, update only selected fields through `testy_case_update`, preserve step ids and attachments, verify each changed case with a GET, and report every applied change with a bold heading, inline-code field labels, a `Почему:` line above every changed field, and fenced `diff` blocks with removed and added lines visually highlighted per the resolved standard.
-8. Closing the review itself — the project-resolved `manual_unreviewed` → `reviewed` transition and the plan-test status — belongs to the `testy-review-finish` skill and happens only on a separate request.
-9. When the bundle cannot be loaded, report the exact failure and stop: a locally saved case or snapshot is not a substitute for the live bundle, and no review may be built from one.
+6. Deliver the full Russian report to the owner in the **current chat** where the review request arrived, whether directly, by handoff or by agent mail from another chat. Send a visible assistant message (OMP: commentary), then immediately run **Selection** here in the same turn before the final answer. A file in `/tmp`, a link, private reasoning or a mail reply to the sender cannot replace the report or the native menu. Never end the review with `NO_REPLY`.
+7. Only for approved edits follow the write contract in `testy-case-contract`. Re-read each case with `testy_case_get`; if the reviewed version or text changed, stop and obtain a new selection against the updated preview. Build `testy_case_update` from the fresh case and only the selected changes, with its `expected_version`. Use `patch` for case fields and targeted `patch.step_patches` for steps. Preserve IDs, attachments and every unselected value, even in the same field. Verify with `testy_case_get` and report confirmed changes and versions. Stop on the first failure or unverified result; report partial completion, never retry.
+8. Never change comments, labels, attributes, attachments or plan status through this selection. Closing a review requires a separate explicit request to `testy-review-finish`.
+
+### Selection
+
+This interaction and write boundary applies even with external rules. Only concrete, independently applicable body edits with an exact preview are selectable. Questions, destructive operations and changes outside the agreed scope need separate decisions.
+
+- No applicable edits: finish without a menu. With no findings say «Правки не требуются». For `access=read` or an explicit report-only request, show suggestions without a menu or writes. Explain read mode with `TESTY_MCP_ACCESS`.
+- With edits, write access and a native multi-select tool available, **call** the host's native checkbox tool after the visible report and before the final answer, even for one edit. In OMP call `functions.ask` with one `html` argument as below. This is a tool payload, never chat output. Use one unchecked checkbox per edit in report order, the same `name`, unique values and the exact numbered Russian titles from the report. Escape dynamic HTML. No buttons, defaults, radio groups, Markdown checklists or `multi` flag. Keep all choices together where supported.
+
+```json
+{"html":"<form><fieldset><legend>Какие правки применить в Testy?</legend><label><input type='checkbox' name='fixes' value='1'>1. Шаг 2: указать имя записи в результате</label><label><input type='checkbox' name='fixes' value='2'>2. Название: убрать повтор</label></fieldset></form>"}
+```
+
+- Wait for submission. Once submitted, consume that result without reopening the menu. `{"fixes":["2"]}` approves only the title in this example. For a single checkbox accept its submitted value as a scalar. Cancellation, timeout, failure, missing or empty selection or an unknown value authorizes **no writes**. Never infer consent from free text, an earlier batch, or a request to review. If the host limits options, collect all batches before writing; cancellation aborts the whole selection.
+- Only when the client lacks native multi-select, ask «Какие правки применить в Testy? Напишите номера через запятую или „нет“» and stop until an explicit, unambiguous reply. Do not simulate a menu or use this fallback after cancellation.
+- A requested revision needs a new preview and selection. Leave unchecked edits alone; don't repeat them or treat silence as a waiver. Respect explicit waivers unless new evidence emerges or the user asks.
 
 When reporting a manual testcase link, build it from the resolved IDs and the configured instance: `<base_url>/projects/<project_id>/plans/<plan_id>?test=<plan_test_id>`, where `base_url` comes from `testy_config` and `project_id`/`plan_id` come from the selected record bundle — never from a fixed project number. When `base_url` is `null`, print the path alone (`/projects/<project_id>/plans/<plan_id>?test=<plan_test_id>`). Never present `/cases/<case_id>/` as the user-facing link; `/api/v2/cases/<case_id>/` is API-only.
 
 ## Output
 
-Report in Russian. Use the exact report layout defined by the resolved review standard, including the case labels, plan comparison, analog comparison, findings, the conclusion, and the interactive fix-selection prompt. If the resolved standard omits a layout, use the bundled `references/review_standard.md` layout. Do not add a service preamble. After applying fixes, report changed steps and fields in the structured blocks defined by the resolved standard: bold step or case heading, inline-code field labels, a `Почему:` line above every changed field explaining the change in practical product terms, fenced `diff` blocks with removed and added lines visually highlighted, and fenced `text` blocks for unchanged fields of a shown step.
+Report in Russian, in plain language without a service preamble. Use the resolved layout (if absent, use only the layout in `references/review_standard.md`). Lead with readiness and what blocks the check; distinguish optional wording changes in words, not priority codes. Give each edit one numbered action title, location, practical reason and exact replacement. Keep bold object headings, inline-code field labels, `Почему:` above changed values, fenced `text` proposals and verified `diff` results. The actual choice is a tool call, not a report section.
 
 ## Rules
 
-- Never assume or hardcode a consumer rules path; use `rules_root` only when the request supplies it. A supplied directory that is missing, unreadable, or lacks a non-empty `review_standard.md` is an error: report it and stop. Do not merge external rules with the bundled files.
-- Do not modify Testy records before the user explicitly selects fixes; apply only selected body edits through `testy_case_update`. Labels are reported read-only, and the review closure belongs to `testy-review-finish`.
-- Keep proposed case text in bold-headed fenced `text` blocks and applied changes in bold-headed fenced `diff`/`text` blocks per the resolved standard; never render a step's proposed or changed text only as inline prose.
-- Put a plain-Russian `Почему:` line above every changed field in both the proposed blocks and the applied `diff` blocks: explain why the change is needed through practical product behavior, not abstract quality wording or a copy of `Проблема`.
-- Treat a finding the user declines or leaves unselected as an owner decision: record it once as waived, do not repeat it, and do not block review closure solely because it remains open.
-- For a multi-case fix sequence, stop after the first failed write and report the confirmed partial completion; never retry automatically.
-- If the live bundle or another required MCP call fails, report the exact error and stop; never substitute a snapshot or another transport.
+- Never assume a consumer rules path. If a supplied `rules_root` is unreadable or lacks a non-empty `review_standard.md`, report it and stop. Do not merge review criteria.
+- If a required MCP call fails, report the exact error and stop. Never substitute a snapshot or another transport.
 ## Related Sources
 
 - caller-supplied `rules_root` — optional external `review_standard.md` and `calibration.md`; replaces the bundled references for that review

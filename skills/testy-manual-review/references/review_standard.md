@@ -81,8 +81,8 @@ This standard is general. Apply local conventions only when they are confirmed b
 31. Classify repeated navigation, search, or item-selection setup followed by a different action or outcome as shared preparation, not a duplicate. Report it as `P2` only when the repetition creates a concrete maintenance risk and a reusable precondition or step is available in Testy.
     - When one case copies whole step blocks from another case verbatim — the same step texts and the same attachments — report `P2` with a proposal to shorten the copy to the unique part.
     - If the copy was not adapted to the target entity or page — for example an expected result mentions an entity of another series — report `P1`, not `P2`: the case text misleads the executor.
-32. For every reviewed case, report `Duplicate assessment: scope | compared case IDs | conclusion | evidence`. If the current Testy bundle cannot be loaded, report the exact error and stop the review. A snapshot is not current data.
-33. Compare the target with analogous cases outside the plan for coverage uniformity, not duplication. Analogous cases are derived only from the current case, retrieved cases, the explicitly supplied scope, or accessible project instructions; compare only cases actually found and only on confirmed behavior. Report series-wide inconsistencies as `P2` findings with a proposal to fix the whole series uniformly, and render the result in the dedicated «Сравнение с аналогами» section. Do not claim project-wide coverage when the retrieved data is incomplete.
+32. Give scope, compared case IDs, duplicate verdict and evidence once in one concise comparison. If the live bundle fails, report the exact error and stop. A snapshot is not current data.
+33. Compare the target with analogous cases outside the plan for coverage uniformity, not duplication. Analogous cases are derived only from the current case, retrieved cases, the explicitly supplied scope, or accessible project instructions; compare only cases actually found and only on confirmed behavior. Report series-wide inconsistencies as `P2` findings with a proposal to fix the whole series uniformly, and render the result in the «Сравнение» section. Do not claim project-wide coverage when the retrieved data is incomplete.
     A series is consistent only when all of the following hold; every deviation is series drift and must be reported:
     - the same title template: identical wording pattern, punctuation, and entity slot;
     - the same step structure: the same number of steps, the same step names, the same order;
@@ -98,13 +98,10 @@ This standard is general. Apply local conventions only when they are confirmed b
 36. Use `P0` when the case cannot be executed or its expected behavior cannot be determined; use `P1` for material ambiguity, contradiction, non-repeatability, or a material coverage gap in an applicable technique; use `P2` for clarity, naming, or maintainability improvements that do not prevent execution.
 37. Use `Вопрос` rather than a defect when the current case body and its comments or history provide conflicting authoritative intent.
 38. Do not change Testy cases, comments, labels, or attachments while reviewing unless the user explicitly authorizes the change.
-39. Deliver review findings as an interactive fix list: every finding becomes a fix item numbered `F1`, `F2`, … carrying its severity, location (`Где`), concrete correction (`Что исправить`), type (`Тип`: правка кейса, правка серии, вопрос владельцу), and, when the finding changes case or step text, the proposed text block defined in rule 42b. Follow the fix list with an interactive multi-select prompt (up to 5 options per prompt; split larger lists into several prompts or instruct a text reply in the `F1, F3` format). Selecting an item in the prompt is the user's explicit authorization to apply that fix to Testy objects (rule 38).
-40. Accept user comments to fix items as text messages in the `Fn: <комментарий>` format; a comment overrides the item's default correction, an item without a comment is fixed exactly as written.
-41. A selected «Вопрос» item is filed as an owner question on the plan-test record (comment), never as a silent rewrite of expectations. A series fix touching cases outside the reviewed plan requires an explicit user decision on scope before any write.
-42. Before writing to Testy, present the exact before/after text of every affected field. Apply via `testy_case_update` (send the changed fields as `patch` with the current `expected_version` read just before the call), preserving step ids and attachments; verify each case with a GET and report the resulting case versions.
-42a. When the owner declines a finding, leaves a fix unselected, or explicitly waives a review requirement, treat it as an informed owner decision. Record it once as an accepted risk or waiver in the review result, and do not repeat the same finding, re-open it, or block review closure solely because it remains open. Re-raise it only when new evidence changes the finding or the owner asks for it.
-42b. A finding that changes case or step text carries a proposed text block, preceded by the label line `Предлагаемый текст:`. Each affected step is rendered in case order as a bold standalone heading line `**Шаг <N> — <название шага>**` (`N` is the step's 1-based position in the case), followed by one inline-code label line per field — `` `Сценарий:` `` and `` `Ожидаемый результат:` `` — and under each label a fenced `text` code block with the full proposed field value; include both step fields even when only one changed. A finding that changes case-level fields shows each affected case as a bold standalone heading `**Кейс TC-<id>**`, then the inline-code labels `` `Название кейса:` ``, `` `Подготовка:` ``, `` `Описание:` `` for the changed fields, each followed by a fenced `text` block with its full value. Immediately above every fenced block whose field text changes, put a `Почему:` line on one line with its label — `` `Почему:` <объяснение> `` — explaining in plain Russian why the change is needed. Explain through practical product behavior: what a tester or user would see or do wrong with the old text (a placeholder that will not substitute, an action impossible for one filter block, two checks hidden in one paragraph). Keep it one or two sentences, do not restate the new wording, do not repeat the finding's `Проблема` verbatim, and do not use abstract quality jargon alone («для читаемости», «соответствие стандарту»). A field shown unchanged has no `Почему:` line. Do not put attributes, labels, or ids other than the heading inside the block. A finding without text changes (`Вопрос`, coverage only) and a finding touching only attributes have no block. The fenced blocks are the only place in the finding where proposed wording is reproduced; `Что исправить` explains the change without repeating it.
-42c. After applying selected fixes, report every changed step and case field in the same structure: a bold standalone heading (`**Шаг <N> — <название шага>**` or `**Кейс TC-<id>**`), then for each field of that object an inline-code label line (`Сценарий:`, `Ожидаемый результат:`, `Название кейса:`, `Подготовка:`, `Описание:`). A changed field gets a fenced `diff` code block (language `diff`) with the original full line prefixed `- ` and the new full line prefixed `+ `, so the chat renderer visually highlights removed and added lines; an unchanged field of a shown step gets a fenced `text` block with its current value, so the complete step stays visible. Immediately above every `diff` block put the same `Почему:` line as in rule 42b — plain Russian, through practical product behavior, why the change was made; unchanged fields have no `Почему:` line. Each changed step gets its own heading; case-level fields of one case share one heading. Keep field text exactly as it appears in Testy inside the code blocks: do not add marker symbols, brackets, or other markup — the `-`/`+` prefixes and renderer colouring are the highlight. Before the first block add one line stating that `-` lines are the original text and `+` lines are the result. Report the verified case version next to each case.
+39. Separate independent edits, even within a step. Give each a continuous number and a short action title naming the location. Use those exact titles in the native checkbox call required by `SKILL.md` → Selection, immediately after the visible report. Severity codes are internal only.
+40. State the problem and its practical effect once in `Почему:`. Quote the current value and show the full replacement before selection. Show a shared unchanged step field just once for context. Do not invent missing behavior: ask the owner instead.
+41. A question is not an edit or permission to post a comment. A series change requires explicit scope and a preview for every affected case. Respect a deliberate waiver; skipping the menu does not waive anything.
+42. Apply only approved edits under the skill's write contract. Report verified results as shown below, not another review.
 
 ### Case integrity and unified vocabulary
 
@@ -129,103 +126,63 @@ This standard is general. Apply local conventions only when they are confirmed b
 
 ## Review Output Format
 
-The review is written in plain Russian, avoids anglicisms, and follows this layout. The outer fence below marks the document boundaries only: the agent copies the content between the fences into the user response, never the fences themselves.
+The owner must see the complete report in the current chat, including requests received by handoff or agent mail from another chat. When selection applies, send the report as a visible intermediate message and immediately call the native menu here (OMP: `functions.ask`) in the same turn. Never substitute a `/tmp` file, a mail-only response or `NO_REPLY` for delivery in this chat.
+
+Start with the linked case, its purpose and a one-sentence verdict on execution and automation. Name the most consequential gap first. Use «Мешает проверке» for blockers and material risks (explain the difference), «Нужно уточнить» for unresolved questions, «Можно улучшить текст» for optional changes. Omit empty sections. With no findings write «Правки не требуются». Keep actual labels, scope, duplicate evidence and analog search compact at the end. No repeated summary, priority codes, tables or selection instructions in the report.
+
+Example with two proposed edits (use the actual link from the skill and the real data):
 
 ````markdown
-# Ревью кейса TC-<id> — «<название кейса>»
+# TC-7. Создание записи записи
 
-## Что проверяет кейс
-<одна-две фразы>
+Пока рано автоматизировать: шаг 2 не позволяет отличить новую запись от старой.
 
-## Пометки кейса
-- <пометка>
+## Мешает проверке
 
-## Сравнение с другими кейсами
-<читаемый вердикт>
-
-**Сводка сравнения**
-
-**Область:** <одна запись/явно выбранный набор кейсов>
-**Сравнены:** TC-<id>, ...
-**Вывод:** <дубль / частичное пересечение / дублей нет>
-**Основание:** <краткие различия или совпадения условий, действий и результата>
-
-## Сравнение с аналогами
-<читаемый результат поиска аналогов>
-
-## Что хорошо
-- <сильная сторона>
-
-## Правки качества
-
-**[F1] P1 — <краткая суть проблемы>**
-
-**Где:** <кейс, шаг, поле>
-**Проблема:** <почему текущее состояние неоднозначно или что не проверяется>
-**Что исправить:** <конкретные изменения одним предложением; альтернативы через «; или»>
-**Тип:** <правка кейса | правка серии | вопрос владельцу>
-
-**Предлагаемый текст:**
-
-**Шаг <N> — <название шага>**
+**1. Шаг 2: указать имя записи в результате**
 
 `Сценарий:`
-`Почему:` <простыми словами, что в продукте пойдёт не так со старым текстом>
 ```text
-<полный текст сценария>
+Нажать «Сохранить»
 ```
 
 `Ожидаемый результат:`
-`Почему:` <простыми словами, что в продукте пойдёт не так со старым текстом>
+`Почему:` Сейчас сказано «Запись есть в списке». Старая строка тоже подходит, даже если новая запись не сохранилась.
 ```text
-<полный текст ожидаемого результата>
+В списке появилась запись с именем, введённым на шаге 1
 ```
 
----
+## Можно улучшить текст
 
-**[F2] P2 — <краткая суть проблемы>**
+**2. Название: убрать повтор**
 
-**Где:** <кейс, шаг, поле>
-**Проблема:** <влияние на читаемость или сопровождение>
-**Что исправить:** <конкретное изменение>
-**Тип:** <правка кейса | правка серии | вопрос владельцу>
+`Название кейса:`
+`Почему:` В названии «Создание записи записи» последнее слово повторяется. На выполнение это не влияет.
+```text
+Создание записи
+```
 
-## Итог
-<готов / готов после правок / не готов и необходимые решения>
+## Сравнение
 
-## Выбор правок
-<одна короткая строка: отметить пункты для применения; комментарий — текстом в формате `Fn: текст`>
+В плане 12 сравнил с TC-8: там редактируют существующую запись, поэтому дубля нет.
+За пределами плана по запросу «Создание записи» аналогов не нашёл.
+Пометки: new
 ````
 
-Render rules, no alternatives:
+Send this message before the native call in `SKILL.md` → Selection. Use whole-line bold titles and inline-code field labels. For long originals use a separate fenced `text` block instead of the inline quote. For a changed step show both fields; omit `Почему:` on unchanged fields. Keep bullets and line breaks inside values.
 
-- Start the response directly with `# Ревью кейса...`, without a service preamble or a horizontal rule.
-- Use only `#` and `##` headings; never `###` or deeper levels.
-- Render every finding as a paragraph block, never as a markdown list item: a bold standalone header line `**[F<n>] P<n> — <суть>**`, then inline field lines — the label and the value on the same line: `**Где:** <кейс, шаг, поле>`, `**Проблема:** <...>`, `**Что исправить:** <...>`, `**Тип:** <...>`; no bullet markers, no line break after the label.
-- In the delivered response, render each field label as inline code so the terminal colors it with its code color: `` `Где:` <значение> `` — label and value on the same line. Do not use `**` markers for labels: narrow-terminal renderers do not consume inline bold and print the asterisks literally. Finding headers, step headings (`**Шаг <N> — <название шага>**`), and case headings (`**Кейс TC-<id>**`) stay whole-line bold. Render `Предлагаемый текст:`, `Почему:`, `Сценарий:`, `Ожидаемый результат:`, `Название кейса:`, `Подготовка:`, `Описание:` as inline-code label lines above their code blocks; keep `Почему:` and its explanation on the same line.
-- Every finding that changes case or step text includes the proposed text blocks from rule 42b: the bold step heading, one inline-code label per field, a `Почему:` line above each changed field, and the fenced `text` block with the full field value, never a prose paragraph. Do not put the proposed wording inline in `Что исправить` instead of the blocks.
-- After applying selected fixes, report each changed object with the structure from rule 42c: bold step or case heading, inline-code field labels, a `Почему:` line above every `diff` block, fenced `diff` blocks for changed fields (`-` lines original, `+` lines result), and fenced `text` blocks for unchanged fields of a shown step. No marker symbols or brackets inside the lines. Name the verified case version.
-- Put exactly one blank line between findings and between a finding and the next heading.
-- Separate consecutive findings with a horizontal rule `---` on its own line, one blank line before and after it (the blank lines prevent setext-heading interpretation). This is the only allowed use of `---` in the document.
-- Show severity as plain text inside the bold header (`[F1] P1`, `[F2] P2`, `[F3] Вопрос`). No LaTeX color macros, HTML, ANSI, or other color constructs; the inline-code color for field labels above is the only allowed color construct.
-- Do not use dash bullets anywhere in findings. The only allowed bullet lists are `## Что хорошо` and `## Пометки кейса`. Keep `Что исправить` as one flowing sentence; join alternatives with «; или».
-- `## Пометки кейса` lists the actual labels exactly as stored, one per line; with no labels write `Пометок нет` instead of a bullet. Do not assess these labels or propose changes to them.
-- Do not use tables and do not wrap the whole response in a code fence: both render poorly in a narrow terminal. Fenced `text` blocks for proposed text and fenced `diff` blocks for applied changes (rules 42b–42c) are required and are not an exception to that rule.
-- Number `F<n>` continuously across categories; omit a category that has no findings.
-- Distribute findings by subject, not by severity: a `Вопрос` about behavior or coverage goes into `## Правки качества`, a text question into `## Правки текста и оформления`; do not create per-severity subheadings.
-- With no findings, output `## Правки не требуются`, then `## Итог`, and do not output `## Выбор правок`.
-- With findings, end the document with `## Выбор правок` holding one short line about the selection semantics; then follow the document with the interactive multi-select prompt via the `ask` tool (`multi: true`), one option per finding, at most 5 options per prompt (split larger lists into several prompts or instruct a text reply in the `F1, F3` format). The prompt is mandatory: never deliver findings as a plain-text list only.
+After verification, show only the selected changes with the actual version. Prefix every original line with `- ` and every resulting line with `+ ` in fenced `diff` blocks. Keep unchanged step fields in fenced `text` blocks. Example for selection 2 alone:
 
-Format rules:
+````markdown
+**TC-7, версия 6. Название**
 
-- Every finding header is bold and starts with its identifier and severity (`[F<n>] P0`, `[F<n>] P1`, `[F<n>] P2`, or `[F<n>] Вопрос`) followed by a dash and a short essence.
-- Each finding carries severity, location (`Где`), impact (`Проблема`), a concrete correction (`Что исправить`), and type (`Тип`).
-- Selecting an item in the interactive prompt is the user's explicit authorization to apply that fix (rule 38); comments arrive as text in the `Fn: <комментарий>` format and override the item's default correction; unmarked items are left untouched.
-- Quoted step text is split into readable lines: enumerated expected results and multi-sentence outcomes are rendered item by item, not as one long paragraph.
-- Avoid anglicisms in findings: «общая подготовка» instead of `shared preparation`, «пометка» instead of label, «раздел» instead of suite, «вложение» instead of attachment.
-- The duplicate verdict appears in «Сравнение с другими кейсами» in readable form; the structured block required by rule 32 is kept in addition.
-- The analogous-cases comparison appears in «Сравнение с аналогами» in readable form, including the search key used to find the analogs and any series-wide inconsistencies raised as `P2` findings.
-- The conclusion states readiness for automation and lists the decisions required before automation.
+`Название кейса:`
+`Почему:` Убрал повтор слова «записи».
+```diff
+- Создание записи записи
++ Создание записи
+```
+````
 
 ## Boundaries
 
@@ -239,9 +196,7 @@ Preferred: a single-action case stores the action in the case-level `Scenario` f
 
 Preferred: enumerated expected results use one bullet item per line — «- Первый вариант\n- Второй вариант».
 
-Preferred: a fix that changes a step shows a bold heading `**Шаг <N> — <название шага>**`, then inline-code labels `Сценарий:` and `Ожидаемый результат:`, each with a `Почему:` line above a fenced `text` block carrying the full field value; an unchanged field is shown without `Почему:`.
 
-Preferred: after applying fixes, the same step uses the bold heading and field labels, with a `Почему:` line above every fenced `diff` block (`-` original, `+` result) for changed fields and fenced `text` blocks for unchanged fields, clean Testy text without extra marker symbols.
 
 Anti-example: the expected result states «Работает корректно».
 

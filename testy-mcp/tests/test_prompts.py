@@ -23,7 +23,7 @@ def test_prompts_over_stdio_without_setup(tmp_path, profile, access):
             assert handshake.capabilities.prompts is not None
             prompts = (await session.list_prompts()).prompts
             names = [p.name for p in prompts]
-            assert names == ['testy-onboarding', 'testy-admin']
+            assert names == ['testy-onboarding', 'testy-admin', 'testy-manual-review']
             for prompt in prompts:
                 for label in [prompt.title, prompt.description, *(arg.description for arg in prompt.arguments or [])]:
                     assert re.search('[А-Яа-яЁё]', label)
@@ -39,8 +39,18 @@ def test_prompts_over_stdio_without_setup(tmp_path, profile, access):
                     assert text.index('testy_config') < text.index('first_message') < text.index('testy_overview')
                     assert all(marker in text for marker in ('дословно', 'help', 'TESTY_MCP_ACCESS', 'добавь аккаунт Testy'))
                     assert all(marker in text for marker in ('overview.skills', 'overview.examples', 'testy_case_update', 'testy_admin'))
-                else:
+                elif prompt.name == 'testy-admin':
                     assert all(marker in text for marker in ('testy_admin', 'browser_url', 'how', 'одноразовая', 'действует', 'Не вводи'))
+                else:
+                    assert text.index('testy_config') < text.index('testy_review_bundle') < text.index('видимый отчёт')
+                    assert all(marker in text for marker in ('в текущем чате', 'handoff', 'agent mail', 'NO_REPLY'))
+                    assert text.index('access=read') < text.index('functions.ask') < text.index('testy_case_update')
+                    assert all(marker in text for marker in ('testy-manual-review', 'пустой', 'Отмена', 'только выбранные', 'статус'))
+                    assert '<input type="checkbox" name="fixes"' in text and 'checked' not in text
+                    task = 'Проверь запись 20271 в плане'
+                    review = await session.get_prompt(prompt.name, {'task': task})
+                    assert review.messages[0].content.text == f'{text}\nЦель пользователя: {task}'
+                    assert (await session.get_prompt(prompt.name)).messages[0].content.text == text
             with pytest.raises(MCPError) as error:
                 await session.get_prompt('unknown')
             assert error.value.code == types.INVALID_PARAMS and 'не найден' in error.value.message
