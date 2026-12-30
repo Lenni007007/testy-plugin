@@ -98,11 +98,13 @@ This standard is general. Apply local conventions only when they are confirmed b
 36. Use `P0` when the case cannot be executed or its expected behavior cannot be determined; use `P1` for material ambiguity, contradiction, non-repeatability, or a material coverage gap in an applicable technique; use `P2` for clarity, naming, or maintainability improvements that do not prevent execution.
 37. Use `Вопрос` rather than a defect when the current case body and its comments or history provide conflicting authoritative intent.
 38. Do not change Testy cases, comments, labels, or attachments while reviewing unless the user explicitly authorizes the change.
-39. Deliver review findings as an interactive fix list: every finding becomes a fix item numbered `F1`, `F2`, … carrying its severity, location (`Где`), concrete correction (`Что исправить`), and type (`Тип`: правка кейса, правка серии, вопрос владельцу). Follow the fix list with an interactive multi-select prompt (up to 5 options per prompt; split larger lists into several prompts or instruct a text reply in the `F1, F3` format). Selecting an item in the prompt is the user's explicit authorization to apply that fix to Testy objects (rule 38).
+39. Deliver review findings as an interactive fix list: every finding becomes a fix item numbered `F1`, `F2`, … carrying its severity, location (`Где`), concrete correction (`Что исправить`), type (`Тип`: правка кейса, правка серии, вопрос владельцу), and, when the finding changes case or step text, the proposed text block defined in rule 42b. Follow the fix list with an interactive multi-select prompt (up to 5 options per prompt; split larger lists into several prompts or instruct a text reply in the `F1, F3` format). Selecting an item in the prompt is the user's explicit authorization to apply that fix to Testy objects (rule 38).
 40. Accept user comments to fix items as text messages in the `Fn: <комментарий>` format; a comment overrides the item's default correction, an item without a comment is fixed exactly as written.
 41. A selected «Вопрос» item is filed as an owner question on the plan-test record (comment), never as a silent rewrite of expectations. A series fix touching cases outside the reviewed plan requires an explicit user decision on scope before any write.
 42. Before writing to Testy, present the exact before/after text of every affected field. Apply via `testy_case_update` (send the changed fields as `patch` with the current `expected_version` read just before the call), preserving step ids and attachments; verify each case with a GET and report the resulting case versions.
 42a. When the owner declines a finding, leaves a fix unselected, or explicitly waives a review requirement, treat it as an informed owner decision. Record it once as an accepted risk or waiver in the review result, and do not repeat the same finding, re-open it, or block review closure solely because it remains open. Re-raise it only when new evidence changes the finding or the owner asks for it.
+42b. A finding that changes case or step text carries a proposed text block: a fenced code block with language `text`, preceded by the label line `Предлагаемый текст:`. Each affected step gets its own block in case order. The block starts with `Шаг <N> — <название шага>` (`N` is the step's 1-based position in the case), then `Сценарий:` and `Ожидаемый результат:` on their own lines with the full field values; include both fields even when only one changed. A finding that changes case-level fields shows one block per affected case, starting with `Кейс TC-<id>` and then `Название кейса:`, `Подготовка:`, `Описание:` for the changed fields with their full values. Do not put attributes, labels, or ids other than that header inside the block. A finding without text changes (`Вопрос`, coverage only) and a finding touching only attributes have no block. The fenced block is the only place in the finding where proposed wording is reproduced; `Что исправить` explains the change without repeating it.
+42c. After applying selected fixes, report every changed step and case field in the same fenced `text` blocks with `Было` and `Стало` sections, each repeating the full field values under the same object header (`Шаг <N> — <название шага>` or `Кейс TC-<id>`). Highlight changed fragments inside the block: wrap added or replaced text with `⟦…⟧` in `Стало` and removed or replaced text with `⟪…⟫` in `Было`, leaving unchanged text plain. Punctuation-only changes are marked the same way (`⟪.⟫`, `⟦,⟧`). Put each changed step in its own block; before the first block add one line stating that changed fragments are marked `⟦…⟧` (added or replaced) and `⟪…⟫` (removed or replaced). Report the resulting case version next to each case.
 
 ### Case integrity and unified vocabulary
 
@@ -129,7 +131,7 @@ This standard is general. Apply local conventions only when they are confirmed b
 
 The review is written in plain Russian, avoids anglicisms, and follows this layout. The outer fence below marks the document boundaries only: the agent copies the content between the fences into the user response, never the fences themselves.
 
-```markdown
+````markdown
 # Ревью кейса TC-<id> — «<название кейса>»
 
 ## Что проверяет кейс
@@ -163,6 +165,13 @@ The review is written in plain Russian, avoids anglicisms, and follows this layo
 **Что исправить:** <конкретные изменения одним предложением; альтернативы через «; или»>
 **Тип:** <правка кейса | правка серии | вопрос владельцу>
 
+**Предлагаемый текст:**
+```text
+Шаг <N> — <название шага>
+Сценарий: <полный текст сценария>
+Ожидаемый результат: <полный текст ожидаемого результата>
+```
+
 ---
 
 **[F2] P2 — <краткая суть проблемы>**
@@ -177,20 +186,22 @@ The review is written in plain Russian, avoids anglicisms, and follows this layo
 
 ## Выбор правок
 <одна короткая строка: отметить пункты для применения; комментарий — текстом в формате `Fn: текст`>
-```
+````
 
 Render rules, no alternatives:
 
 - Start the response directly with `# Ревью кейса...`, without a service preamble or a horizontal rule.
 - Use only `#` and `##` headings; never `###` or deeper levels.
 - Render every finding as a paragraph block, never as a markdown list item: a bold standalone header line `**[F<n>] P<n> — <суть>**`, then inline field lines — the label and the value on the same line: `**Где:** <кейс, шаг, поле>`, `**Проблема:** <...>`, `**Что исправить:** <...>`, `**Тип:** <...>`; no bullet markers, no line break after the label.
-- In the delivered response, render each field label as inline code so the terminal colors it with its code color: `` `Где:` <значение> `` — label and value on the same line. Do not use `**` markers for labels: narrow-terminal renderers do not consume inline bold and print the asterisks literally. Finding headers stay whole-line bold.
+- In the delivered response, render each field label as inline code so the terminal colors it with its code color: `` `Где:` <значение> `` — label and value on the same line. Do not use `**` markers for labels: narrow-terminal renderers do not consume inline bold and print the asterisks literally. Finding headers stay whole-line bold. Render `Предлагаемый текст:` the same way, with its fenced `text` block on the following lines.
+- Every finding that changes case or step text includes the proposed text block from rule 42b: the fenced `text` block puts the proposed step or case field into a separate code container with the step name and full field text, never a prose paragraph. Do not put the proposed wording inline in `Что исправить` instead of the block.
+- After applying selected fixes, report each changed object with the `Было`/`Стало` fenced `text` blocks from rule 42c, marking changed fragments `⟦…⟧` and `⟪…⟫` and naming the verified case version.
 - Put exactly one blank line between findings and between a finding and the next heading.
 - Separate consecutive findings with a horizontal rule `---` on its own line, one blank line before and after it (the blank lines prevent setext-heading interpretation). This is the only allowed use of `---` in the document.
 - Show severity as plain text inside the bold header (`[F1] P1`, `[F2] P2`, `[F3] Вопрос`). No LaTeX color macros, HTML, ANSI, or other color constructs; the inline-code color for field labels above is the only allowed color construct.
 - Do not use dash bullets anywhere in findings. The only allowed bullet lists are `## Что хорошо` and `## Пометки кейса`. Keep `Что исправить` as one flowing sentence; join alternatives with «; или».
 - `## Пометки кейса` lists the actual labels exactly as stored, one per line; with no labels write `Пометок нет` instead of a bullet. Do not assess these labels or propose changes to them.
-- Do not use tables and do not wrap the whole response in a code fence: both render poorly in a narrow terminal.
+- Do not use tables and do not wrap the whole response in a code fence: both render poorly in a narrow terminal. Fenced `text` blocks for proposed and applied text (rules 42b–42c) are required and are not an exception to that rule.
 - Number `F<n>` continuously across categories; omit a category that has no findings.
 - Distribute findings by subject, not by severity: a `Вопрос` about behavior or coverage goes into `## Правки качества`, a text question into `## Правки текста и оформления`; do not create per-severity subheadings.
 - With no findings, output `## Правки не требуются`, then `## Итог`, and do not output `## Выбор правок`.
@@ -218,6 +229,10 @@ Preferred: the expected result states a concrete observable outcome, e.g. «По
 Preferred: a single-action case stores the action in the case-level `Scenario` field and the outcome in `Expected`.
 
 Preferred: enumerated expected results use one bullet item per line — «- Первый вариант\n- Второй вариант».
+
+Preferred: a fix that changes a step shows the proposed step as a fenced `text` block headed `Шаг <N> — <название шага>`, with `Сценарий:` and `Ожидаемый результат:` full lines.
+
+Preferred: after applying fixes, the same step is repeated in a fenced `text` block with `Было` and `Стало`, unchanged text plain and changed fragments marked `⟦…⟧` / `⟪…⟫`.
 
 Anti-example: the expected result states «Работает корректно».
 

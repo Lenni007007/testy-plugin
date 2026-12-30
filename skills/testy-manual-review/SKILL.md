@@ -54,8 +54,8 @@ Agent-side Testy access is this plugin only: never call Testy HTTP endpoints, ne
 3. Treat the current case body as the specification and history or plan-test comments as context; report a conflict between them as a question to the owner.
 4. Compare the target with every current direct case in the same Testy plan by default; use a suite or explicit case set only when the user defines that scope. Also find analogs outside the plan through project-wide case-name search using the `project_id` returned by `testy_review_bundle`; when the calibration applies, use its analog axes for the series comparison.
 5. Assess title and scope, preconditions and data, steps and expected results, repeatability and cleanup, and applicable test-design techniques. Report the case's actual labels as-is; do not inspect the automation codebase and do not propose metadata changes.
-6. Render the review in the mandatory layout, then deliver findings as an interactive fix list and collect the user's selection before any write.
-7. Before each write, perform a fresh read of the current case to obtain its `expected_version`; present the exact before/after text, update only selected fields through `testy_case_update`, preserve step ids and attachments, and verify each changed case with a GET.
+6. Render the review in the mandatory layout, including a proposed-text code block for every finding that changes case or step text, then deliver findings as an interactive fix list and collect the user's selection before any write.
+7. Before each write, perform a fresh read of the current case to obtain its `expected_version`; present the exact before/after text in the fenced `text` blocks, update only selected fields through `testy_case_update`, preserve step ids and attachments, verify each changed case with a GET, and report every applied change in the before/after blocks with changed fragments highlighted per the resolved standard.
 8. Closing the review itself — the project-resolved `manual_unreviewed` → `reviewed` transition and the plan-test status — belongs to the `testy-review-finish` skill and happens only on a separate request.
 9. When the bundle cannot be loaded, report the exact failure and stop: a locally saved case or snapshot is not a substitute for the live bundle, and no review may be built from one.
 
@@ -63,12 +63,13 @@ When reporting a manual testcase link, build it from the resolved IDs and the co
 
 ## Output
 
-Report in Russian. Use the exact report layout defined by the resolved review standard, including the case labels, plan comparison, analog comparison, findings, the conclusion, and the interactive fix-selection prompt. If the resolved standard omits a layout, use the bundled `references/review_standard.md` layout. Do not add a service preamble.
+Report in Russian. Use the exact report layout defined by the resolved review standard, including the case labels, plan comparison, analog comparison, findings, the conclusion, and the interactive fix-selection prompt. If the resolved standard omits a layout, use the bundled `references/review_standard.md` layout. Do not add a service preamble. After applying fixes, report changed steps and fields in the before/after fenced `text` blocks defined by the resolved standard, with changed fragments highlighted.
 
 ## Rules
 
 - Never assume or hardcode a consumer rules path; use `rules_root` only when the request supplies it. A supplied directory that is missing, unreadable, or lacks a non-empty `review_standard.md` is an error: report it and stop. Do not merge external rules with the bundled files.
 - Do not modify Testy records before the user explicitly selects fixes; apply only selected body edits through `testy_case_update`. Labels are reported read-only, and the review closure belongs to `testy-review-finish`.
+- Keep proposed and applied case text in fenced `text` code blocks per the resolved standard; never render a step's proposed or changed text only as inline prose.
 - Treat a finding the user declines or leaves unselected as an owner decision: record it once as waived, do not repeat it, and do not block review closure solely because it remains open.
 - For a multi-case fix sequence, stop after the first failed write and report the confirmed partial completion; never retry automatically.
 - If the live bundle or another required MCP call fails, report the exact error and stop; never substitute a snapshot or another transport.
