@@ -338,6 +338,11 @@ testy-mcp-server account rm qa --confirm qa
 даёт список доступных. Lifecycle-метки разрешаются семантически по полному словарю —
 ноль совпадений даёт `not_found`, несколько — `ambiguous`, first match не выбирается.
 
+При смене статуса результата можно выбрать только тесткейс (`apply_to_steps=false`)
+или тесткейс и все шаги (`true`). Без выбора сервер до записи возвращает
+`needs_confirmation`, а агент задаёт один вопрос. При отмене или пустом ответе
+записи не будет. Вместо `apply_to_steps` можно передать явные `steps_results`.
+
 Ответ любого инструмента — конверт `{ok, data, meta}`: читайте `structuredContent`
 результата MCP. Python-клиент `testy_mcp.TestyMcpClient` возвращает только `data`.
 
@@ -414,7 +419,7 @@ omp -p --auto-approve --cwd . '/skill:testy-create-skill <описание во�
 нормативные правила — в
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Текущий релиз: plugin version — `0.2.124`, package version — `0.2.77`.
+Текущий релиз: plugin version — `0.2.125`, package version — `0.2.78`.
 
 Выпуск: поднять патч плагина (и патч пакета с `uv.lock` для любых изменений в
 `testy-mcp/` вне тестов), добавить запись в `CHANGELOG.md`, пройти

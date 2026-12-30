@@ -52,9 +52,9 @@ The server owns the write: it re-reads the case, checks the `expected_version` y
 2. Fresh read the case with `testy_case_get`; record its `version` and its actual project label names.
 3. Label gate: use the server's project-scoped semantic resolution. The expected transition removes the resolved `manual_unreviewed` label and adds the resolved `reviewed` label; show the user every unrelated actual label and require explicit confirmation, and ask a separate question when the resolved `automation` label is present. Missing or ambiguous role resolution blocks before any write.
 4. Call `testy_case_tests(case_id)`. One record: use it. More than one: show the plans and ask. None: stop.
-5. Obtain explicit authorization for the three writes — labels, plan status, comment — before the first write.
+5. Obtain explicit authorization for labels, plan status and any comment before the first write. For a real write, preview `testy_plan_test_status_set` with `dry_run=true`. If it would write and the user hasn't specified the scope, ask once: «Проставить статус тесткейсу и всем шагам внутри?» Offer «Кейсу и всем шагам» (`apply_to_steps=true`), «Только тесткейсу» (`false`) and «Отмена». On cancellation or an empty answer stop before changing labels. Pass an explicit choice to both preview and write when already given. Never ask for a preview-only request.
 6. Call `testy_case_review_finish(case_id, expected_version=<version from step 2>, dry_run=true)`, then the same call without `dry_run`. When the user asked for a preview only, stop after `dry_run`.
-7. Call `testy_plan_test_status_set(plan_test_id, <status from the request>)`. On a `validation_error`, show the available statuses from the message and stop.
+7. Call `testy_plan_test_status_set` with the selected plan-test ID, requested status and `apply_to_steps` if chosen. If the preview returned `no_change` but the write now returns `needs_confirmation`, ask the question in step 5 before proceeding. On a `validation_error`, show the available statuses from the message and stop.
 8. When `--comment` was given, call `testy_comment_create(model="test", object_id=<plan_test_id>, content=<text>)`.
 9. Report and stop on the first error, naming which steps are verified and which are not (partial failure), with no automatic retry.
 

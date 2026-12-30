@@ -88,7 +88,11 @@ INSTRUCTIONS = (
     "expected case ID list and confirmation equal to the plan ID. "
     "Result statuses are written through the project's shared status dictionary: pass a project status name or "
     "number to testy_result_create, testy_result_update, or testy_plan_test_status_set, and an unknown status is "
-    "rejected with the list of available project statuses. Unsupported Testy operations are "
+    "rejected with the list of available project statuses. Never infer apply_to_steps. On needs_confirmation ask once: "
+    "«Проставить статус тесткейсу и всем шагам внутри?» Offer «Кейсу и всем шагам» (true), «Только тесткейсу» "
+    "(false), «Отмена». Use native single choice (OMP: functions.ask) with no preselected answer, or ask in chat "
+    "if unavailable. Repeat the same call with apply_to_steps only after a choice. Cancel or empty: stop. "
+    "Unsupported Testy operations are "
     "rejected rather than guessed. "
     "Output size: prefer the native MCP call over a host shell command for any list whose payload can "
     "exceed about 32 KB (page_size above roughly 20 on cases with long text); a host that mounts tools as "
@@ -257,6 +261,12 @@ def _schema(properties: dict[str, Any], required: list[str] | None = None) -> di
 
 
 ID = {"type": "integer", "minimum": 1}
+APPLY_TO_STEPS = {
+    "type": "boolean",
+    "description": "True for the case and all steps, false for the case only. Omit unless explicitly chosen. "
+    "Do not combine with steps_results. On needs_confirmation ask the returned question with its choices; "
+    "stop on cancellation or an empty answer.",
+}
 PAGE = {"type": "integer", "minimum": 1, "default": 1}
 PAGE_SIZE = {"type": "integer", "minimum": 1, "maximum": 200, "default": 100}
 VERSION = {"oneOf": [{"type": "string"}, {"type": "integer"}]}
@@ -1604,12 +1614,13 @@ def tool_definitions() -> tuple[types.Tool, ...]:
         ),
         _tool(
             "testy_result_create",
-            "Append a test result with optional per-step statuses to a plan-test record.",
+            "Append a result. Use explicit steps_results or apply_to_steps; never guess the user's choice.",
             _schema(
                 {
                     "plan_test_id": ID,
                     "status": {"type": ["string", "integer"]},
                     "comment": {"type": "string", "maxLength": 10000},
+                    "apply_to_steps": APPLY_TO_STEPS,
                     "steps_results": {
                         "type": "array",
                         "items": {
@@ -1631,10 +1642,11 @@ def tool_definitions() -> tuple[types.Tool, ...]:
         ),
         _tool(
             "testy_result_update",
-            "Update the status, comment, or step statuses of a test result.",
+            "Update a result. For patch.status use explicit patch.steps_results or apply_to_steps; never guess.",
             _schema(
                 {
                     "result_id": ID,
+                    "apply_to_steps": APPLY_TO_STEPS,
                     "patch": {
                         "type": "object",
                         "properties": {
@@ -1661,12 +1673,13 @@ def tool_definitions() -> tuple[types.Tool, ...]:
         ),
         _tool(
             "testy_plan_test_status_set",
-            "Set the current status of a plan-test record to a named project status.",
+            "Set a plan-test status. Omit apply_to_steps to request a choice before writing; dry_run never asks.",
             _schema(
                 {
                     "plan_test_id": ID,
                     "status": {"type": ["string", "integer"]},
                     "comment": {"type": "string", "maxLength": 10000},
+                    "apply_to_steps": APPLY_TO_STEPS,
                     "dry_run": {"type": "boolean"},
                 },
                 ["plan_test_id", "status"],
@@ -2681,25 +2694,11 @@ def build_server(
                     expected_version=arguments["expected_version"],
                     dry_run=arguments.get("dry_run", False),
                 ),
-                "testy_result_create": lambda: service.result_create(
-                    arguments["plan_test_id"],
-                    arguments["status"],
-                    comment=arguments.get("comment"),
-                    steps_results=arguments.get("steps_results"),
-                ),
+                "testy_result_create": lambda: service.result_create(**arguments),
                 "testy_result_get": lambda: service.result_get(arguments["result_id"]),
-                "testy_result_update": lambda: service.result_update(
-                    arguments["result_id"],
-                    arguments["patch"],
-                    expected_version=arguments.get("expected_version"),
-                ),
+                "testy_result_update": lambda: service.result_update(**arguments),
                 "testy_result_delete": lambda: service.result_delete(**arguments),
-                "testy_plan_test_status_set": lambda: service.plan_test_status_set(
-                    arguments["plan_test_id"],
-                    arguments["status"],
-                    comment=arguments.get("comment"),
-                    dry_run=arguments.get("dry_run", False),
-                ),
+                "testy_plan_test_status_set": lambda: service.plan_test_status_set(**arguments),
                 "testy_comment_get": lambda: service.comment_get(arguments["comment_id"]),
                 "testy_comment_create": lambda: service.comment_create(
                     arguments["model"], arguments["object_id"], arguments["content"]

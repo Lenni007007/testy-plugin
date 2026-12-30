@@ -626,7 +626,10 @@ class TestyService:
 
         if field == "steps_results":
             expected_pairs = {(int(item["step"]), int(item["status"])) for item in expected or []}
-            actual_pairs = {(int(item["step"]), int(item["status"])) for item in actual or []}
+            actual_pairs = {
+                (int(item["step"]), int(item["status"]) if item.get("status") is not None else None)
+                for item in actual or []
+            }
             return expected_pairs == actual_pairs
         return TestyService._same_field(field, expected, actual)
 
@@ -2813,22 +2816,59 @@ class TestyService:
                 item["deleted"] = True
         return result
 
+    @staticmethod
+    def _check_status_scope(operation: str, apply_to_steps: bool | None, explicit_steps: bool) -> None:
+        """Оставляет выбор пользователю: агент передаёт ответ отдельным вызовом."""
+
+        if explicit_steps and apply_to_steps is not None:
+            raise TestyError("validation_error", "Use either steps_results or apply_to_steps", operation=operation)
+        if not explicit_steps and apply_to_steps is None:
+            raise TestyError(
+                "needs_confirmation",
+                "Проставить статус тесткейсу и всем шагам внутри?",
+                operation=operation,
+                data={
+                    "status": "blocked",
+                    "choices": {"Кейсу и всем шагам": True, "Только тесткейсу": False},
+                    "argument": "apply_to_steps",
+                    "cancel": "Отмена или пустой ответ: не вызывайте инструмент повторно.",
+                },
+            )
+
+    def _case_step_statuses(self, target: dict[str, Any], status_id: int) -> list[dict[str, int]]:
+        """Для нового результата берёт реальные идентификаторы шагов, а не их номера."""
+
+        if not target.get("case"):
+            raise TestyError("upstream_error", "Testy did not identify the case", operation="plan_test_get")
+        case = self.case_get(int(target["case"]))
+        steps = case.get("steps")
+        if steps is None and case.get("is_steps") is False:
+            return []
+        if not isinstance(steps, list) or any(not isinstance(step, dict) or not step.get("id") for step in steps):
+            raise TestyError("upstream_error", "Testy did not return the case steps", operation="case_get")
+        return [{"step": int(step["id"]), "status": status_id} for step in steps]
+
     def result_create(
         self,
         plan_test_id: int,
-        status: str,
+        status: str | int,
         *,
         comment: str | None = None,
         steps_results: list[dict[str, Any]] | None = None,
+        apply_to_steps: bool | None = None,
     ) -> dict[str, Any]:
         """Добавляет результат выполнения и проверяет каноническую запись"""
 
         target = self.plan_test_get(plan_test_id)
         status_id, _ = self._resolve_status_id(int(target["project"]), status)
+        self._check_status_scope("result_create", apply_to_steps, steps_results is not None)
         payload: dict[str, Any] = {"status": status_id, "test": plan_test_id}
         if comment:
             payload["comment"] = comment[:10_000]
-        if steps_results is not None:
+        if apply_to_steps:
+            if steps := self._case_step_statuses(target, status_id):
+                payload["steps_results"] = steps
+        elif steps_results is not None:
             normalized_steps = []
             for item in steps_results:
                 if item.get("step") is None or item.get("status") is None:
@@ -2843,11 +2883,7 @@ class TestyService:
         result_id = created.get("id") if isinstance(created, dict) else None
         if not isinstance(result_id, int) or isinstance(result_id, bool) or result_id < 1:
             raise TestyError("upstream_error", "Testy returned an invalid result", operation="result_create")
-        requested: dict[str, Any] = {"id": result_id, "test": plan_test_id, "status": status_id}
-        if comment:
-            requested["comment"] = comment[:10_000]
-        if steps_results is not None:
-            requested["steps_results"] = normalized_steps
+        requested = {"id": result_id, **payload}
         after = self.result_get(result_id)
         verified = all(
             field in after and self._same_result_field(field, expected, _field_value(after, field))
@@ -2871,8 +2907,10 @@ class TestyService:
                 result["version"] = version
         return result
 
-    def result_update(self, result_id: int, patch: dict[str, Any], *, expected_version: Any = None) -> dict[str, Any]:
-        """Обновляет комментарий или шаговые результаты результата"""
+    def result_update(
+        self, result_id: int, patch: dict[str, Any], *, expected_version: Any = None, apply_to_steps: bool | None = None
+    ) -> dict[str, Any]:
+        """Обновляет статус, комментарий или результаты шагов."""
 
         unknown = set(patch) - RESULT_MUTABLE_FIELDS
         if unknown:
@@ -2888,6 +2926,24 @@ class TestyService:
             request_patch["status"] = self._resolve_status_id(
                 self._project(before.get("project")), request_patch["status"]
             )[0]
+            self._check_status_scope("result_update", apply_to_steps, patch.get("steps_results") is not None)
+            if "steps_results" in patch and patch["steps_results"] is None:
+                raise TestyError("validation_error", "Omit null steps_results when setting status", operation="result_update")
+            if apply_to_steps:
+                # Existing results belong to a specific revision; never substitute today's step IDs.
+                rows = before.get("steps_results")
+                if not rows:
+                    target = self.plan_test_get(int(before["test"]))
+                    if self._case_step_statuses(target, request_patch["status"]):
+                        raise TestyError(
+                            "validation_error", "The result has no step result IDs to update", operation="result_update"
+                        )
+                else:
+                    request_patch["steps_results"] = [
+                        {"step": row.get("step"), "status": request_patch["status"]} for row in rows
+                    ]
+        elif apply_to_steps is not None:
+            raise TestyError("validation_error", "apply_to_steps requires patch.status", operation="result_update")
         if "steps_results" in request_patch and request_patch["steps_results"] is not None:
             current_by_step = {
                 int(item["step"]): int(item["id"])
@@ -2941,6 +2997,7 @@ class TestyService:
         *,
         comment: str | None = None,
         dry_run: bool = False,
+        apply_to_steps: bool | None = None,
     ) -> dict[str, Any]:
         """Приводит текущий статус записи плана к заданному значению"""
 
@@ -2950,7 +3007,14 @@ class TestyService:
         latest = max(results, key=lambda item: int(item["id"])) if results else None
         result_id = int(latest["id"]) if latest is not None else None
         previous_status = int(latest["status"]) if latest is not None else None
-        if latest is not None and previous_status == status_id and comment is None:
+        unchanged = latest is not None and previous_status == status_id and comment is None
+        if unchanged and apply_to_steps:
+            rows = self.result_get(result_id).get("steps_results")
+            unchanged = (
+                all(row.get("status") == status_id for row in rows)
+                if rows else not self._case_step_statuses(target, status_id)
+            )
+        if unchanged:
             return {
                 "status": "no_change",
                 "plan_test_id": plan_test_id,
@@ -2970,15 +3034,17 @@ class TestyService:
                 "previous_status": previous_status,
                 "action": action,
             }
+        self._check_status_scope("plan_test_status_set", apply_to_steps, False)
         if latest is not None:
             patch: dict[str, Any] = {"status": status_id}
             if comment is not None:
                 patch["comment"] = comment
-            self.result_update(result_id, patch)
+            written = self.result_update(result_id, patch, apply_to_steps=apply_to_steps)
         else:
-            result_id = int(self.result_create(plan_test_id, status_id, comment=comment)["id"])
-        after = self.result_get(result_id)
-        if int(after["status"]) != status_id or (comment is not None and after.get("comment") != comment[:10_000]):
+            written = self.result_create(plan_test_id, status_id, comment=comment, apply_to_steps=apply_to_steps)
+            result_id = int(written["id"])
+        after = written["after"]
+        if written["verification_status"] != "verified" or (comment is not None and after.get("comment") != comment[:10_000]):
             observed_comment = after.get("comment")
             if isinstance(observed_comment, str):
                 observed_comment = observed_comment[:10_000]
@@ -2999,6 +3065,10 @@ class TestyService:
                 },
             )
         changed_fields = [field for field, changed in (("status", previous_status != status_id), ("comment", comment is not None)) if changed]
+        if apply_to_steps and (
+            "steps_results" in written.get("changed_fields", []) or (latest is None and after.get("steps_results"))
+        ):
+            changed_fields.append("steps_results")
         return {
             "status": "verified",
             "plan_test_id": plan_test_id,

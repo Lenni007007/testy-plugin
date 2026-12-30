@@ -5225,7 +5225,9 @@ class StatusSetClient:
     def request(self, method, path, *, json=None, operation, params=None):
         self.calls.append((method, operation))
         if operation == "plan_test_get":
-            return {"id": 9, "project": 13}
+            return {"id": 9, "project": 13, "case": 51}
+        if operation == "case_get":
+            return {"id": 51, "steps": [{"id": 17}, {"id": 23}]}
         if operation == "result_get":
             return dict(self.results[self._identifier(path)])
         if operation == "result_create":
@@ -5237,6 +5239,10 @@ class StatusSetClient:
                 "status": 2 if self.mismatch else json["status"],
                 "comment": json.get("comment"),
             }
+            if "steps_results" in json:
+                self.results[result_id]["steps_results"] = [
+                    {"id": index, **step} for index, step in enumerate(json["steps_results"], 71)
+                ]
             return {"id": result_id}
         if operation == "result_update":
             target = self.results[self._identifier(path)]
@@ -5253,11 +5259,86 @@ class StatusSetClient:
         raise AssertionError(f"unexpected paginate {operation}")
 
 
+@pytest.mark.parametrize("tool,arguments,existing", [
+    ("testy_result_create", {"plan_test_id": 9, "status": "Passed"}, False),
+    ("testy_result_update", {"result_id": 1, "patch": {"status": 1}, "expected_version": 3}, True),
+    ("testy_plan_test_status_set", {"plan_test_id": 9, "status": "Passed"}, False),
+    ("testy_plan_test_status_set", {"plan_test_id": 9, "status": "Passed"}, True),
+])
+@pytest.mark.parametrize("include_steps", [True, False])
+def test_status_scope_question_and_explicit_choice(tool, arguments, existing, include_steps):
+    steps = [{"id": 71, "step": 17, "status": 2}, {"id": 72, "step": 23, "status": None}]
+    result = {"id": 1, "test": 9, "project": 13, "version": 3, "status": 2, "steps_results": steps}
+    client = StatusSetClient([result] if existing else [])
+    server = server_module.build_server(lambda: service_module.TestyService(client))
+    question = invoke(server, tool, arguments).structured_content
+    assert question["code"] == "needs_confirmation"
+    assert question["message"].endswith("Проставить статус тесткейсу и всем шагам внутри?")
+    assert question["data"]["choices"] == {"Кейсу и всем шагам": True, "Только тесткейсу": False}
+    assert "Отмена" in question["data"]["cancel"]
+    for empty in (None, "", "cancel"):
+        refused = invoke(server, tool, {**arguments, "apply_to_steps": empty})
+        assert refused.structured_content["code"] == "validation_error"
+    assert all(method == "GET" for method, _ in client.calls)
+    answer = invoke(server, tool, {**arguments, "apply_to_steps": include_steps})
+    assert not answer.is_error, answer.structured_content
+    assert [method for method, _ in client.calls if method != "GET"] == ["PATCH" if existing else "POST"]
+    assert client.results[1]["status"] == 1
+    if include_steps:
+        assert client.results[1]["steps_results"] == [{**row, "status": 1} for row in steps]
+    elif existing:
+        assert client.results[1]["steps_results"] == steps
+    else:
+        assert "steps_results" not in client.results[1]
+
+
+def test_status_scope_guards_and_same_status_step_repair():
+    client = StatusSetClient()
+    service = service_module.TestyService(client)
+    args = {"plan_test_id": 9, "status": "Passed"}
+    read = server_module.build_server(lambda: service, access="read")
+    assert invoke(read, "testy_plan_test_status_set", args).structured_content["code"] == "read_only"
+    assert not client.calls
+    server = server_module.build_server(lambda: service)
+    steps = [{"step": 17, "status": 2}, {"step": 23, "status": 1}]
+    created = invoke(server, "testy_result_create", {**args, "steps_results": steps})
+    assert not created.is_error
+    client.results[1]["version"] = 3
+    update = {"result_id": 1, "patch": {"status": 2}, "expected_version": 2}
+    assert invoke(server, "testy_result_update", update).structured_content["code"] == "conflict"
+    assert invoke(server, "testy_result_update", {"result_id": 1, "patch": {"comment": "ok"}}).is_error is False
+    assert client.results[1]["steps_results"][0]["status"] == 2
+    repair = invoke(server, "testy_plan_test_status_set", {**args, "apply_to_steps": True})
+    assert repair.structured_content["data"]["changed_fields"] == ["steps_results"]
+    assert client.results[1]["steps_results"][0]["status"] == 1
+    assert service.plan_test_status_set(9, 1, apply_to_steps=True)["status"] == "no_change"
+
+
+def test_status_scope_refuses_missing_step_ids_and_detects_ignored_step_updates():
+    row = {"id": 71, "step": 17, "status": 2}
+    client = StatusSetClient([{"test": 9, "project": 13, "status": 2, "id": 1, "steps_results": []}])
+    service = service_module.TestyService(client)
+    with pytest.raises(service_module.TestyError, match="no step result IDs"):
+        service.result_update(1, {"status": 1}, apply_to_steps=True)
+    assert client.results[1]["status"] == 2
+    client.results[1]["steps_results"] = [row]
+    original = client.request
+
+    def ignore_steps(method, path, **kwargs):
+        if method == "PATCH":
+            kwargs["json"] = {"status": kwargs["json"]["status"]}
+        return original(method, path, **kwargs)
+
+    client.request = ignore_steps
+    with pytest.raises(service_module.TestyError, match="verification_failed"):
+        service.plan_test_status_set(9, 1, apply_to_steps=True)
+
+
 def test_plan_test_status_set_creates_a_result_and_verifies_it():
     client = StatusSetClient()
     service = service_module.TestyService(client)
 
-    result = service.plan_test_status_set(9, "Passed", comment="done")
+    result = service.plan_test_status_set(9, "Passed", comment="done", apply_to_steps=False)
 
     assert result["status"] == "verified"
     assert result["plan_test_id"] == 9
@@ -5289,7 +5370,7 @@ def test_plan_test_status_set_repeat_is_idempotent():
     client = StatusSetClient()
     service = service_module.TestyService(client)
 
-    created = service.plan_test_status_set(9, "Passed")
+    created = service.plan_test_status_set(9, "Passed", apply_to_steps=False)
     repeated = service.plan_test_status_set(9, "Passed")
 
     assert created["status"] == "verified"
@@ -5316,7 +5397,7 @@ def test_plan_test_status_set_reports_a_verification_mismatch():
     service = service_module.TestyService(client)
 
     with pytest.raises(service_module.TestyError) as error:
-        service.plan_test_status_set(9, "Passed")
+        service.plan_test_status_set(9, "Passed", apply_to_steps=False)
 
     assert error.value.code == "verification_failed"
     assert error.value.retryable is False
@@ -8368,7 +8449,7 @@ def test_result_create_verifies_every_requested_field():
 
     unrequested_client = ResultCreateClient()
     unrequested_client.read_back = {"id": 501, "test": 9, "status": 1}
-    unrequested = service_module.TestyService(unrequested_client).result_create(9, "Passed")
+    unrequested = service_module.TestyService(unrequested_client).result_create(9, "Passed", apply_to_steps=False)
     assert unrequested["verification_status"] == "verified"
     post = next(call for call in unrequested_client.calls if call[0] == "POST")
     assert post[2] == {"status": 1, "test": 9}
@@ -8386,7 +8467,7 @@ def test_result_create_rejects_a_missing_or_non_positive_id(created):
     service = service_module.TestyService(client)
 
     with pytest.raises(service_module.TestyError) as exc_info:
-        service.result_create(9, "Passed")
+        service.result_create(9, "Passed", apply_to_steps=False)
 
     assert exc_info.value.code == "upstream_error"
     assert exc_info.value.operation == "result_create"

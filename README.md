@@ -337,6 +337,11 @@ unknown name fails with the available list. Lifecycle labels are resolved semant
 from the full project dictionary — zero matches is `not_found`, several are `ambiguous`,
 never a first match.
 
+When setting a result status, choose the case only (`apply_to_steps=false`) or the case
+and all steps (`true`). Without a choice, the server returns `needs_confirmation` before
+writing and the agent asks once. Cancel or leave the answer blank to skip the write.
+Explicit `steps_results` remain an alternative to `apply_to_steps`.
+
 Every response is the `{ok, data, meta}` envelope; read `structuredContent` of the MCP
 result. The Python client `testy_mcp.TestyMcpClient` returns `data` alone.
 
@@ -408,7 +413,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.124`, package version — `0.2.77`.
+Current release: plugin version — `0.2.125`, package version — `0.2.78`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

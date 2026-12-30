@@ -742,6 +742,7 @@ class TestyMcpClient:
         *,
         comment: str | None = None,
         dry_run: bool = False,
+        apply_to_steps: bool | None = None,
     ) -> dict[str, Any]:
         """Приводит текущий статус записи плана к заданному статусу проекта"""
 
@@ -750,6 +751,8 @@ class TestyMcpClient:
             arguments["comment"] = comment
         if dry_run:
             arguments["dry_run"] = True
+        if apply_to_steps is not None:
+            arguments["apply_to_steps"] = apply_to_steps
         return self.call_tool("testy_plan_test_status_set", arguments)
 
     def result_create(
@@ -759,13 +762,16 @@ class TestyMcpClient:
         *,
         comment: str | None = None,
         steps_results: list[dict[str, Any]] | None = None,
+        apply_to_steps: bool | None = None,
     ) -> dict[str, Any]:
         """Публикует результат выполнения записи тест-плана"""
 
         arguments = {"plan_test_id": plan_test_id, "status": status}
         if comment is not None:
             arguments["comment"] = comment
-        if steps_results:
+        if apply_to_steps is not None:
+            arguments["apply_to_steps"] = apply_to_steps
+        if steps_results is not None:
             arguments["steps_results"] = steps_results
         return self.call_tool("testy_result_create", arguments)
 
@@ -774,12 +780,16 @@ class TestyMcpClient:
 
         return self.call_tool("testy_result_get", {"result_id": result_id})
 
-    def result_update(self, result_id: int, patch: dict[str, Any], *, expected_version: Any = None) -> dict[str, Any]:
+    def result_update(
+        self, result_id: int, patch: dict[str, Any], *, expected_version: Any = None, apply_to_steps: bool | None = None
+    ) -> dict[str, Any]:
         """Обновляет комментарий или шаговые статусы результата"""
 
         arguments = {"result_id": result_id, "patch": patch}
         if expected_version is not None:
             arguments["expected_version"] = expected_version
+        if apply_to_steps is not None:
+            arguments["apply_to_steps"] = apply_to_steps
         return self.call_tool("testy_result_update", arguments)
 
     def result_delete(self, result_id: int, *, expected_version: Any, confirmation: str) -> dict[str, Any]:
