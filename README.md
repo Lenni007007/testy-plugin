@@ -303,7 +303,7 @@ Secrets stay in the local file and never go into MCP arguments. In chat, switch 
 | `testy-onboarding` | Explain setup, list each consumer skill and show example requests. Read-only |
 | `testy-admin` | Open local administration for stands, accounts, settings and diagnostics. List, add or switch accounts on request |
 | `testy-autotest-metadata` | Bind one case to its autotest: `auto_name` plus project-scoped lifecycle labels resolved against the full label dictionary, and on explicit request `manual_unreviewed` → `reviewed`. One verified write via `testy_autotest_metadata_sync` |
-| `testy-manual-review` | Review a manual case, compare duplicates and analogues, and see blockers before optional wording fixes. Preview replacements in code blocks, then select individual edits with checkboxes. Only selected changes appear in the verified diff. External rules are optional. Labels and status stay unchanged |
+| `testy-manual-review` | Review a manual case, compare duplicates and analogues, and see blockers before optional wording fixes. Compare full field values with only changes in bold, copy the clean proposal, then select individual edits with checkboxes. Only selected changes appear in the verified diff. External rules are optional. Labels and status stay unchanged |
 | `testy-case-search` | Find cases by mode (`manual`/`auto`) or by a project label; optional code-binding cross-check through `scripts/case_bindings.py` when the marker name is confirmed |
 | `testy-capabilities` | Answer what the plugin and its MCP server can do: one read of the fixed integration overview through `testy_overview`, grouped by area, with the write-safety guarantees, the boundaries, the active profile, and the consumer skills. Read-only |
 | `testy-case-contract` | The canonical Testy case contract: payload fields and their meaning, lifecycle labels, canonical links, the offline `testy_case_snapshot` envelope. Normative text in `references/case_contract.md` |
@@ -413,7 +413,7 @@ The gate is `skills/testy-create-skill/scripts/skill_gate.py` (phases `draft` an
 `release`); the normative rules are in
 `skills/testy-create-skill/references/skill_authoring_standard.md`.
 
-Current release: plugin version — `0.2.125`, package version — `0.2.78`.
+Current release: plugin version — `0.2.126`, package version — `0.2.79`.
 
 Release: raise the plugin patch (and the package patch plus `uv.lock` for any change
 under `testy-mcp/` outside tests), add the `CHANGELOG.md` entry, pass

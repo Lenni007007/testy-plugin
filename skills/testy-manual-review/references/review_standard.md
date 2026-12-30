@@ -99,7 +99,7 @@ This standard is general. Apply local conventions only when they are confirmed b
 37. Use `Вопрос` rather than a defect when the current case body and its comments or history provide conflicting authoritative intent.
 38. Do not change Testy cases, comments, labels, or attachments while reviewing unless the user explicitly authorizes the change.
 39. Separate independent edits, even within a step. Give each a continuous number and a short action title naming the location. Use those exact titles in the native checkbox call required by `SKILL.md` → Selection, immediately after the visible report. Severity codes are internal only.
-40. State the problem and its practical effect once in `Почему:`. Quote the current value and show the full replacement before selection. Show a shared unchanged step field just once for context. Do not invent missing behavior: ask the owner instead.
+40. Explain the practical effect once in `Почему:`. This never replaces the complete comparison below. Keep the two raw values separate from their display formatting. Do not invent missing behavior: ask the owner instead.
 41. A question is not an edit or permission to post a comment. A series change requires explicit scope and a preview for every affected case. Respect a deliberate waiver; skipping the menu does not waive anything.
 42. Apply only approved edits under the skill's write contract. Report verified results as shown below, not another review.
 
@@ -130,6 +130,13 @@ The owner must see the complete report in the current chat, including requests r
 
 Start with the linked case, its purpose and a one-sentence verdict on execution and automation. Name the most consequential gap first. Use «Мешает проверке» for blockers and material risks (explain the difference), «Нужно уточнить» for unresolved questions, «Можно улучшить текст» for optional changes. Omit empty sections. With no findings write «Правки не требуются». Keep actual labels, scope, duplicate evidence and analog search compact at the end. No repeated summary, priority codes, tables or selection instructions in the report.
 
+For each changed field before selection:
+
+1. Name the step and field. After `Почему:`, put `Сейчас:` directly above a Markdown blockquote of the entire original, then `Предлагаю:` above a second blockquote of the entire replacement. Let the client wrap both. Never shorten, summarize, add ellipses, or hide the original in the explanation. Do not use a table, inline code or a code fence for either comparison value.
+2. Compare the raw strings in order. Wrap only the smallest changed fragments in `**` on each side. Mark each separate replacement, leaving every matching span plain. Bold an insertion only under `Предлагаю:` and a deletion only under `Сейчас:`. For an empty side say «Поле пустое» outside the value. Describe whitespace-only changes in `Почему:` rather than bolding unchanged words.
+3. Escape source Markdown, links, literal asterisks, backticks and HTML as visible text before adding emphasis. Keep spaces outside emphasis delimiters. Preserve every line and blank line: prefix each quoted line with `> `, use a Markdown hard break (a trailing backslash) between consecutive lines and `>` for a blank line. Close and reopen emphasis at line boundaries. Show an unchanged companion field once without a pair or reason.
+4. Under `Для копирования:` give only the complete raw proposed field in a fenced `text` block; use a longer fence than any backtick run in the data. Preserve real markup, whitespace and line breaks. Never reconstruct the Testy patch by stripping stars from the preview: use the raw approved edits, not display markers, escapes, labels or empty-field notices.
+
 Example with two proposed edits (use the actual link from the skill and the real data):
 
 ````markdown
@@ -147,9 +154,19 @@ Example with two proposed edits (use the actual link from the skill and the real
 ```
 
 `Ожидаемый результат:`
-`Почему:` Сейчас сказано «Запись есть в списке». Старая строка тоже подходит, даже если новая запись не сохранилась.
+`Почему:` Старая строка тоже подходит, даже если новая запись не сохранилась.
+
+Сейчас:
+
+> В списке **есть** запись с **любым** именем
+
+Предлагаю:
+
+> В списке **появилась** запись с **введённым** именем
+
+Для копирования:
 ```text
-В списке появилась запись с именем, введённым на шаге 1
+В списке появилась запись с введённым именем
 ```
 
 ## Можно улучшить текст
@@ -157,7 +174,17 @@ Example with two proposed edits (use the actual link from the skill and the real
 **2. Название: убрать повтор**
 
 `Название кейса:`
-`Почему:` В названии «Создание записи записи» последнее слово повторяется. На выполнение это не влияет.
+`Почему:` Последнее слово повторяется. На выполнение это не влияет.
+
+Сейчас:
+
+> Создание записи **записи**
+
+Предлагаю:
+
+> Создание записи
+
+Для копирования:
 ```text
 Создание записи
 ```
@@ -169,7 +196,7 @@ Example with two proposed edits (use the actual link from the skill and the real
 Пометки: new
 ````
 
-Send this message before the native call in `SKILL.md` → Selection. Use whole-line bold titles and inline-code field labels. For long originals use a separate fenced `text` block instead of the inline quote. For a changed step show both fields; omit `Почему:` on unchanged fields. Keep bullets and line breaks inside values.
+Send this report before the native call in `SKILL.md` → Selection. Use whole-line bold titles and inline-code field labels.
 
 After verification, show only the selected changes with the actual version. Prefix every original line with `- ` and every resulting line with `+ ` in fenced `diff` blocks. Keep unchanged step fields in fenced `text` blocks. Example for selection 2 alone:
 
@@ -196,7 +223,28 @@ Preferred: a single-action case stores the action in the case-level `Scenario` f
 
 Preferred: enumerated expected results use one bullet item per line — «- Первый вариант\n- Второй вариант».
 
+Insertion in a multiline scenario containing literal markup (the outer fence only delimits the example):
 
+````markdown
+`Сценарий:`
+`Почему:` В списке есть несколько одноимённых записей. Без номера можно открыть чужую.
+
+Сейчас:
+
+> Открыть \[Список\]\
+> Выбрать запись
+
+Предлагаю:
+
+> Открыть \[Список\]\
+> Выбрать запись **по номеру**
+
+Для копирования:
+```text
+Открыть [Список]
+Выбрать запись по номеру
+```
+````
 
 Anti-example: the expected result states «Работает корректно».
 

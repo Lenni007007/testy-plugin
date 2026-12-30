@@ -44,6 +44,8 @@ def test_prompts_over_stdio_without_setup(tmp_path, profile, access):
                 else:
                     assert text.index('testy_config') < text.index('testy_review_bundle') < text.index('видимый отчёт')
                     assert all(marker in text for marker in ('в текущем чате', 'handoff', 'agent mail', 'NO_REPLY'))
+                    assert text.index('Сейчас:') < text.index('Предлагаю:') < text.index('Для копирования:') < text.index('functions.ask')
+                    assert all(marker in text for marker in ('полным исходным', 'полным новым', 'жирным', 'без служебного выделения'))
                     assert text.index('access=read') < text.index('functions.ask') < text.index('testy_case_update')
                     assert all(marker in text for marker in ('testy-manual-review', 'пустой', 'Отмена', 'только выбранные', 'статус'))
                     assert '<input type="checkbox" name="fixes"' in text and 'checked' not in text
