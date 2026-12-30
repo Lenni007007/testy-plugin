@@ -103,8 +103,8 @@ This standard is general. Apply local conventions only when they are confirmed b
 41. A selected «Вопрос» item is filed as an owner question on the plan-test record (comment), never as a silent rewrite of expectations. A series fix touching cases outside the reviewed plan requires an explicit user decision on scope before any write.
 42. Before writing to Testy, present the exact before/after text of every affected field. Apply via `testy_case_update` (send the changed fields as `patch` with the current `expected_version` read just before the call), preserving step ids and attachments; verify each case with a GET and report the resulting case versions.
 42a. When the owner declines a finding, leaves a fix unselected, or explicitly waives a review requirement, treat it as an informed owner decision. Record it once as an accepted risk or waiver in the review result, and do not repeat the same finding, re-open it, or block review closure solely because it remains open. Re-raise it only when new evidence changes the finding or the owner asks for it.
-42b. A finding that changes case or step text carries a proposed text block: a fenced code block with language `text`, preceded by the label line `Предлагаемый текст:`. Each affected step gets its own block in case order. The block starts with `Шаг <N> — <название шага>` (`N` is the step's 1-based position in the case), then `Сценарий:` and `Ожидаемый результат:` on their own lines with the full field values; include both fields even when only one changed. A finding that changes case-level fields shows one block per affected case, starting with `Кейс TC-<id>` and then `Название кейса:`, `Подготовка:`, `Описание:` for the changed fields with their full values. Do not put attributes, labels, or ids other than that header inside the block. A finding without text changes (`Вопрос`, coverage only) and a finding touching only attributes have no block. The fenced block is the only place in the finding where proposed wording is reproduced; `Что исправить` explains the change without repeating it.
-42c. After applying selected fixes, report every changed step and case field in a fenced `diff` code block (language `diff`), so the chat renderer visually highlights removed and added lines. Each changed step gets its own block; case-level fields of one case share one block. Start the block with the object header as a context line: ` Шаг <N> — <название шага>` or ` Кейс TC-<id>`. For every affected field emit the original full line prefixed `- ` and the new full line prefixed `+ `; emit an unchanged field as a context line prefixed with one space, so the block still shows the complete step. Keep the field text exactly as it appears in Testy inside the `-` and `+` lines: do not add marker symbols, brackets, or other markup — the `-`/`+` prefixes and renderer colouring are the highlight. Before the first block add one line stating that `-` lines are the original text and `+` lines are the result. Report the verified case version next to each case.
+42b. A finding that changes case or step text carries a proposed text block, preceded by the label line `Предлагаемый текст:`. Each affected step is rendered in case order as a bold standalone heading line `**Шаг <N> — <название шага>**` (`N` is the step's 1-based position in the case), followed by one inline-code label line per field — `` `Сценарий:` `` and `` `Ожидаемый результат:` `` — and under each label a fenced `text` code block with the full proposed field value; include both step fields even when only one changed. A finding that changes case-level fields shows each affected case as a bold standalone heading `**Кейс TC-<id>**`, then the inline-code labels `` `Название кейса:` ``, `` `Подготовка:` ``, `` `Описание:` `` for the changed fields, each followed by a fenced `text` block with its full value. Do not put attributes, labels, or ids other than the heading inside the block. A finding without text changes (`Вопрос`, coverage only) and a finding touching only attributes have no block. The fenced blocks are the only place in the finding where proposed wording is reproduced; `Что исправить` explains the change without repeating it.
+42c. After applying selected fixes, report every changed step and case field in the same structure: a bold standalone heading (`**Шаг <N> — <название шага>**` or `**Кейс TC-<id>**`), then for each field of that object an inline-code label line (`Сценарий:`, `Ожидаемый результат:`, `Название кейса:`, `Подготовка:`, `Описание:`). A changed field gets a fenced `diff` code block (language `diff`) with the original full line prefixed `- ` and the new full line prefixed `+ `, so the chat renderer visually highlights removed and added lines; an unchanged field of a shown step gets a fenced `text` block with its current value, so the complete step stays visible. Each changed step gets its own heading; case-level fields of one case share one heading. Keep field text exactly as it appears in Testy inside the code blocks: do not add marker symbols, brackets, or other markup — the `-`/`+` prefixes and renderer colouring are the highlight. Before the first block add one line stating that `-` lines are the original text and `+` lines are the result. Report the verified case version next to each case.
 
 ### Case integrity and unified vocabulary
 
@@ -166,10 +166,17 @@ The review is written in plain Russian, avoids anglicisms, and follows this layo
 **Тип:** <правка кейса | правка серии | вопрос владельцу>
 
 **Предлагаемый текст:**
+
+**Шаг <N> — <название шага>**
+
+`Сценарий:`
 ```text
-Шаг <N> — <название шага>
-Сценарий: <полный текст сценария>
-Ожидаемый результат: <полный текст ожидаемого результата>
+<полный текст сценария>
+```
+
+`Ожидаемый результат:`
+```text
+<полный текст ожидаемого результата>
 ```
 
 ---
@@ -193,9 +200,9 @@ Render rules, no alternatives:
 - Start the response directly with `# Ревью кейса...`, without a service preamble or a horizontal rule.
 - Use only `#` and `##` headings; never `###` or deeper levels.
 - Render every finding as a paragraph block, never as a markdown list item: a bold standalone header line `**[F<n>] P<n> — <суть>**`, then inline field lines — the label and the value on the same line: `**Где:** <кейс, шаг, поле>`, `**Проблема:** <...>`, `**Что исправить:** <...>`, `**Тип:** <...>`; no bullet markers, no line break after the label.
-- In the delivered response, render each field label as inline code so the terminal colors it with its code color: `` `Где:` <значение> `` — label and value on the same line. Do not use `**` markers for labels: narrow-terminal renderers do not consume inline bold and print the asterisks literally. Finding headers stay whole-line bold. Render `Предлагаемый текст:` the same way, with its fenced `text` block on the following lines.
-- Every finding that changes case or step text includes the proposed text block from rule 42b: the fenced `text` block puts the proposed step or case field into a separate code container with the step name and full field text, never a prose paragraph. Do not put the proposed wording inline in `Что исправить` instead of the block.
-- After applying selected fixes, report each changed object with the fenced `diff` blocks from rule 42c: `-` lines are the original text, `+` lines are the result, unchanged fields are space-prefixed context lines. No marker symbols or brackets inside the lines. Name the verified case version.
+- In the delivered response, render each field label as inline code so the terminal colors it with its code color: `` `Где:` <значение> `` — label and value on the same line. Do not use `**` markers for labels: narrow-terminal renderers do not consume inline bold and print the asterisks literally. Finding headers, step headings (`**Шаг <N> — <название шага>**`), and case headings (`**Кейс TC-<id>**`) stay whole-line bold. Render `Предлагаемый текст:`, `Сценарий:`, `Ожидаемый результат:`, `Название кейса:`, `Подготовка:`, `Описание:` as inline-code label lines above their code blocks.
+- Every finding that changes case or step text includes the proposed text blocks from rule 42b: the bold step heading, one inline-code label per field, and the fenced `text` block with the full field value, never a prose paragraph. Do not put the proposed wording inline in `Что исправить` instead of the blocks.
+- After applying selected fixes, report each changed object with the structure from rule 42c: bold step or case heading, inline-code field labels, fenced `diff` blocks for changed fields (`-` lines original, `+` lines result), and fenced `text` blocks for unchanged fields of a shown step. No marker symbols or brackets inside the lines. Name the verified case version.
 - Put exactly one blank line between findings and between a finding and the next heading.
 - Separate consecutive findings with a horizontal rule `---` on its own line, one blank line before and after it (the blank lines prevent setext-heading interpretation). This is the only allowed use of `---` in the document.
 - Show severity as plain text inside the bold header (`[F1] P1`, `[F2] P2`, `[F3] Вопрос`). No LaTeX color macros, HTML, ANSI, or other color constructs; the inline-code color for field labels above is the only allowed color construct.
@@ -230,9 +237,9 @@ Preferred: a single-action case stores the action in the case-level `Scenario` f
 
 Preferred: enumerated expected results use one bullet item per line — «- Первый вариант\n- Второй вариант».
 
-Preferred: a fix that changes a step shows the proposed step as a fenced `text` block headed `Шаг <N> — <название шага>`, with `Сценарий:` and `Ожидаемый результат:` full lines.
+Preferred: a fix that changes a step shows a bold heading `**Шаг <N> — <название шага>**`, then inline-code labels `Сценарий:` and `Ожидаемый результат:`, each followed by a fenced `text` block with the full field value.
 
-Preferred: after applying fixes, the same step is shown in a fenced `diff` block: `-` lines for the original text, `+` lines for the result, space-prefixed context lines for unchanged fields, and clean Testy text without extra marker symbols.
+Preferred: after applying fixes, the same step uses the bold heading and field labels, with fenced `diff` blocks (`-` original, `+` result) for changed fields and fenced `text` blocks for unchanged fields, clean Testy text without extra marker symbols.
 
 Anti-example: the expected result states «Работает корректно».
 
